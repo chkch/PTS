@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
@@ -131,6 +132,9 @@ class HttpConfig(Contract):
             or parsed.password is not None
             or parsed.query
             or parsed.fragment
+            or any(c in value for c in "?#{}")
+            or "%" in parsed.hostname
+            or re.search(r"%(?![0-9A-Fa-f]{2})", value)
             or (port is not None and not 0 < port <= 65535)
             or any(c.isspace() or ord(c) < 32 for c in value)
             or "\\" in value
@@ -208,6 +212,22 @@ class ResolvedHttpRequest(Contract):
     sources: tuple[Source, ...]
     profile_versions: tuple[ProfileRef, ...]
     approval_id: ID | None = None
+
+    @model_validator(mode="after")
+    def fully_resolved(self) -> Self:
+        required = (
+            "base_url",
+            "connect_timeout_ms",
+            "request_timeout_ms",
+            "tls_verify",
+            "follow_redirects",
+            "retries",
+        )
+        if any(getattr(self.config, key) is None for key in required) or any(
+            header.value is None for header in self.config.headers
+        ):
+            raise ValueError("resolved configuration required")
+        return self
 
 
 class Snapshot(Contract):

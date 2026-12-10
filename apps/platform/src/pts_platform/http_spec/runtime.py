@@ -1,10 +1,19 @@
 """Prepare transient runtime requests. Never executes requests or serializes secrets."""
 
 import re
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from urllib.parse import quote, urlencode
 
-from .models import Snapshot, canonical, strict_json, validate_header_value
+from .models import (
+    Header,
+    ProfileRef,
+    SecretRef,
+    Snapshot,
+    canonical,
+    strict_json,
+    validate_header_value,
+)
 
 TOKEN = re.compile(r"\$\{([^{}]*)\}")
 VARIABLE = re.compile(r"(env|data|session|txn)(\.[A-Za-z_][A-Za-z0-9_]*)+")
@@ -25,6 +34,15 @@ class RuntimeRequest:
     tls_verify: bool = field(repr=False)
     follow_redirects: bool = field(repr=False)
     retries: int = field(repr=False)
+
+
+@dataclass(frozen=True)
+class RuntimeSigner:
+    ref: ProfileRef
+    sign: Callable[[RuntimeRequest], tuple[tuple[str, str], ...]] = field(repr=False)
+
+
+SecretResolver = Callable[[str, SecretRef], str]
 
 
 def _lookup(expression: str, context):
@@ -94,9 +112,42 @@ def _header_value(value: str) -> str:
         raise PreparationError("INVALID_HEADER_VALUE") from None
 
 
-def prepare_request(snapshot: Snapshot, context: dict) -> RuntimeRequest:
-    """Pure interpolation; secrets/signatures require their explicit runtime adapters."""
+def prepare_request(
+    snapshot: Snapshot,
+    context: dict,
+    *,
+    secret_resolver: SecretResolver | None = None,
+    signer: RuntimeSigner | None = None,
+) -> RuntimeRequest:
+    """Render, inject authorized secrets, then sign; no network or persistence."""
     spec, config = snapshot.payload.spec, snapshot.payload.config
+    if config.signer_ref is not None:
+        if signer is None:
+            raise PreparationError("SIGNER_REQUIRED")
+        if signer.ref != config.signer_ref:
+            raise PreparationError("SIGNER_VERSION_MISMATCH")
+    elif signer is not None:
+        raise PreparationError("SIGNER_UNEXPECTED")
+
+    secret_cache = {}
+
+    def secret(ref):
+        if secret_resolver is None:
+            raise PreparationError("SECRET_RESOLVER_REQUIRED")
+        if ref not in secret_cache:
+            try:
+                value = secret_resolver(spec.project_id, ref)
+            except Exception:
+                raise PreparationError("SECRET_ACCESS_DENIED") from None
+            if not isinstance(value, str) or not value:
+                raise PreparationError("SECRET_VALUE_INVALID")
+            try:
+                validate_header_value(value)
+            except ValueError:
+                raise PreparationError("SECRET_VALUE_INVALID") from None
+            secret_cache[ref] = value
+        return secret_cache[ref]
+
     path = quote(_text(spec.path, context, encode=True), safe="/%:@!$&'()*+,;=-._~")
     url = config.base_url + path
     if spec.query:
@@ -110,17 +161,18 @@ def prepare_request(snapshot: Snapshot, context: dict) -> RuntimeRequest:
     )
     headers = {}
     for header in config.headers:
-        if not isinstance(header.value, str):
-            raise PreparationError("SECRET_RESOLVER_REQUIRED")
-        headers[header.name] = _header_value(_text(header.value, context))
-    if config.auth is not None:
-        if config.auth.kind == "none":
-            headers.pop("authorization", None)
-        else:
-            raise PreparationError("SECRET_RESOLVER_REQUIRED")
-    if config.signer_ref is not None:
-        raise PreparationError("SIGNER_REQUIRED")
-    return RuntimeRequest(
+        # Explicit auth selection supersedes any inherited Authorization header.
+        if header.name == "authorization" and config.auth is not None:
+            continue
+        value = (
+            secret(header.value)
+            if isinstance(header.value, SecretRef)
+            else _text(header.value, context)
+        )
+        headers[header.name] = _header_value(value)
+    if config.auth is not None and config.auth.kind == "bearer":
+        headers["authorization"] = _header_value("Bearer " + secret(config.auth.token))
+    prepared = RuntimeRequest(
         method=spec.method,
         url=url,
         headers=tuple(sorted(headers.items())),
@@ -131,3 +183,21 @@ def prepare_request(snapshot: Snapshot, context: dict) -> RuntimeRequest:
         follow_redirects=config.follow_redirects,
         retries=config.retries,
     )
+
+    if signer is not None:
+        try:
+            added = signer.sign(prepared)
+        except Exception:
+            raise PreparationError("SIGNER_FAILED") from None
+        try:
+            if not isinstance(added, tuple):
+                raise ValueError("invalid signing result")
+            for name, value in added:
+                name = Header(name=name, value=None).name
+                if name in headers or not isinstance(value, str):
+                    raise ValueError("invalid signing header")
+                headers[name] = validate_header_value(value)
+        except (TypeError, ValueError):
+            raise PreparationError("SIGNER_HEADER_INVALID") from None
+        prepared = replace(prepared, headers=tuple(sorted(headers.items())))
+    return prepared

@@ -2,7 +2,7 @@
 
 需求基线：[AI-Performance-Platform-V1.2.md](AI-Performance-Platform-V1.2.md)。实施路线见 [计划与任务](docs/plans/V1.2-implementation.md)，完整需求及验收状态见 [追踪矩阵](docs/plans/V1.2-traceability.md)。
 
-当前为第一个开发切片：**共享宿主资源预检领域模块**，并非已完成的压测平台。没有 Web/API 服务、数据库、Runner 或真实引擎执行。后续按 SDD 规格 → 设计 → 任务 → TDD Red/Green/Refactor 逐个切片交付。
+当前已实现 **S001 共享宿主资源预检**与 **S002 HTTP 配置/渲染核心**，并非已完成的压测平台。没有 Web/API 服务、数据库、Runner 或真实引擎执行。后续按 SDD 规格 → 设计 → 任务 → TDD Red/Green/Refactor 逐个切片交付。
 
 ## 开发与验证
 
@@ -33,3 +33,11 @@ print(result.model_dump_json())
 本地默认每 run 与每宿主共享 500 RPS / 1000 WS，最长 1800 秒，环境上限只能收紧。报告 CPU 毫核、内存 bytes、请求/秒、连接数和任务数的分配后余量；拒绝时余量可为负数。极大有限速率的合计若超出浮点表示范围，以十进制字符串输出该数值，避免 JSON Infinity。
 
 Native / Container / Kubernetes 当前只验证声明的调度兼容性，尚未实现执行器。不能把单元测试通过当作 MAC03、Mac Local POC 或 Linux Scale POC 通过。GitHub Actions 配置 Linux/macOS Python 检查；实际运行状态以 PR 检查为准，macOS CI 也不替代用户 M4 16GB 的整栈资源验收。
+
+## HTTP 配置与运行时准备
+
+S002 支持固定优先级公共配置、大小写无关 Header 和 tombstone、发布版本/digest 校验、不可变快照、类型化 JSON 变量、URL 编码、运行时 SecretRef、Bearer/no-auth 与版本锁定签名器。见 [规格](docs/specs/002-http-resolution/spec.md) 和 [循环验证记录](docs/poc/S002-validation.md)。
+
+`resolve_http` 只消费可信 profile registry/批准对象，`prepare_request` 只构造内存请求，不发流。运行时 SecretResolver 必须自行完成项目/run 授权；Signer 必须匹配冻结的版本引用。不得持久化 RuntimeRequest 的明文 headers/body；其 repr 隐藏内容。当前不支持的鉴权、hook、body 类型和完整 DSL 不会被静默转换。测试中的 loopback HTTP transport 不是正式执行入口。
+
+持续执行流程与下一任务见 [loop 检查点](docs/plans/loop-state.md)。
