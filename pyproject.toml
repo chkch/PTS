@@ -7,6 +7,9 @@ dependencies = ["pydantic>=2.12,<3"]
 
 [dependency-groups]
 dev = ["pytest>=8.4,<9", "ruff>=0.14,<0.15"]
+engines = [
+    "locust==2.48.0",
+]
 
 [build-system]
 requires = ["hatchling>=1.27,<2"]

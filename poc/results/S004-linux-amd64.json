@@ -1,0 +1,210 @@
+{
+  "profile": "cloud-local-fixture",
+  "platform": "Linux-x86_64",
+  "engine_versions": {
+    "k6": "2.4.0",
+    "locust": "2.48.0"
+  },
+  "dependency_lock_sha256": "4493f9c5bcc2284bfb6022f9d67e4a86d0c44ec5cbf77d07b614d2720a6dc758",
+  "mock_binary_sha256": "5043650e4863942a9dfcb7929d1783970d44890127f8ca160b64270256d63ab8",
+  "tool_lock_sha256": "d461ad449ef3da77348f2caf977d0e96b001168ae78e6646a23b717b21ab554f",
+  "cases": [
+    {
+      "case": "success",
+      "result": {
+        "engine": "k6",
+        "status": "COMPLETED",
+        "exit_code": 0,
+        "requests": 3,
+        "failed": 0,
+        "error_code": null,
+        "duration_seconds": 0.3197422140001436
+      },
+      "ground_truth": {
+        "received": 3,
+        "completed": 3,
+        "failed": 0
+      },
+      "artifacts_sha256": {
+        "script.js": "e52728972775621e550fb485d77ac0e482ca034b1087a60e34fa526615e16888",
+        "k6-config.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "result.json": "6b876e2d50edf0358e99ef0efdea24ae68a5d2fd240628b92d4a3579f8b06f18"
+      }
+    },
+    {
+      "case": "http_failure",
+      "result": {
+        "engine": "k6",
+        "status": "FAILED",
+        "exit_code": 99,
+        "requests": 3,
+        "failed": 3,
+        "error_code": "HTTP_FAILURE",
+        "duration_seconds": 0.3424643049984297
+      },
+      "ground_truth": {
+        "received": 3,
+        "completed": 3,
+        "failed": 3
+      },
+      "artifacts_sha256": {
+        "script.js": "1087bb2b9d1b044f26de0fdfc1942dbe7a7db8f6e47afb18eaea7ed8dcb0e7b5",
+        "k6-config.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr.log": "4fadd638e81404c4f3619d3a9bced5cb6bbe46de2c257f47bfe43d79d6f23231",
+        "result.json": "0c3f71ae072111c2092cbb8b5d5e5407445ba9fd1cb80c73c1ad4843971db4c9"
+      }
+    },
+    {
+      "case": "timeout",
+      "result": {
+        "engine": "k6",
+        "status": "TIMED_OUT",
+        "exit_code": 105,
+        "requests": null,
+        "failed": null,
+        "error_code": "TIMED_OUT",
+        "duration_seconds": 4.03318263500114
+      },
+      "ground_truth": {
+        "received": 4,
+        "completed": 3,
+        "failed": 0
+      },
+      "artifacts_sha256": {
+        "script.js": "283ea2e684a49dee834b570b784a8f40aa013d14f515cbb66d1d0160b74badff",
+        "k6-config.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr.log": "b2a38b215167c8a84afd87e2e46ed3f2bea7708442287e76e1060d7a5b473575",
+        "result.json": "6b876e2d50edf0358e99ef0efdea24ae68a5d2fd240628b92d4a3579f8b06f18"
+      }
+    },
+    {
+      "case": "cancel",
+      "result": {
+        "engine": "k6",
+        "status": "CANCELED",
+        "exit_code": 105,
+        "requests": null,
+        "failed": null,
+        "error_code": "CANCELED",
+        "duration_seconds": 0.028598988999874564
+      },
+      "ground_truth": {
+        "received": 1,
+        "completed": 0,
+        "failed": 0
+      },
+      "artifacts_sha256": {
+        "script.js": "d3e3ed9136ae9b6c2f5c69f17dbc5e32a27d0825e77904e8678edf2c8c6106ae",
+        "k6-config.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr.log": "b2a38b215167c8a84afd87e2e46ed3f2bea7708442287e76e1060d7a5b473575",
+        "result.json": "8e7ce5378c8091138520e261d5c83c6254e1cec335b2a575af5bee95d5ec6d43"
+      }
+    },
+    {
+      "case": "success",
+      "result": {
+        "engine": "locust",
+        "status": "COMPLETED",
+        "exit_code": 0,
+        "requests": 3,
+        "failed": 0,
+        "error_code": null,
+        "duration_seconds": 0.511352404999343
+      },
+      "ground_truth": {
+        "received": 3,
+        "completed": 3,
+        "failed": 0
+      },
+      "artifacts_sha256": {
+        "locust.conf": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr.log": "a4b1844599ba0756de24b086f78ba9b42aad6632d3eb51548be8a55fe41c048d",
+        "result.json": "b4934acb67d84d0a2122907aed1c12811e72304fc40a21c5e717f97ee76755b6",
+        "locustfile.py": "5a9e93dae412ff568d163a3547d7f3e9124a11a6f555f20a35096fc6b2d28b0c"
+      }
+    },
+    {
+      "case": "http_failure",
+      "result": {
+        "engine": "locust",
+        "status": "FAILED",
+        "exit_code": 1,
+        "requests": 3,
+        "failed": 3,
+        "error_code": "HTTP_FAILURE",
+        "duration_seconds": 0.455774919999385
+      },
+      "ground_truth": {
+        "received": 3,
+        "completed": 3,
+        "failed": 3
+      },
+      "artifacts_sha256": {
+        "locust.conf": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr.log": "7555504fe33dc51b535afbeecdea72c6486a10775e9da63a9ba4b99e4dcb86d1",
+        "result.json": "22ecaa02c40e5163470664f68038e3ea1a99faa022d7535bdf52c2b8814b8398",
+        "locustfile.py": "c22bdfafe7917482856e9f316e8d4491116d3e8b74a12bf7ae74247e2b83a2ee"
+      }
+    },
+    {
+      "case": "timeout",
+      "result": {
+        "engine": "locust",
+        "status": "TIMED_OUT",
+        "exit_code": -9,
+        "requests": null,
+        "failed": null,
+        "error_code": "TIMED_OUT",
+        "duration_seconds": 4.5221780100000615
+      },
+      "ground_truth": {
+        "received": 4,
+        "completed": 4,
+        "failed": 0
+      },
+      "artifacts_sha256": {
+        "locust.conf": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr.log": "d813272bb95fd0be9cf2669b6cc6e4a548f7897b8bfd33ac0e173cf810e1cec7",
+        "result.json": "b4934acb67d84d0a2122907aed1c12811e72304fc40a21c5e717f97ee76755b6",
+        "locustfile.py": "3295145daa9c09bfbc680c8d5211a0c6337ffcb27fa126854d7b12efcf3644a5"
+      }
+    },
+    {
+      "case": "cancel",
+      "result": {
+        "engine": "locust",
+        "status": "CANCELED",
+        "exit_code": -9,
+        "requests": null,
+        "failed": null,
+        "error_code": "CANCELED",
+        "duration_seconds": 0.7296072040007857
+      },
+      "ground_truth": {
+        "received": 1,
+        "completed": 0,
+        "failed": 0
+      },
+      "artifacts_sha256": {
+        "locust.conf": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "result.json": "4f19ee72780ae18c6de9d9405d68a74d114aaa5db801bffd307d98dbdeb52bfc",
+        "locustfile.py": "b1e37626915ba93f8ac53fd9c4377d5a3fde127c416903efd7940a35ca522a33"
+      }
+    }
+  ],
+  "limitations": [
+    "not capacity/RPS/TPS certification",
+    "not Mac M4 or Scale POC",
+    "not production Runner/telemetry schema"
+  ]
+}
