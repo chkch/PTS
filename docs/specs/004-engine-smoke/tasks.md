@@ -8,4 +8,4 @@
 - [x] 本地 329 个 Python 测试与 Go race 全回归，记录真实引擎证据。
 - [x] 包构建及隔离安装后 329 测试再次通过；更新需求追踪和结果报告。
 
-交付分支 `feat/v1.2-engine-smoke`，base 为 PR #2 的 `feat/v1.2-datasets`；独立 PR 的实时 CI 状态以 checks 为准。
+交付 [PR #3](https://github.com/chkch/PTS/pull/3)。分支 `feat/v1.2-engine-smoke`，base 为 PR #2 的 `feat/v1.2-datasets`；独立 PR 的实时 CI 状态以 checks 为准。
