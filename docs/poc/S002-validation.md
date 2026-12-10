@@ -9,7 +9,7 @@
 | 3 密钥/签名 | 15 failed / 138 passed；缺少 runtime resolver/signer 接口 | 153 passed | 项目+版本 SecretRef 注入、Bearer/no-auth、仅本次准备缓存、最终请求签名、错误脱敏 |
 | 4 复查边界 | 10 failed / 156 passed；发现 URL 和可重建快照边界缺口 | 166 passed | 拒绝空 query/fragment、动态 origin、非法百分号；快照必须包含完整 resolved config |
 
-每轮失败均来自新增验收行为，不以依赖安装失败冒充 Red。循环 1 与 2 已分别形成独立提交；循环 3/4 在回归通过后形成后续提交。新增本地 HTTP 集成回归后，`make check` 实测 **167 passed**，Ruff 静态与格式检查通过。
+每轮失败均来自新增验收行为，不以依赖安装失败冒充 Red。循环 1 与 2 已分别形成独立提交；循环 3/4 在回归通过后形成后续提交。新增本地 HTTP 集成回归后，`make check` 实测 **167 passed**，Ruff 静态与格式检查通过。`uv build` 成功，隔离安装构建 wheel 后再运行全部用例：**167 passed**。
 
 ## 本地 HTTP 契约
 
