@@ -7,6 +7,6 @@
 - [x] 实现严格模型、可信状态验证、配额与双层资源估算；记录 Green。
 - [x] 重构、静态检查、打包验证和相关回归。
 - [x] 更新 32 项 FR、28 项 POC、10 项 MAC 追踪清单。
-- [ ] 推送功能分支，创建面向 main 的 PR。
+- [x] 推送功能分支，创建面向 main 的 [PR #1](https://github.com/chkch/PTS/pull/1)。
 
 验证详情见 `docs/poc/S001-validation.md`（完成执行后生成）。
