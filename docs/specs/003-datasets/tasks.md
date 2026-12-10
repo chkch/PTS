@@ -7,4 +7,4 @@
 - [x] 参数数据 → S002 → loopback HTTP 契约；make check：274 passed。
 - [x] 打包及隔离安装 wheel 后 274 个测试回归。
 
-交付分支：`feat/v1.2-datasets`，PR base 为 `feat/v1.2-preflight-foundation`（PR #1），避免在主线尚未合并时重复审阅前置改动。CI 实时状态以对应 PR checks 为准。
+交付：[PR #2](https://github.com/chkch/PTS/pull/2)。分支：`feat/v1.2-datasets`，PR base 为 `feat/v1.2-preflight-foundation`（PR #1），避免在主线尚未合并时重复审阅前置改动。CI 实时状态以对应 PR checks 为准。
