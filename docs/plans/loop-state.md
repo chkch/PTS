@@ -31,6 +31,8 @@
 
 - S005-U 交付单机容器部署回归。以独立容器运行 Native Runner、mTLS Gateway 和 PostgreSQL，覆盖正常停流、Gateway 重启、Runner 网络分区和恢复对账。[S005-U 规格](../specs/005u-container-deployment/spec.md)
 
+- S003-B 交付 P04 FastAPI 参数文件上传路由。接入可信项目写入授权依赖和不可变版本存储，限制 CSV/JSONL 正文大小，返回含固定引用的版本元数据。[上传规格](../specs/003b-dataset-http-upload/spec.md)
+
 ## 验证结果
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
@@ -60,12 +62,14 @@
 
 - S005-U 在 Linux AMD64 云电脑的 rootless Docker 中实测正常停流并确认 0.173 秒。Gateway 重启后恢复 mTLS；断开 Runner 网络后在 8 秒租约截止后 11 毫秒完成停流。网络恢复前拒绝替代 attempt，恢复后只关闭一次旧租约，fencing token 递增。本地 Python 437 项通过，12 项 ClickHouse 相关测试跳过。Ruff 和 Python 构建通过。[S005-U 验证](../specs/005u-container-deployment/tasks.md)
 
+- P04 HTTP 上传契约在路由缺失时失败，实现后新增 10 项通过，覆盖 CSV/JSONL、精确重试、版本冲突、授权拒绝、限额、错误脱敏及上传中断。本地 Python 413 项通过，46 项外部数据库用例跳过。Ruff 和 Python 构建通过。
+
 ## 待办
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和混合调度的停流证据。开放正式执行前完成 B01 授权。
-- P04 仍需接入 HTTP 参数文件上传、项目 RBAC、跨副本存储和执行配置，并完成整栈验证。
+- P04 仍需在控制面挂载参数文件上传路由，配置项目 RBAC 和跨副本存储，将固定版本引用接入执行配置，并完成整栈验证。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
 
-从最新 `main` 开始，在指定部署中启用 S005-S，沿用 S005-U 的停流和对账断言，优先在独立的 Runner 和 Gateway 主机采集 P15–P16 跨主机分区证据，再验证主机故障和混合调度。取得 Mac M4、Linux ARM64/AMD64 和 Scale 环境后，继续采集 P15–P18 整栈证据，包括跨引擎精度和指标可见延迟。部署条件仍缺失时，继续 P04 HTTP 参数文件上传，把已授权项目、上传限制和版本元数据接入版本存储服务。[验收追踪](V1.2-traceability.md)
+从最新 `main` 开始，在指定部署中启用 S005-S，沿用 S005-U 的停流和对账断言，优先在独立的 Runner 和 Gateway 主机采集 P15–P16 跨主机分区证据，再验证主机故障和混合调度。取得 Mac M4、Linux ARM64/AMD64 和 Scale 环境后，继续采集 P15–P18 整栈证据，包括跨引擎精度和指标可见延迟。部署条件仍缺失时，继续 P04 控制面集成，将上传路由绑定到实际项目写入权限，并验证授权项目的固定版本引用能进入执行配置。[验收追踪](V1.2-traceability.md)
