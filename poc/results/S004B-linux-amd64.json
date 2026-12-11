@@ -18,10 +18,10 @@
         "mismatched": 0
       },
       "artifacts_sha256": {
-        "script.js": "f130b2e62ec0413e830bbc4c22eba8f90a107a77f26230a32539a9298d3f5883",
+        "script.js": "e28adfb0f52e413e77e377128416f37b95f89ff9acb2b3c49c3d8299eb3cd579",
         "k6-config.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
         "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "manifest.json": "8ab9af8e48c8192975e87a21e5e18da4e61f8cb8227cde241b831e37dcc7100a",
+        "manifest.json": "bb8f57690ac97d4316f88867442275505e621797468cc0dfad5168e32757dcf8",
         "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "result.json": "8eb79f771a57fdd2ad48e75111bdab763023f93c72609d45c55bb43474ede82c"
       }
@@ -42,10 +42,58 @@
         "mismatched": 0
       },
       "artifacts_sha256": {
-        "script.js": "41442a307043ee04ac59ed5f4e5963c76ad2b84dc5c720cfae36f7e51eead087",
+        "script.js": "7fd6a8df55cb19fe31eacbbce3ad6cbbfadd66b2644c7e6ef7c87c79d4416c58",
         "k6-config.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
         "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "manifest.json": "443d6fc85f59c812798d08f325225268ef146dcca7e22e10b19a9f2fe9f3f53f",
+        "manifest.json": "a0191bb8b98f62bb58ce0164c7eb3e0feb0202ef89a874af98c903a4482aae81",
+        "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "result.json": "509d2bb383e5c9ca971841433c18b9c2468e28fbefbd51dd889f1882b24e8427"
+      }
+    },
+    {
+      "engine": "k6",
+      "case": "numeric_equal",
+      "requests": 2,
+      "failed": 0,
+      "ground_truth": {
+        "received": 2,
+        "completed": 2,
+        "failed": 0
+      },
+      "verification": {
+        "received": 2,
+        "matched": 2,
+        "mismatched": 0
+      },
+      "artifacts_sha256": {
+        "script.js": "14ebd66485fc9b0be1ab34318311509b97fed37f297440b307add4287ab57ec3",
+        "k6-config.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "manifest.json": "3ce164f5360977247e79e6f348f98c9851f84abaa103fabff61bfb154f932b2f",
+        "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "result.json": "8eb79f771a57fdd2ad48e75111bdab763023f93c72609d45c55bb43474ede82c"
+      }
+    },
+    {
+      "engine": "k6",
+      "case": "type_mismatch",
+      "requests": 2,
+      "failed": 2,
+      "ground_truth": {
+        "received": 2,
+        "completed": 2,
+        "failed": 0
+      },
+      "verification": {
+        "received": 2,
+        "matched": 2,
+        "mismatched": 0
+      },
+      "artifacts_sha256": {
+        "script.js": "2b5393d6ced032373fed3f7f0ecb4d7ac781e03ab0b8da0ef45525360be10e25",
+        "k6-config.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "manifest.json": "610e6805e666087a977cf8009d912b5b82c44faf3efe5c5d0275d5a5de33641b",
         "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "result.json": "509d2bb383e5c9ca971841433c18b9c2468e28fbefbd51dd889f1882b24e8427"
       }
@@ -68,10 +116,10 @@
       "artifacts_sha256": {
         "locust.conf": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "manifest.json": "11fbb35df2fcc0ec7a93dd751b8b4ef79975a864010e03921c7ac9fc3ae872a6",
+        "manifest.json": "acb38d89694444164c28ff9cce3883bc6c850557b467b16d5610f5d388fc0885",
         "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "result.json": "7cc4a97e505073e65082799f1d2532a99cf70a4a2771fabdb22a8c56021bb21d",
-        "locustfile.py": "17d7303d2285351c305ec9f04d1d93df4ea5a82ea092280421676c9355ac9e4c"
+        "locustfile.py": "7f9a95d2acd1dc6ab2a5f1be549e9a678c6f447fa9a26c0e42ee407f899afa18"
       }
     },
     {
@@ -92,10 +140,58 @@
       "artifacts_sha256": {
         "locust.conf": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "manifest.json": "c4884a563b065ad24ed5b5c079ac99f36c92d126564ea1b87776a8defa86f3fd",
+        "manifest.json": "f091b1743f3ec70a8355fcb4026e4c62f03d5336c723fa36b5986be501c3c7ef",
         "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "result.json": "83033d9e6a6466ca47ad59acca214e19b32f63621161881af5c89ea7438ab952",
-        "locustfile.py": "9346714e60874a21a740a58793b0c3a08001bf8a592deebe283cb893e62b4d7b"
+        "locustfile.py": "fb88e1de82b412c070be01f8d143dbf8132dab810f9e66d590a8a48a1c930f4c"
+      }
+    },
+    {
+      "engine": "locust",
+      "case": "numeric_equal",
+      "requests": 2,
+      "failed": 0,
+      "ground_truth": {
+        "received": 2,
+        "completed": 2,
+        "failed": 0
+      },
+      "verification": {
+        "received": 2,
+        "matched": 2,
+        "mismatched": 0
+      },
+      "artifacts_sha256": {
+        "locust.conf": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "manifest.json": "16e66b0be22070c93bb7da99bfa9336a5adc24b613d16ea51823f33a21a97ddb",
+        "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "result.json": "7cc4a97e505073e65082799f1d2532a99cf70a4a2771fabdb22a8c56021bb21d",
+        "locustfile.py": "d4481e89e3b79fbd3bb8f125feb4df0f8d8dab327080540d2113aad08752c458"
+      }
+    },
+    {
+      "engine": "locust",
+      "case": "type_mismatch",
+      "requests": 2,
+      "failed": 2,
+      "ground_truth": {
+        "received": 2,
+        "completed": 2,
+        "failed": 0
+      },
+      "verification": {
+        "received": 2,
+        "matched": 2,
+        "mismatched": 0
+      },
+      "artifacts_sha256": {
+        "locust.conf": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "manifest.json": "c0d3cdca7dbb2525106ca426a70e7cec77f773a94c1aac9b55ac17059992a692",
+        "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "result.json": "83033d9e6a6466ca47ad59acca214e19b32f63621161881af5c89ea7438ab952",
+        "locustfile.py": "ffe5da6cb1a9ef27d96a6d0bd68a26843e542c592644b18486fcf10d499284e3"
       }
     }
   ],

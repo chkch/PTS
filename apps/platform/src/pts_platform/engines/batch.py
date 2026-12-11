@@ -207,6 +207,8 @@ with build_opener(ProxyHandler({})).open('__CONFIG_URL__',timeout=3) as source:
     ITEMS=json.load(source)['requests']
 
 def equal(a,b):
+    if (type(a) in (int,float) and type(b) in (int,float)):
+        return a==b
     if type(a) is not type(b): return False
     if isinstance(a,dict):
         return a.keys()==b.keys() and all(equal(a[k],b[k]) for k in a)

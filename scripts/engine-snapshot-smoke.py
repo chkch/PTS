@@ -34,7 +34,7 @@ try:
     origin = json.loads(mock.stdout.readline())["address"]
     records = []
     for engine in ("k6", "locust"):
-        for case in ("success", "assertion_failure"):
+        for case in ("success", "assertion_failure", "numeric_equal", "type_mismatch"):
             namespace = "batch-" + uuid.uuid4().hex[:12]
             sentinel = "private-" + uuid.uuid4().hex
             definition = DatasetDefinition(
@@ -98,8 +98,13 @@ try:
                 2,
                 secret_resolver=lambda *_, value=sentinel: value,
                 signer=RuntimeSigner(signer_ref, sign),
-                expected_json_path=("ok",),
-                expected_json="true" if case == "success" else "false",
+                expected_json_path=("code",) if case == "numeric_equal" else ("ok",),
+                expected_json={
+                    "success": "true",
+                    "assertion_failure": "false",
+                    "numeric_equal": "1.0",
+                    "type_mismatch": "1",
+                }[case],
             )
             digests = [fixture_wire_digest(item) for item in batch.requests]
             with opener.open(
@@ -126,11 +131,12 @@ try:
                 origin + "/__admin/verification?namespace=" + namespace, timeout=2
             ) as r:
                 verification = json.load(r)
-            expected_failed = 0 if case == "success" else 2
+            expected_failed = 0 if case in {"success", "numeric_equal"} else 2
             if (
                 result.requests != 2
                 or result.failed != expected_failed
-                or result.status != ("COMPLETED" if case == "success" else "FAILED")
+                or result.status
+                != ("COMPLETED" if case in {"success", "numeric_equal"} else "FAILED")
                 or counts != {"received": 2, "completed": 2, "failed": 0}
                 or verification != {"received": 2, "matched": 2, "mismatched": 0}
             ):
