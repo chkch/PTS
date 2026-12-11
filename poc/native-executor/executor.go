@@ -103,7 +103,7 @@ func (e *Executor) Root() string { return e.root }
 
 func validSpec(s Spec) bool {
 	if !runIDPattern.MatchString(s.RunID) || !filepath.IsAbs(s.Executable) ||
-		s.FencingToken == 0 || s.Revision == 0 || len(s.Args) > 128 ||
+		s.FencingToken == 0 || len(s.Args) > 128 ||
 		time.Until(s.LeaseDeadline) <= 0 || time.Until(s.LeaseDeadline) > 30*time.Second {
 		return false
 	}
@@ -122,6 +122,13 @@ func validSpec(s Spec) bool {
 }
 
 func (e *Executor) Prepare(s Spec) error {
+	if s.Revision == 0 {
+		return ErrInvalid
+	}
+	return e.prepare(s)
+}
+
+func (e *Executor) prepare(s Spec) error {
 	if !validSpec(s) {
 		return ErrInvalid
 	}
@@ -280,7 +287,9 @@ func (r *run) monitor() {
 		if r.status.State == Running && !time.Now().Before(r.status.LeaseDeadline) {
 			r.status.State = Expired
 			r.mu.Unlock()
-			r.terminate()
+			// Graceful stop is for explicit requests. At the lease deadline
+			// the workload no longer has permission to run.
+			killGroup(r.cmd.Process.Pid, syscall.SIGKILL)
 			return
 		}
 		r.mu.Unlock()

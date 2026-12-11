@@ -38,7 +38,8 @@ func TestSupervisedExecutorLifecycle(t *testing.T) {
 		}{
 			{"success", "sleep 30 & printf '%s' $! > background.pid; exit 0", Completed, 0, 4 * time.Second},
 			{"failed", "exit 7", Failed, 7, 4 * time.Second},
-			{"expires", "trap '' TERM; exec sleep 30", Expired, -1, 700 * time.Millisecond},
+			{"expires", "trap 'printf expired > term-observed' TERM; sleep 30 & wait $!",
+				Expired, -1, 700 * time.Millisecond},
 		} {
 			spec := Spec{RunID: example.id, Executable: "/bin/sh", Args: []string{"-c", example.command},
 				FencingToken: 1, Revision: 1, LeaseDeadline: time.Now().Add(example.ttl)}
@@ -55,6 +56,12 @@ func TestSupervisedExecutorLifecycle(t *testing.T) {
 			if example.id == "success" {
 				child := readProcessIDs(t, filepath.Join(executor.Root(), spec.RunID, "background.pid"), 1)
 				assertProcessesStopped(t, child)
+			}
+			if example.id == "expires" {
+				_, err := os.Stat(filepath.Join(executor.Root(), spec.RunID, "term-observed"))
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("workload got grace after the hard deadline: %v", err)
+				}
 			}
 		}
 
