@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/chkch/PTS/poc/native-executor/internal/supervisor"
 )
 
 var (
@@ -59,15 +61,17 @@ type run struct {
 	spec   Spec
 	status Status
 	cmd    *exec.Cmd
+	watch  *supervisedProcess
 	wake   chan struct{}
 	done   chan struct{}
 }
 
 type Executor struct {
-	root   string
-	mu     sync.Mutex
-	runs   map[string]*run
-	closed bool
+	root           string
+	supervisorPath string
+	mu             sync.Mutex
+	runs           map[string]*run
+	closed         bool
 }
 
 var runIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
@@ -182,19 +186,31 @@ func (e *Executor) Start(id string, token uint64) error {
 		close(r.done)
 		return ErrTerminal
 	}
-	cmd := exec.Command(r.spec.Executable, r.spec.Args...)
+	executable, args := r.spec.Executable, r.spec.Args
+	if e.supervisorPath != "" {
+		args = append([]string{executable}, args...)
+		executable = e.supervisorPath
+	}
+	cmd := exec.Command(executable, args...)
 	cmd.Dir = filepath.Join(e.root, id)
 	cmd.Env = minimalEnv()
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	var watch *supervisedProcess
+	if e.supervisorPath == "" {
+		err = cmd.Start()
+	} else {
+		watch, err = startSupervised(cmd, r.status.LeaseDeadline)
+	}
+	if err != nil {
 		r.status.State = Failed
 		close(r.done)
 		return ErrStart
 	}
 	r.cmd = cmd
+	r.watch = watch
 	r.status.State = Running
 	go r.waitProcess()
 	go r.monitor()
@@ -211,17 +227,21 @@ func (r *run) waitProcess() {
 	err := r.cmd.Wait()
 	// Kill any descendant left in this private group after the leader exits.
 	killGroup(r.cmd.Process.Pid, syscall.SIGKILL)
+	exitCode := r.cmd.ProcessState.ExitCode()
+	succeeded := err == nil
+	if r.watch != nil {
+		exitCode = r.watch.exitCode()
+		succeeded = exitCode == 0
+	}
 	r.mu.Lock()
 	if r.status.State == Running {
-		if err == nil {
+		if succeeded {
 			r.status.State = Completed
 		} else {
 			r.status.State = Failed
 		}
 	}
-	if r.cmd.ProcessState != nil {
-		r.status.ExitCode = r.cmd.ProcessState.ExitCode()
-	}
+	r.status.ExitCode = exitCode
 	close(r.done)
 	r.mu.Unlock()
 }
@@ -232,7 +252,7 @@ func (r *run) terminate() {
 	select {
 	case <-r.done:
 		return
-	case <-time.After(120 * time.Millisecond):
+	case <-time.After(supervisor.StopGrace):
 	}
 	killGroup(pid, syscall.SIGKILL)
 }

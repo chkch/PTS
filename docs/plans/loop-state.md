@@ -13,7 +13,8 @@
 - S005-I 交付 PostgreSQL Outbox 后台 Worker 和持久 Runner 命令。旧事件可迁移，命令和事件完成标记原子提交，重启后未 ACK 命令仍可读取。租约失效后过滤旧预留，关闭通知保留原 attempt 和 fencing token。[S005-I 规格](../specs/005i-runner-commands/spec.md) · [PR #13](https://github.com/chkch/PTS/pull/13)
 - S005-J 交付 mTLS Runner 双向控制流。按节点发送持久租约通知，逐条确认并在断线后重放未确认命令。Go Runner 每次接入前重新对账，关闭通知只停止原 fencing token 的本地任务。[S005-J 规格](../specs/005j-runner-control-stream/spec.md) · [PR #14](https://github.com/chkch/PTS/pull/14)
 - S005-K 交付独立 mTLS 遥测端点和 SQLite 上传 Worker。按证书节点验证新旧租约 attempt，整批授权后同步写入 ClickHouse，收到有效 ACK 才清理本地队列。暂时故障有界退避，重连按原键补传。[S005-K 规格](../specs/005k-telemetry-upload/spec.md) · [PR #15](https://github.com/chkch/PTS/pull/15)
-- S005-L 将 k6 和 Locust 的有限 HTTP 快照请求指标接入 S005-B 固定桶与 SQLite 队列。记录请求发起、应用断言结果、超时和微秒耗时，损坏或缺失样本标记不完整。[S005-L 规格](../specs/005l-engine-metrics/spec.md)
+- S005-L 将 k6 和 Locust 的有限 HTTP 快照请求指标接入 S005-B 固定桶与 SQLite 队列。记录请求发起、应用断言结果、超时和微秒耗时，损坏或缺失样本标记不完整。[S005-L 规格](../specs/005l-engine-metrics/spec.md) · [PR #16](https://github.com/chkch/PTS/pull/16)
+- S005-M 交付可信 Native Executor 监督模式。启用后监督程序在 Runner 崩溃时清理私有进程组，保留启动错误、正常退出码和本地 TTL。新 Executor 继续保留缺少停流证据的旧租约。[S005-M 规格](../specs/005m-native-supervisor/spec.md)
 
 ## 验证结果
 
@@ -26,14 +27,15 @@
 - S005-I 本地双数据库回归通过 407 项 Python 测试，其中 PostgreSQL 17.12 集成用例 31 项、ClickHouse 25.8.1.5101 集成用例 9 项。新增 3 项覆盖旧账本升级、并发投递、重启重读、节点隔离和失效通知过滤。Go 竞态测试、Ruff、Python 构建及 GitHub CI 6 项检查通过。
 - S005-J 本地双数据库回归通过 408 项 Python 测试，其中 PostgreSQL 集成用例 32 项、ClickHouse 集成用例 9 项。Go 竞态测试、Go ↔ Python Gateway ↔ PostgreSQL 双向控制互操作、Ruff、Python 构建、k6/Locust 冒烟及快照回归和 GitHub CI 6 项检查通过。
 - S005-K 本地双数据库回归通过 410 项 Python 测试，新增双库 mTLS 与丢 ACK 补传测试和有界退避测试。Go 竞态测试、Ruff、Python 构建及 GitHub CI 6 项检查通过。
-- S005-L 本地双数据库回归通过 411 项 Python 测试。真实 k6/Locust 8 个快照场景通过计数、断言、直方图、作用域和凭据检查，两引擎各通过 1 次独立超时验证。Go 竞态测试、Ruff 和 Python 构建通过。
+- S005-L 本地双数据库回归通过 411 项 Python 测试。真实 k6/Locust 8 个快照场景通过计数、断言、直方图、作用域和凭据检查，两引擎各通过 1 次独立超时验证。Go 竞态测试、Ruff、Python 构建及 GitHub CI 6 项检查通过。
+- S005-M 本地 Go 竞态测试通过，覆盖启动失败、自然退出后清理组内后代、TTL 和 SIGKILL 终止 Runner。重启后仍拒绝无本地停流证据的确认。双数据库回归 411 项、Ruff 和 Python 构建通过。
 
 ## 待办
 
-- Runner 证书签发、崩溃后残留进程清理和部署级 TTL 验证。开放正式执行前完成 B01 授权。
+- 接入部署用 Runner 证书签发渠道并执行部署级 TTL 验证。开放正式执行前完成 B01 授权。
 - S003-B 数据集随机取行、join 和多文件支持。
-- P15/P17/P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
+- P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
 
-从最新 `main` 新建分支，为可信 Native Executor 接入 Runner 崩溃后的残留进程组清理。先验证进程启动、正常退出、TTL、强制终止 Runner，以及重启后仍保守处理缺少停流证据的租约。[S005-A 规格](../specs/005a-native-executor/spec.md) · [S005-F 规格](../specs/005f-runner-reconciliation/spec.md)
+从最新 `main` 开始部署验收。接入 Runner CA 和 S005-M 监督模式，在指定 Mac M4、Linux ARM64/AMD64 及 Scale 环境验证网络分区、进程与主机崩溃、部署级 TTL、ClickHouse 过载及指标精度，按证据更新 P15–P18。[验收追踪](V1.2-traceability.md) · [S005-M 规格](../specs/005m-native-supervisor/spec.md)
