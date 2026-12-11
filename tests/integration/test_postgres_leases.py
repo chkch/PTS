@@ -783,3 +783,108 @@ def test_runner_command_migration_backfills_only_applicable_deliveries(db):
     ]
     assert store.deliver_runner_command() == "delivered"
     assert store.list_runner_commands("n1")[-1].lease.fencing_token == pending.fencing_token
+
+
+def test_runner_control_stream_replays_until_authenticated_ack(db, tmp_path, monkeypatch):
+    import ssl
+    from hashlib import sha256
+
+    import grpc
+    from google.protobuf.empty_pb2 import Empty
+    from pts_platform import runner_gateway
+    from pts_platform.runner_proto import runner_pb2 as wire
+    from pts_platform.runner_proto.runner_pb2_grpc import RunnerGatewayStub
+    from runner_tls import certificates
+
+    monkeypatch.setattr(runner_gateway, "MAX_CONTROL_STREAMS", 1)
+    ca, root, pair = certificates(tmp_path)
+    store = PostgresLeaseStore(db)
+    first = store.reserve(request())
+    second = store.reserve(request("s2"))
+    peer = store.reserve(request("s3", node="n2"))
+    for _ in range(3):
+        assert store.deliver_runner_command() == "delivered"
+    nodes = {
+        sha256(ssl.PEM_cert_to_DER_cert(pair[node][1].decode("ascii"))).hexdigest(): node
+        for node in ("n1", "n2")
+    }
+    server, port = runner_gateway.create_server(
+        store,
+        "127.0.0.1:0",
+        server_key=pair["server"][0],
+        server_chain=pair["server"][1],
+        runner_ca=ca,
+        certificate_nodes=nodes,
+    )
+    server.start()
+    ready = wire.RunnerEvent(ready=Empty())
+
+    def secure(node):
+        return grpc.secure_channel(
+            f"localhost:{port}", grpc.ssl_channel_credentials(root, *pair[node])
+        )
+
+    try:
+        with secure("n1") as conn, secure("n2") as other:
+            stubs = [RunnerGatewayStub(conn), RunnerGatewayStub(other)]
+            a, b = stubs
+            unregistered = a.Connect(iter((ready,)), timeout=3)
+            with pytest.raises(grpc.RpcError) as exc:
+                next(unregistered)
+            assert exc.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+            for stub, node in zip(stubs, ("n1", "n2"), strict=True):
+                stub.Register(
+                    wire.RegisterRequest(node_id=node, node_name=node, agent_version="1"), timeout=3
+                )
+
+            peer_stream = b.Connect(iter((ready,)), timeout=5)
+            assert next(peer_stream).lease.fencing_token == peer.fencing_token
+            assert list(peer_stream) == []
+            first_id, second_id = [item.command_id for item in store.list_runner_commands("n1")]
+
+            def wrong():
+                yield ready
+                yield wire.RunnerEvent(ack_command_id=second_id)
+
+            stream = a.Connect(wrong(), timeout=5)
+            original = next(stream)
+            assert original.command_id == first_id
+            assert original.notice_type == wire.LEASE_NOTICE_TYPE_RESERVED
+            assert original.lease.fencing_token == first.fencing_token
+            assert original.lease.key == wire.LeaseKey(**first.key.model_dump())
+            with pytest.raises(grpc.RpcError) as exc:
+                next(stream)
+            assert exc.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+
+            stream = a.Connect(iter((ready,)), timeout=5)
+            assert next(stream) == original
+            assert list(stream) == []
+            assert [item.command_id for item in store.list_runner_commands("n1")] == [
+                first_id,
+                second_id,
+            ]
+
+            awaiting_ack = Event()
+
+            def acknowledgements():
+                yield ready
+                yield wire.RunnerEvent(ack_command_id=first_id)
+                awaiting_ack.wait(5)
+
+            stream = a.Connect(acknowledgements(), timeout=5)
+            try:
+                assert next(stream) == original
+                next_command = next(stream)
+                assert next_command.command_id == second_id
+                assert next_command.lease.fencing_token == second.fencing_token
+                crowded = b.Connect(iter((ready,)), timeout=3)
+                with pytest.raises(grpc.RpcError) as exc:
+                    next(crowded)
+                assert exc.value.code() == grpc.StatusCode.RESOURCE_EXHAUSTED
+                assert len(a.ListOpenLeases(wire.ListOpenLeasesRequest(), timeout=3).leases) == 2
+                assert [item.command_id for item in store.list_runner_commands("n1")] == [second_id]
+            finally:
+                stream.cancel()
+                awaiting_ack.set()
+    finally:
+        server.stop(0).wait()

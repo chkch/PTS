@@ -23,6 +23,7 @@ const (
 	RunnerGateway_Register_FullMethodName       = "/performance.runner.v1.RunnerGateway/Register"
 	RunnerGateway_ListOpenLeases_FullMethodName = "/performance.runner.v1.RunnerGateway/ListOpenLeases"
 	RunnerGateway_ConfirmStopped_FullMethodName = "/performance.runner.v1.RunnerGateway/ConfirmStopped"
+	RunnerGateway_Connect_FullMethodName        = "/performance.runner.v1.RunnerGateway/Connect"
 )
 
 // RunnerGatewayClient is the client API for RunnerGateway service.
@@ -32,6 +33,7 @@ type RunnerGatewayClient interface {
 	Register(ctx context.Context, in *RegisterRequest, opts ...grpc.CallOption) (*RegisterResponse, error)
 	ListOpenLeases(ctx context.Context, in *ListOpenLeasesRequest, opts ...grpc.CallOption) (*ListOpenLeasesResponse, error)
 	ConfirmStopped(ctx context.Context, in *ConfirmStoppedRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RunnerEvent, RunnerCommand], error)
 }
 
 type runnerGatewayClient struct {
@@ -72,6 +74,19 @@ func (c *runnerGatewayClient) ConfirmStopped(ctx context.Context, in *ConfirmSto
 	return out, nil
 }
 
+func (c *runnerGatewayClient) Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RunnerEvent, RunnerCommand], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &RunnerGateway_ServiceDesc.Streams[0], RunnerGateway_Connect_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[RunnerEvent, RunnerCommand]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type RunnerGateway_ConnectClient = grpc.BidiStreamingClient[RunnerEvent, RunnerCommand]
+
 // RunnerGatewayServer is the server API for RunnerGateway service.
 // All implementations must embed UnimplementedRunnerGatewayServer
 // for forward compatibility.
@@ -79,6 +94,7 @@ type RunnerGatewayServer interface {
 	Register(context.Context, *RegisterRequest) (*RegisterResponse, error)
 	ListOpenLeases(context.Context, *ListOpenLeasesRequest) (*ListOpenLeasesResponse, error)
 	ConfirmStopped(context.Context, *ConfirmStoppedRequest) (*emptypb.Empty, error)
+	Connect(grpc.BidiStreamingServer[RunnerEvent, RunnerCommand]) error
 	mustEmbedUnimplementedRunnerGatewayServer()
 }
 
@@ -97,6 +113,9 @@ func (UnimplementedRunnerGatewayServer) ListOpenLeases(context.Context, *ListOpe
 }
 func (UnimplementedRunnerGatewayServer) ConfirmStopped(context.Context, *ConfirmStoppedRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method ConfirmStopped not implemented")
+}
+func (UnimplementedRunnerGatewayServer) Connect(grpc.BidiStreamingServer[RunnerEvent, RunnerCommand]) error {
+	return status.Error(codes.Unimplemented, "method Connect not implemented")
 }
 func (UnimplementedRunnerGatewayServer) mustEmbedUnimplementedRunnerGatewayServer() {}
 func (UnimplementedRunnerGatewayServer) testEmbeddedByValue()                       {}
@@ -173,6 +192,13 @@ func _RunnerGateway_ConfirmStopped_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RunnerGateway_Connect_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(RunnerGatewayServer).Connect(&grpc.GenericServerStream[RunnerEvent, RunnerCommand]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type RunnerGateway_ConnectServer = grpc.BidiStreamingServer[RunnerEvent, RunnerCommand]
+
 // RunnerGateway_ServiceDesc is the grpc.ServiceDesc for RunnerGateway service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -193,6 +219,13 @@ var RunnerGateway_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _RunnerGateway_ConfirmStopped_Handler,
 		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "Connect",
+			Handler:       _RunnerGateway_Connect_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+	},
 	Metadata: "pts_platform/runner_proto/runner.proto",
 }

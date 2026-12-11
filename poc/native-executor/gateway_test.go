@@ -66,6 +66,28 @@ func (s *reconciliationServer) ConfirmStopped(
 	return &emptypb.Empty{}, nil
 }
 
+func testRunnerGateway(t *testing.T, service runnerpb.RunnerGatewayServer) *RunnerGateway {
+	t.Helper()
+	listener := bufconn.Listen(1024 * 1024)
+	server := grpc.NewServer()
+	runnerpb.RegisterRunnerGatewayServer(server, service)
+	go server.Serve(listener)
+	t.Cleanup(server.Stop)
+	connection, err := grpc.NewClient(
+		"passthrough:///gateway",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return listener.DialContext(ctx)
+		}),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := &RunnerGateway{connection: connection, client: runnerpb.NewRunnerGatewayClient(connection)}
+	t.Cleanup(func() { gateway.Close() })
+	return gateway
+}
+
 func TestGatewayReconciliationRequiresLocalTerminationEvidence(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -97,23 +119,7 @@ func TestGatewayReconciliationRequiresLocalTerminationEvidence(t *testing.T) {
 	}
 
 	service := &reconciliationServer{}
-	listener := bufconn.Listen(1024 * 1024)
-	server := grpc.NewServer()
-	runnerpb.RegisterRunnerGatewayServer(server, service)
-	go server.Serve(listener)
-	defer server.Stop()
-	connection, err := grpc.NewClient(
-		"passthrough:///gateway",
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-			return listener.DialContext(ctx)
-		}),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer connection.Close()
-	gateway := &RunnerGateway{client: runnerpb.NewRunnerGatewayClient(connection)}
+	gateway := testRunnerGateway(t, service)
 	registration := &runnerpb.RegisterRequest{NodeId: "n1", NodeName: "runner", AgentVersion: "1"}
 	if err := gateway.Reconcile(ctx, local, registration); status.Code(err) != codes.Unavailable {
 		t.Fatalf("confirmation RPC failure = %v", err)
@@ -128,5 +134,81 @@ func TestGatewayReconciliationRequiresLocalTerminationEvidence(t *testing.T) {
 	defer service.mu.Unlock()
 	if !reflect.DeepEqual(service.confirmations, []int64{3, 3}) || service.registrations != 3 {
 		t.Fatalf("confirmations = %v, registrations = %d", service.confirmations, service.registrations)
+	}
+}
+
+type controlStreamServer struct {
+	reconciliationServer
+}
+
+func (s *controlStreamServer) ListOpenLeases(
+	context.Context, *runnerpb.ListOpenLeasesRequest,
+) (*runnerpb.ListOpenLeasesResponse, error) {
+	return &runnerpb.ListOpenLeasesResponse{}, nil
+}
+
+func (s *controlStreamServer) Connect(
+	stream grpc.BidiStreamingServer[runnerpb.RunnerEvent, runnerpb.RunnerCommand],
+) error {
+	ready, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	if ready.GetReady() == nil {
+		return status.Error(codes.InvalidArgument, "expected open request")
+	}
+	key := &runnerpb.LeaseKey{ProjectId: "p", RunId: "r", ShardId: "s", Attempt: 1}
+	closed := &runnerpb.RunnerCommand{
+		CommandId: 50, NoticeType: runnerpb.LeaseNoticeType_LEASE_NOTICE_TYPE_CLOSED,
+		Lease: &runnerpb.OpenLease{FencingToken: 8, Key: key},
+	}
+	for range 2 {
+		if err := stream.Send(closed); err != nil {
+			return err
+		}
+		receipt, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		if receipt.GetAckCommandId() != closed.GetCommandId() {
+			return status.Error(codes.InvalidArgument, "incorrect command acknowledgment")
+		}
+	}
+	return nil
+}
+
+func TestControlStreamAppliesOnlyOriginalFenceAndAcknowledgesReplay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	local, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close(ctx)
+	for _, token := range []uint64{8, 9} {
+		id, err := local.PrepareLease(Spec{
+			Executable: "/bin/sleep", Args: []string{"30"}, FencingToken: token, Revision: 1,
+			LeaseDeadline: time.Now().Add(20 * time.Second),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := local.Start(id, token); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gateway := testRunnerGateway(t, &controlStreamServer{})
+	registration := &runnerpb.RegisterRequest{NodeId: "n1", NodeName: "runner", AgentVersion: "1"}
+	if err := gateway.FollowCommands(ctx, local, registration); err != nil {
+		t.Fatal(err)
+	}
+	old, err := local.Status(leaseRunID(8))
+	if err != nil || old.State != Stopped {
+		t.Fatalf("original lease = %+v, %v", old, err)
+	}
+	current, err := local.Status(leaseRunID(9))
+	if err != nil || current.State != Running {
+		t.Fatalf("new lease = %+v, %v", current, err)
 	}
 }

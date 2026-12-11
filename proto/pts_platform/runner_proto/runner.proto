@@ -11,6 +11,7 @@ service RunnerGateway {
   rpc Register(RegisterRequest) returns (RegisterResponse);
   rpc ListOpenLeases(ListOpenLeasesRequest) returns (ListOpenLeasesResponse);
   rpc ConfirmStopped(ConfirmStoppedRequest) returns (google.protobuf.Empty);
+  rpc Connect(stream RunnerEvent) returns (stream RunnerCommand);
 }
 
 message RegisterRequest {
@@ -51,4 +52,23 @@ message ListOpenLeasesResponse {
 message ConfirmStoppedRequest {
   LeaseKey key = 1;
   int64 fencing_token = 2;
+}
+
+message RunnerEvent {
+  oneof event {
+    google.protobuf.Empty ready = 1;
+    int64 ack_command_id = 2;
+  }
+}
+
+enum LeaseNoticeType {
+  LEASE_NOTICE_TYPE_UNSPECIFIED = 0;
+  LEASE_NOTICE_TYPE_RESERVED = 1;
+  LEASE_NOTICE_TYPE_CLOSED = 2;
+}
+
+message RunnerCommand {
+  int64 command_id = 1;
+  LeaseNoticeType notice_type = 2;
+  OpenLease lease = 3;
 }
