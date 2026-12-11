@@ -3,7 +3,8 @@
 import pytest
 from pts_platform.datasets.allocation import RowReader, plan_unique
 from pts_platform.datasets.models import DatasetDefinition, ReadPolicy, ShardDemand
-from pts_platform.datasets.parser import parse_dataset
+from pts_platform.datasets.parser import DatasetError, parse_dataset
+from pts_platform.datasets.relations import RowAlignment, compose_dataset
 from pts_platform.engines.batch import BatchError, prepare_batch
 from pts_platform.http_spec.models import HttpConfig, HttpRequestSpec, Layer, SecretRef
 from pts_platform.http_spec.resolver import resolve_http
@@ -66,6 +67,36 @@ def test_prepared_batch_contains_rendered_rows_only_in_private_payload(policy, i
     assert batch.requests[0]["headers"]["authorization"] == "Bearer private-token"
     assert "private-token" not in repr(batch)
     assert "first" not in repr(batch)
+
+
+def test_composed_dataset_keeps_row_and_reference_through_batch_rendering():
+    accounts, old_allocation, snapshot = fixture()
+    base = parse_dataset(
+        b"id\na\nb\n",
+        DatasetDefinition(
+            project_id="p", dataset_id="base", version=1, format="csv", columns=({"name": "id"},)
+        ),
+    )
+    combined = compose_dataset(
+        base,
+        ((accounts, RowAlignment(columns=("account",))),),
+        dataset_id="combined",
+        version=1,
+    )
+    with pytest.raises(DatasetError, match="DATASET_ALLOCATION_MISMATCH"):
+        RowReader(combined, old_allocation)
+    allocation = plan_unique(
+        combined.metadata, "p", "r", (ShardDemand(shard_id="s", row_count=2),)
+    ).allocations[0]
+    batch = prepare_batch(
+        snapshot,
+        RowReader(combined, allocation, ReadPolicy(order="random", seed=1)),
+        2,
+        secret_resolver=lambda *_: "private-token",
+    )
+    assert batch.dataset_ref == combined.metadata.ref
+    assert batch.row_indices == (1, 0)
+    assert [item["url"].split("account=")[1] for item in batch.requests] == ["second", "first"]
 
 
 def test_bad_scope_and_unsupported_controls_fail_closed():
