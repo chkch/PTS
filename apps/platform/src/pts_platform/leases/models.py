@@ -99,3 +99,9 @@ class LeaseGrant(Contract):
     status: LeaseStatus
     allocation: Allocation | None = None
     account_ids: tuple[Id, ...] = ()
+
+
+class OutboxEvent(Contract):
+    event_id: BigPositive
+    event_type: Literal["reserved", "closed"]
+    lease: LeaseGrant

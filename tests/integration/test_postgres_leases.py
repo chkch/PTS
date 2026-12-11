@@ -3,7 +3,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 from uuid import uuid4
 
 import psycopg
@@ -407,4 +407,156 @@ def test_runner_stop_confirmation_is_owned_and_idempotent_across_attempts(db):
     assert store.get(second.key) == second
     assert query(db, "SELECT fencing_token FROM outbox_events WHERE event_type = 'closed'") == [
         (first.fencing_token,)
+    ]
+
+
+@pytest.mark.parametrize("db", ["0002_runner_registration"], indirect=True)
+def test_outbox_delivers_events_from_existing_ledger(db):
+    store = PostgresLeaseStore(db)
+    lease = store.reserve(request())
+    config = Config(ROOT / "alembic.ini")
+    command.upgrade(config, "head")
+    seen = []
+
+    assert store.deliver_next_event(lambda conn, event: seen.append(event)) == "delivered"
+    assert [(event.event_type, event.lease) for event in seen] == [("reserved", lease)]
+    assert PostgresLeaseStore(db).deliver_next_event(pytest.fail) == "empty"
+
+
+def test_outbox_concurrent_consumers_skip_locked_and_do_not_redeliver(db):
+    store = PostgresLeaseStore(db)
+    first = store.reserve(request())
+    second = store.reserve(request("s2"))
+    entered, release = Event(), Event()
+    seen = []
+
+    def held(conn, event):
+        seen.append(event.lease.fencing_token)
+        entered.set()
+        assert release.wait(timeout=5)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(store.deliver_next_event, held)
+        try:
+            assert entered.wait(timeout=5)
+            assert (
+                store.deliver_next_event(lambda conn, event: seen.append(event.lease.fencing_token))
+                == "delivered"
+            )
+            assert store.deliver_next_event(pytest.fail) == "empty"
+        finally:
+            release.set()
+
+    assert pending.result() == "delivered"
+    assert seen == [first.fencing_token, second.fencing_token]
+    assert PostgresLeaseStore(db).deliver_next_event(pytest.fail) == "empty"
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, psycopg.errors.DivisionByZero])
+def test_outbox_rolls_back_consumer_and_retries_same_event_after_delay(db, error_type):
+    store = PostgresLeaseStore(db)
+    store.reserve(request())
+    store.reserve(request("s2"))
+    with psycopg.connect(db) as conn:
+        conn.execute("CREATE TABLE consumed (id bigint PRIMARY KEY)")
+    seen = []
+
+    def record(conn, event):
+        seen.append(event.event_id)
+        conn.execute("INSERT INTO consumed VALUES (%s)", (event.event_id,))
+
+    def fail_after_write(conn, event):
+        record(conn, event)
+        if error_type is RuntimeError:
+            raise RuntimeError("consumer failed")
+        conn.execute("SELECT 1 / 0")
+
+    with pytest.raises(error_type):
+        store.deliver_next_event(fail_after_write)
+    assert query(db, "SELECT * FROM consumed") == []
+    assert store.deliver_next_event(record) == "delivered"
+    assert store.deliver_next_event(pytest.fail) == "empty"
+    with psycopg.connect(db) as conn:
+        conn.execute(
+            "UPDATE outbox_events SET available_at = clock_timestamp() WHERE event_id = %s",
+            (seen[0],),
+        )
+    assert PostgresLeaseStore(db).deliver_next_event(record) == "delivered"
+    assert seen[0] == seen[2] != seen[1]
+    assert query(db, "SELECT id FROM consumed ORDER BY id") == [(seen[0],), (seen[1],)]
+    assert store.deliver_next_event(pytest.fail) == "empty"
+
+
+def test_outbox_completion_error_rolls_back_consumer_writes(db):
+    store = PostgresLeaseStore(db)
+    store.reserve(request())
+    with psycopg.connect(db) as conn:
+        conn.execute("CREATE TABLE consumed (id bigint PRIMARY KEY)")
+        conn.execute(
+            "ALTER TABLE outbox_events ADD CONSTRAINT block_completion CHECK (completed_at IS NULL)"
+        )
+
+    def record(conn, event):
+        conn.execute("INSERT INTO consumed VALUES (%s)", (event.event_id,))
+
+    with pytest.raises(psycopg.errors.CheckViolation, match="block_completion"):
+        store.deliver_next_event(record)
+    assert query(db, "SELECT * FROM consumed") == []
+    with psycopg.connect(db) as conn:
+        conn.execute("ALTER TABLE outbox_events DROP CONSTRAINT block_completion")
+
+    assert store.deliver_next_event(record) == "delivered"
+    assert query(db, "SELECT * FROM consumed") == query(
+        db, "SELECT event_id FROM outbox_events WHERE outcome = 'delivered'"
+    )
+    assert store.deliver_next_event(pytest.fail) == "empty"
+
+
+def test_outbox_interrupted_transaction_can_be_reclaimed(db):
+    store = PostgresLeaseStore(db)
+    store.reserve(request())
+    seen = []
+
+    def interrupt(conn, event):
+        seen.append(event.event_id)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        store.deliver_next_event(interrupt)
+
+    assert (
+        PostgresLeaseStore(db).deliver_next_event(lambda conn, event: seen.append(event.event_id))
+        == "delivered"
+    )
+    assert seen[0] == seen[1]
+
+
+def test_outbox_discards_expired_reservation_and_delivers_reaped_closure(db):
+    store = PostgresLeaseStore(db)
+    lease = store.reserve(request())
+    with psycopg.connect(db) as conn:
+        conn.execute("UPDATE resource_leases SET expires_at = clock_timestamp() - interval '6 sec'")
+    assert store.deliver_next_event(pytest.fail) == "discarded"
+    assert store.deliver_next_event(pytest.fail) == "empty"
+
+    closed = store.reap_expired(lease.key, lease.fencing_token)
+    seen = []
+    assert store.deliver_next_event(lambda conn, event: seen.append(event)) == "delivered"
+    assert [(event.event_type, event.lease) for event in seen] == [("closed", closed)]
+
+
+def test_outbox_revalidates_original_attempt_after_stop_and_renewal(db):
+    store = PostgresLeaseStore(db)
+    original = store.reserve(request())
+    closed = store.confirm_stopped(original.key, original.fencing_token)
+    new = store.reserve(request(attempt=2))
+    renewed = store.renew(new.key, new.fencing_token, revision=1, ttl_seconds=60)
+    seen = []
+
+    assert store.deliver_next_event(pytest.fail) == "discarded"
+    for _ in range(2):
+        assert store.deliver_next_event(lambda conn, event: seen.append(event)) == "delivered"
+    assert [(event.event_type, event.lease) for event in seen] == [
+        ("closed", closed),
+        ("reserved", renewed),
     ]
