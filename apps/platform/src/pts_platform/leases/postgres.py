@@ -17,9 +17,12 @@ from .models import (
     LeaseError,
     LeaseGrant,
     LeaseKey,
+    RegisteredRunner,
     Renewal,
     ReservationRequest,
     Resources,
+    RunnerLease,
+    RunnerRegistration,
 )
 
 RECLAIM_BUFFER = timedelta(seconds=5)
@@ -63,14 +66,23 @@ def _owned(conn: Connection[DictRow], key: LeaseKey, fence: int) -> DictRow:
     return row
 
 
-def _grant(conn: Connection[DictRow], row: DictRow) -> LeaseGrant:
-    fence = row["fencing_token"]
-    key = LeaseKey(
-        project_id=row["project_id"],
-        run_id=row["run_id"],
-        shard_id=row["shard_id"],
-        attempt=row["attempt"],
+def _runner_lease(row: DictRow) -> RunnerLease:
+    return RunnerLease(
+        key=LeaseKey(
+            project_id=row["project_id"],
+            run_id=row["run_id"],
+            shard_id=row["shard_id"],
+            attempt=row["attempt"],
+        ),
+        fencing_token=row["fencing_token"],
+        revision=row["revision"],
+        expires_at=row["expires_at"],
     )
+
+
+def _grant(conn: Connection[DictRow], row: DictRow) -> LeaseGrant:
+    lease = _runner_lease(row)
+    fence = lease.fencing_token
     interval = conn.execute(
         """
         SELECT project_id, dataset_id, version, content_sha256, schema_sha256, start_row, end_row
@@ -83,8 +95,8 @@ def _grant(conn: Connection[DictRow], row: DictRow) -> LeaseGrant:
         start = interval.pop("start_row")
         end = interval.pop("end_row")
         allocation = Allocation(
-            run_id=key.run_id,
-            shard_id=key.shard_id,
+            run_id=lease.key.run_id,
+            shard_id=lease.key.shard_id,
             start_row=start,
             end_row=end,
             dataset_ref=DatasetRef(**interval),
@@ -97,11 +109,8 @@ def _grant(conn: Connection[DictRow], row: DictRow) -> LeaseGrant:
         )
     )
     return LeaseGrant(
-        key=key,
+        **lease.model_dump(),
         node_id=row["node_id"],
-        fencing_token=fence,
-        revision=row["revision"],
-        expires_at=row["expires_at"],
         status=row["status"],
         allocation=allocation,
         account_ids=account_ids,
@@ -219,6 +228,16 @@ def _event(conn: Connection[DictRow], fence: int, event_type: str) -> None:
     )
 
 
+def _require_registered(conn: Connection[DictRow], runner_id: str) -> None:
+    if (
+        conn.execute(
+            "SELECT 1 FROM runner_registrations WHERE node_id = %s", (runner_id,)
+        ).fetchone()
+        is None
+    ):
+        raise LeaseError("RUNNER_NOT_REGISTERED")
+
+
 class PostgresLeaseStore:
     """Each call owns its transaction. Use only with trusted control-plane inputs."""
 
@@ -236,6 +255,37 @@ class PostgresLeaseStore:
             if row is None:
                 raise LeaseError("LEASE_NOT_FOUND")
             return _grant(conn, row)
+
+    def register_runner(self, registration: RunnerRegistration) -> RegisteredRunner:
+        """Register a node already provisioned by the trusted control plane."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO runner_registrations (node_id, node_name, agent_version)
+                SELECT node_id, %s, %s FROM runner_nodes WHERE node_id = %s
+                ON CONFLICT (node_id) DO UPDATE SET node_name = EXCLUDED.node_name,
+                    agent_version = EXCLUDED.agent_version
+                RETURNING node_id
+                """,
+                (registration.node_name, registration.agent_version, registration.node_id),
+            ).fetchone()
+            if row is None:
+                raise LeaseError("RUNNER_UNAVAILABLE")
+            return RegisteredRunner(runner_id=row["node_id"])
+
+    def reconcile_runner(self, runner_id: str) -> tuple[RunnerLease, ...]:
+        """Read unclosed leases for the caller's trusted Runner identity."""
+        with self._connect() as conn:
+            _require_registered(conn, runner_id)
+            rows = conn.execute(
+                """
+                SELECT project_id, run_id, shard_id, attempt, fencing_token, revision, expires_at
+                FROM resource_leases
+                WHERE node_id = %s AND status = 'active' ORDER BY fencing_token
+                """,
+                (runner_id,),
+            )
+            return tuple(_runner_lease(row) for row in rows)
 
     def reserve(self, request: ReservationRequest) -> LeaseGrant:
         key = request.key
@@ -348,13 +398,25 @@ class PostgresLeaseStore:
         """Release capacity after the trusted caller has verified traffic stopped."""
         return self._close(key, fence, stopped=True)
 
+    def confirm_runner_stopped(self, runner_id: str, key: LeaseKey, fence: int) -> LeaseGrant:
+        """Apply confirmed local termination from the caller's trusted Runner identity."""
+        if not isinstance(runner_id, str) or not runner_id:
+            raise LeaseError("RUNNER_NOT_REGISTERED")
+        return self._close(key, fence, stopped=True, runner_id=runner_id)
+
     def reap_expired(self, key: LeaseKey, fence: int) -> LeaseGrant:
         """Release capacity after the Runner's TTL and the buffer elapsed."""
         return self._close(key, fence, stopped=False)
 
-    def _close(self, key: LeaseKey, fence: int, *, stopped: bool) -> LeaseGrant:
+    def _close(
+        self, key: LeaseKey, fence: int, *, stopped: bool, runner_id: str | None = None
+    ) -> LeaseGrant:
         with self._connect() as conn:
+            if runner_id is not None:
+                _require_registered(conn, runner_id)
             row = _owned(conn, key, fence)
+            if runner_id is not None and row["node_id"] != runner_id:
+                raise LeaseError("RUNNER_LEASE_MISMATCH")
             if row["status"] != "active":
                 return _grant(conn, row)
             now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]

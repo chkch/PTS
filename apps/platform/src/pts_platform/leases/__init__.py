@@ -6,8 +6,11 @@ from .models import (
     LeaseError,
     LeaseGrant,
     LeaseKey,
+    RegisteredRunner,
     ReservationRequest,
     Resources,
+    RunnerLease,
+    RunnerRegistration,
 )
 from .postgres import PostgresLeaseStore
 
@@ -18,6 +21,9 @@ __all__ = [
     "LeaseGrant",
     "LeaseKey",
     "PostgresLeaseStore",
+    "RegisteredRunner",
     "ReservationRequest",
     "Resources",
+    "RunnerLease",
+    "RunnerRegistration",
 ]
