@@ -4,7 +4,7 @@
 
 每轮固定步骤：选择最小可验收任务 → 查源需求/更新 spec/design/tasks → 写失败测试并记录 Red → 最小实现 Green → 重构/静态检查/相关回归 → 记录环境和限制 → 更新任务/PR → 选择下一个依赖已满足的任务。遇到真实环境/凭据阻塞，保持该项 NOT_RUN 并继续不依赖它的工作。
 
-当前 main 基线为 `2b871fa`。S001 至 S005-B 已合并，对应 PR #1–#6。S005-C 位于 `feat/v1.2-postgres-leases`，实现 PostgreSQL 宿主/节点原子额度、唯一数据行段、账户租约与隔离、持久化 fencing 和事务 Outbox。[S005C 验证](../poc/S005C-validation.md)记录真实 PostgreSQL 17.12 上的 16 项集成用例及全套回归。PR 待评审。
+当前 main 基线为 `2b871fa`。S001 至 S005-B 已合并，对应 PR #1–#6。S005-C 已提交 [PR #7](https://github.com/chkch/PTS/pull/7)，实现 PostgreSQL 宿主/节点原子额度、唯一数据行段、账户租约与隔离、持久化 fencing 和事务 Outbox。[S005C 验证](../poc/S005C-validation.md)记录真实 PostgreSQL 17.12 上的 16 项集成用例及全套回归。等待 PR CI 与评审。
 
 下一轮推进 Telemetry Ingest 的批次 ACK、ClickHouse 写入和逻辑去重。后续接入 Runner 注册、停流对账、Outbox 投递和指标 SDK；正式执行前完成 B01 授权。S003-B 随机/join/多文件和 P15 整栈故障验收仍待执行。
 
