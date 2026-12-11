@@ -47,3 +47,17 @@ S002 支持固定优先级公共配置、大小写无关 Header 和 tombstone、
 S003-A 支持有界 CSV UTF-8/BOM、JSONL 的显式类型/列/空值校验，原始字节和 schema 双哈希，默认敏感的脱敏预览，以及绑定项目/run/版本的唯一行段计划。RowReader 仅访问分配范围，unique 不允许 recycle，耗尽时返回 stop_chain / stop_run 动作。见 [规格](docs/specs/003-datasets/spec.md) 和 [验证记录](docs/poc/S003-validation.md)。
 
 公开 metadata/dump/repr 不包含 raw rows；工作进程显式读取 RuntimeRow 并通过 as_variables() 传入 S002。preview 不移动 cursor。planner 不写数据库，正式领取必须在 PG 锁定事务内校验和保存 cursor/计划；重新构建 Reader 不是故障恢复。随机/join、账户 lease、上传/存储/API 及引擎集成尚待实现。
+
+## HTTP Mock 与真实双引擎 smoke
+
+S004-A 使用 Go 1.27.5、k6 2.4.0、Locust 2.48.0，单用户、有限请求，只访问自己启动的 IPv4 loopback Mock。Go 编译器须真实可用；可用 `GO_BIN=/absolute/path/to/go` 指定，不依赖系统同名工具。
+
+```bash
+make smoke-tools                 # 安装锁定的可选 Locust 和校验过 SHA256 的 k6
+make mock-test                   # Go HTTP Mock 单测 + race
+make engine-smoke                # 构建 Mock，运行真实成功/失败/超时/取消
+```
+
+原始日志/摘要/报告保存在 `.local/poc/`；[本轮结果](docs/poc/S004-validation.md)含机器可读证据。CI 对 Linux/macOS 执行同类 smoke 并上传 fixture artifacts。默认 `make check` 只运行无需真实引擎的 Python 契约；两引擎是否通过以 `engine-smoke` 和相应 CI job 为准，缺工具会失败而非静默跳过。
+
+此 harness 不提供任意目标、动态 RPS/TPS、分布式、生产 Runner 或完整平台脚本编译；超时/取消独立于性能门禁结果，缺摘要或计数不全不得报告成功。

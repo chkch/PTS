@@ -1,0 +1,30 @@
+{
+  "k6": {
+    "version": "2.4.0",
+    "assets": {
+      "linux-amd64": {
+        "url": "https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz",
+        "sha256": "5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87"
+      },
+      "linux-arm64": {
+        "url": "https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-arm64.tar.gz",
+        "sha256": "7bb415f59d81ad649a86f6da6b3e1bd2e4e64e84909deef13e9bca70608abccb"
+      },
+      "darwin-amd64": {
+        "url": "https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-macos-amd64.zip",
+        "sha256": "e4ab42bf4546fb13d54008dee1d018a37ff74f74536da27496c12cc1dfedfd59"
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-macos-arm64.zip",
+        "sha256": "5715745adf4e5ebc92965b26b7785e54e685a370466448cb587b383330a24f20"
+      }
+    }
+  },
+  "locust": {
+    "version": "2.48.0",
+    "group": "engines"
+  },
+  "go": {
+    "version": "1.27.5"
+  }
+}
