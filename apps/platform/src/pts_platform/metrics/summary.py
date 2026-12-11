@@ -3,6 +3,7 @@
 import math
 from dataclasses import dataclass
 from datetime import datetime
+from fractions import Fraction
 
 from .contract import BUCKET_COUNT, BUCKET_UPPERS_US, MetricBatch
 from .recorder import COUNTERS
@@ -34,7 +35,8 @@ class Aggregate:
             raise ValueError("QUANTILE_INVALID")
         if not self.duration_count:
             return None
-        rank = math.ceil(q * self.duration_count)
+        # Use the decimal quantile and integer counts across the entire batch range.
+        rank = math.ceil(Fraction(str(q)) * self.duration_count)
         cumulative = 0
         for index, count in enumerate(self.bucket_counts):
             cumulative += count

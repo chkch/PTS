@@ -6,6 +6,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from time import monotonic, sleep
 from uuid import uuid4
 
 import clickhouse_connect
@@ -189,6 +190,126 @@ def test_histogram_and_uint64_counters_survive_storage(client):
     assert report.art_us == 250
     assert report.quantile(0.95) == (250, 500)
     assert report.bytes_sent == MAX_UINT64
+
+
+def test_database_receipt_ttl_removes_expired_parts_in_background(client):
+    ingest = TelemetryIngest(client)
+    expired, retained = batch(), batch(2)
+    client.command("SYSTEM STOP MERGES perf_metric_batches")
+    client.command(
+        "ALTER TABLE perf_metric_batches MODIFY SETTING old_parts_lifetime = 0, "
+        "cleanup_delay_period = 1, cleanup_delay_period_random_add = 1"
+    )
+    received_now = client.query("SELECT now('UTC')").first_row[0]
+    client.insert(
+        "perf_metric_batches",
+        [
+            (
+                item.project_id,
+                item.run_id,
+                item.workload_id,
+                item.shard_id,
+                item.attempt,
+                item.sequence,
+                item.model_dump_json(),
+                received_now - timedelta(days=days),
+            )
+            for item, days in ((expired, 91), (retained, 89))
+        ],
+        column_names=(
+            "project_id",
+            "run_id",
+            "workload_id",
+            "shard_id",
+            "attempt",
+            "sequence",
+            "payload",
+            "received_at",
+        ),
+    )
+    before = ingest.report(SCOPE)
+    assert (before.sent, before.watermark, before.incomplete) == (4, retained.watermark, False)
+
+    started = monotonic()
+    client.command("SYSTEM START MERGES perf_metric_batches")
+    while True:
+        remaining_rows = client.query(
+            "SELECT sum(rows), sumIf(rows, active) FROM system.parts "
+            "WHERE database = currentDatabase() AND table = 'perf_metric_batches'"
+        ).first_row
+        if remaining_rows == (1, 1):
+            break
+        assert monotonic() - started < 40, f"TTL did not clear expired parts: {remaining_rows}"
+        sleep(0.25)
+
+    assert client.query("SELECT sequence FROM perf_metric_batches").result_rows == [(2,)]
+    after = ingest.report(SCOPE)
+    assert (after.sent, after.watermark, after.incomplete) == (2, retained.watermark, True)
+    print(f"Background TTL and part cleanup completed in {monotonic() - started:.3f}s")
+
+
+def test_known_distribution_survives_batched_replay_and_reports_quantile_bounds(client):
+    durations = [980] * 600 + [1950] * 540 + [2100] * 12 + [4900] * 36 + [12_000_000] * 12
+    batches = []
+    for shard, offset in (("s1", 0), ("s2", 2)):
+        recorder = Recorder(**SCOPE.model_dump(), shard_id=shard, attempt=1)
+        for window in range(2):
+            at = START + timedelta(seconds=window)
+            for index in range(offset + window, len(durations), 4):
+                remainder = index % 20
+                status = {0: "failed", 1: "timeout"}.get(remainder, "success")
+                recorder.record_scheduled(at, "checkout")
+                recorder.record_sent(at, "checkout")
+                recorder.record_completed(at, "checkout", status, durations[index], 7, 11)
+            for _ in range(3):
+                recorder.record_scheduled(at, "checkout")
+                recorder.record_dropped(at, "checkout")
+            batches.append(recorder.flush_before(at + timedelta(seconds=1)))
+
+    first_a, second_a, first_b, second_b = batches
+    ingest = TelemetryIngest(client)
+    expected_producers = {("s1", 1), ("s2", 1)}
+    ingest.accept(SCOPE, wire(second_a, first_b))
+    partial = ingest.report(SCOPE, expected_producers=expected_producers)
+    assert (partial.incomplete, partial.watermark) == (True, START)
+    ingest.accept(SCOPE, gzip.compress(wire(second_b, first_a, second_a)), encoding="gzip")
+    report = ingest.report(SCOPE, expected_producers=expected_producers)
+
+    assert (report.incomplete, report.watermark) == (False, START + timedelta(seconds=1))
+    assert (report.scheduled, report.sent, report.dropped) == (1212, 1200, 12)
+    assert (report.completed, report.success, report.failed, report.timeout) == (
+        1200,
+        1080,
+        120,
+        60,
+    )
+    assert (report.bytes_sent, report.bytes_received) == (8400, 13200)
+    assert report.duration_sum_us == sum(durations)
+    assert report.duration_count == len(durations)
+    assert report.art_us == sum(durations) / len(durations)
+    assert client.query("SELECT count() FROM perf_metric_batches").first_row == (5,)
+
+    for percentile, bounds, within_target in (
+        (50, (500, 1000), True),
+        (95, (1000, 2000), True),
+        (96, (2000, 5000), False),
+        (99, (2000, 5000), True),
+        (100, (10_000_000, None), False),
+    ):
+        rank = (percentile * len(durations) + 99) // 100
+        truth = sorted(durations)[rank - 1]
+        assert report.quantile(percentile / 100) == bounds
+        lower, upper = bounds
+        assert lower < truth
+        if upper is None:
+            print(f"P{percentile}: raw {truth}us, interval ({lower}us, infinity)")
+        else:
+            assert truth <= upper
+            assert ((upper - truth) * 100 <= 5 * truth) is within_target
+            print(
+                f"P{percentile}: raw {truth}us, bounds {bounds}us, "
+                f"upper error {(upper - truth) / truth:.2%}"
+            )
 
 
 def test_runner_replays_after_lost_ack_without_double_counting(client, tmp_path):

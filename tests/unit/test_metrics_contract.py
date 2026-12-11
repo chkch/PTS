@@ -96,6 +96,44 @@ def test_quantile_merges_buckets_and_reports_overflow_interval():
         merged.quantile(0)
 
 
+@pytest.mark.parametrize(
+    ("q", "lower_count", "upper_count", "expected"),
+    [
+        (0.5, 2**53, 2**53 + 1, (0, 100)),
+        (0.5, 2**64 - 2, 2**64 - 1, (0, 100)),
+        (0.07, 7, 93, (0, 0)),
+    ],
+)
+def test_quantile_uses_exact_nearest_rank(q, lower_count, upper_count, expected):
+    batches = []
+    for shard, duration, count in zip(("a", "b"), (0, 1), (lower_count, upper_count), strict=True):
+        buckets = [0] * (len(BUCKET_UPPERS_US) + 1)
+        buckets[bucket_index(duration)] = count
+        point = MetricPoint(
+            ts=T0,
+            operation="op",
+            status_class="success",
+            completed=count,
+            success=count,
+            duration_sum_us=duration * count,
+            duration_count=count,
+            bucket_counts=tuple(buckets),
+        )
+        batches.append(
+            MetricBatch(
+                project_id="p",
+                run_id="r",
+                workload_id="w",
+                shard_id=shard,
+                attempt=1,
+                sequence=1,
+                watermark=T0,
+                points=(point,),
+            )
+        )
+    assert aggregate(batches).quantile(q) == expected
+
+
 def test_strict_contract_rejects_missing_or_inconsistent_data():
     r = recorder()
     with pytest.raises(ValueError):
