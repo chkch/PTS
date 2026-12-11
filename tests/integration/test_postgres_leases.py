@@ -1012,7 +1012,14 @@ def test_native_deployment_stops_and_reconciles(db, tmp_path):
     from contextlib import ExitStack
     from time import monotonic
 
-    from runner_deployment import Deployment, active_workload, eventually, process_active
+    import grpc
+    from runner_deployment import (
+        Deployment,
+        active_workload,
+        control_proxy,
+        eventually,
+        process_active,
+    )
 
     go = os.getenv("PTS_TEST_GO")
     if not go:
@@ -1052,6 +1059,23 @@ def test_native_deployment_stops_and_reconciles(db, tmp_path):
         )
         return processes
 
+    def assert_expired(log, processes):
+        def expiry():
+            return next(
+                (
+                    line
+                    for line in log.read_text(encoding="utf-8").splitlines()
+                    if line.startswith("local EXPIRED ")
+                ),
+                None,
+            )
+
+        line = eventually("Runner did not enforce local TTL", expiry, timeout=10)
+        lag = int(line.split()[2].removesuffix("ms"))
+        assert 0 <= lag <= 500
+        assert not any(map(process_active, processes))
+        return lag
+
     with deployment.gateway():
         normal = start("normal", 15)
         with deployment.runner("normal", normal) as (runner, log, pids):
@@ -1077,25 +1101,33 @@ def test_native_deployment_stops_and_reconciles(db, tmp_path):
             lambda: "control disconnected" in log.read_text(encoding="utf-8"),
         )
         assert_ledger_retains(lease)
-        eventually(
-            "Runner did not enforce local TTL",
-            lambda: "local EXPIRED" in log.read_text(encoding="utf-8"),
-            timeout=10,
-        )
-        expiry_line = next(
-            line
-            for line in log.read_text(encoding="utf-8").splitlines()
-            if line.startswith("local EXPIRED ")
-        )
-        lag = int(expiry_line.split()[2].removesuffix("ms"))
-        assert 0 <= lag <= 500
-        assert not any(map(process_active, processes))
+        lag = assert_expired(log, processes)
         assert_ledger_retains(lease)
         print(f"outage TTL completion after deadline: {lag}ms")
         with deployment.gateway():
             send(runner, "reconcile")
             assert_exit(runner, log)
             assert store.get(lease.key).status == "stopped"
+
+    with deployment.gateway(), control_proxy(deployment.port) as (port, dropping):
+        partition = start("partition", 8)
+        with deployment.runner("partition", partition, port=port) as (runner, log, pids):
+            processes = assert_ready(runner, log, pids)
+            dropping.set()
+            with pytest.raises(grpc.RpcError) as exc:
+                deployment.probe(port, timeout=0.5)
+            assert exc.value.code() == grpc.StatusCode.DEADLINE_EXCEEDED
+            assert deployment.probe(deployment.port, timeout=2).runner_id == "n1"
+            assert all(map(process_active, processes))
+            assert_ledger_retains(partition)
+            lag = assert_expired(log, processes)
+            assert "control disconnected" not in log.read_text(encoding="utf-8")
+            assert_ledger_retains(partition)
+            print(f"silent partition TTL completion after deadline: {lag}ms")
+            dropping.clear()
+            send(runner, "reconcile")
+            assert_exit(runner, log)
+            assert store.get(partition.key).status == "stopped"
 
     with deployment.gateway():
         crash = start("crash", 15)
@@ -1118,5 +1150,6 @@ def test_native_deployment_stops_and_reconciles(db, tmp_path):
         db,
         "SELECT fencing_token, count(*) FROM outbox_events WHERE event_type = 'closed' "
         "GROUP BY fencing_token ORDER BY fencing_token",
-    ) == [(normal.fencing_token, 1), (lease.fencing_token, 1)]
+    ) == [(normal.fencing_token, 1), (lease.fencing_token, 1), (partition.fencing_token, 1)]
     assert store.reserve(request("outage", attempt=2)).fencing_token > lease.fencing_token
+    assert store.reserve(request("partition", attempt=2)).fencing_token > partition.fencing_token
