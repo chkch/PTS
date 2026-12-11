@@ -10,9 +10,10 @@ from uuid import uuid4
 import clickhouse_connect
 import pytest
 from clickhouse_connect.driver.exceptions import OperationalError
-from pts_platform.ingest import IngestError, IngestScope, TelemetryIngest
+from pts_platform.ingest import BatchKey, IngestError, IngestScope, TelemetryIngest
 from pts_platform.metrics import MetricBatch, MetricPoint, Recorder
 from pts_platform.metrics.contract import MAX_UINT64
+from pts_platform.runner_spool import RunnerSpool
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 SCOPE = IngestScope(project_id="p", run_id=r"run\t1", workload_id="w")
@@ -181,3 +182,31 @@ def test_histogram_and_uint64_counters_survive_storage(client):
     assert report.art_us == 250
     assert report.quantile(0.95) == (250, 500)
     assert report.bytes_sent == MAX_UINT64
+
+
+def test_runner_replays_after_lost_ack_without_double_counting(client, tmp_path):
+    ingest = TelemetryIngest(client)
+    path = tmp_path / "runner.sqlite3"
+    spool = RunnerSpool(path)
+    spool.enqueue(batch())
+    spool.enqueue(batch(2))
+
+    def accept_then_disconnect(scope, payload, *, encoding):
+        assert ingest.accept(scope, payload, encoding=encoding) == (
+            BatchKey.from_batch(batch()),
+            BatchKey.from_batch(batch(2)),
+        )
+        raise OperationalError("runner lost ACK")
+
+    with pytest.raises(OperationalError, match="runner lost ACK"):
+        spool.upload_once(accept_then_disconnect)
+
+    restarted = RunnerSpool(path)
+    assert restarted.upload_once(ingest.accept) == (
+        BatchKey.from_batch(batch()),
+        BatchKey.from_batch(batch(2)),
+    )
+    assert restarted.upload_once(ingest.accept) == ()
+    assert client.query("SELECT count() FROM perf_metric_batches").first_row == (4,)
+    report = ingest.report(SCOPE)
+    assert (report.sent, report.watermark, report.incomplete) == (4, batch(2).watermark, False)
