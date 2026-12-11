@@ -3,7 +3,10 @@ name = "pts-platform"
 version = "0.1.0"
 description = "PTS V1.2 control-plane domain foundation"
 requires-python = ">=3.12,<3.13"
-dependencies = ["pydantic>=2.12,<3"]
+dependencies = [
+    "clickhouse-connect>=0.10,<1",
+    "pydantic>=2.12,<3",
+]
 
 [dependency-groups]
 dev = ["pytest>=8.4,<9", "ruff>=0.14,<0.15"]
