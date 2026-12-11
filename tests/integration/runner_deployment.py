@@ -2,12 +2,19 @@
 
 import json
 import os
+import select
+import socket
+import socketserver
 import subprocess
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from threading import Event, Thread
 from time import monotonic, sleep
 
+import grpc
 import pytest
 from pts_platform.runner_gateway import create_server
+from pts_platform.runner_proto.runner_pb2 import RegisterRequest
+from pts_platform.runner_proto.runner_pb2_grpc import RunnerGatewayStub
 from runner_tls import certificates
 
 
@@ -27,7 +34,7 @@ class Deployment:
             check=True,
             timeout=120,
         )
-        self.ca, _, pairs = certificates(work)
+        self.ca, self.gateway_ca, pairs = certificates(work)
         self.server_key, self.server_chain = pairs["server"]
         issuance = json.loads(
             subprocess.check_output(
@@ -69,13 +76,25 @@ class Deployment:
         finally:
             server.stop(0).wait(timeout=3)
 
+    def probe(self, port, *, timeout):
+        credentials = grpc.ssl_channel_credentials(
+            self.gateway_ca,
+            (self.work / "n1.key").read_bytes(),
+            (self.work / "issued.pem").read_bytes(),
+        )
+        with grpc.secure_channel(f"localhost:{port}", credentials) as channel:
+            return RunnerGatewayStub(channel).Register(
+                RegisterRequest(node_id="n1", node_name="n1", agent_version="test"),
+                timeout=timeout,
+            )
+
     @contextmanager
-    def runner(self, name, lease=None):
+    def runner(self, name, lease=None, *, port=None):
         config, log, pids = (self.work / f"{name}.{suffix}" for suffix in ("json", "log", "pids"))
         config.write_text(
             json.dumps(
                 {
-                    "Target": f"127.0.0.1:{self.port}",
+                    "Target": f"127.0.0.1:{self.port if port is None else port}",
                     "ServerCA": str(self.work / "gateway-ca.pem"),
                     "Certificate": str(self.work / "issued.pem"),
                     "Key": str(self.work / "n1.key"),
@@ -112,6 +131,40 @@ class Deployment:
                 if runner.poll() is None:
                     runner.kill()
                     runner.wait(timeout=3)
+
+
+@contextmanager
+def control_proxy(gateway_port):
+    """Discard both directions without closing established TCP connections."""
+    dropping = Event()
+    stopping = Event()
+
+    class Forward(socketserver.BaseRequestHandler):
+        def handle(self):
+            with (
+                suppress(OSError),
+                socket.create_connection(("127.0.0.1", gateway_port), timeout=1) as gateway,
+            ):
+                self.request.settimeout(1)
+                peers = {self.request: gateway, gateway: self.request}
+                while not stopping.is_set():
+                    readable, _, _ = select.select(list(peers), [], [], 0.05)
+                    for source in readable:
+                        data = source.recv(65536)
+                        if not data:
+                            return
+                        if not dropping.is_set():
+                            peers[source].sendall(data)
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Forward) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            yield server.server_address[1], dropping
+        finally:
+            stopping.set()
+            server.shutdown()
+            worker.join()
 
 
 def eventually(description, predicate, *, timeout=5):
