@@ -1207,3 +1207,117 @@ def test_native_deployment_stops_and_reconciles(db, tmp_path):
     assert store.reserve(request("outage", attempt=2)).fencing_token > lease.fencing_token
     assert store.reserve(request("partition", attempt=2)).fencing_token > partition.fencing_token
     assert store.reserve(request("paused", attempt=2)).fencing_token > paused.fencing_token
+
+
+def test_native_container_deployment(db, tmp_path):
+    from time import monotonic
+
+    from runner_deployment import ContainerDeployment, docker, eventually
+
+    go = os.getenv("PTS_TEST_GO")
+    image = os.getenv("PTS_TEST_CONTAINER_IMAGE")
+    network = os.getenv("PTS_TEST_CONTAINER_NETWORK")
+    database = os.getenv("PTS_TEST_CONTAINER_DATABASE")
+    if not all((go, image, network, database)):
+        pytest.skip("Container regression needs the Go toolchain, image, network and database host")
+    store = PostgresLeaseStore(db)
+    deployment = ContainerDeployment(
+        go,
+        ROOT / "poc/native-executor",
+        tmp_path,
+        store,
+        image=image,
+        network=network,
+        database=database,
+        dsn=db,
+    )
+
+    def start(shard, ttl):
+        lease = store.reserve(request(shard).model_copy(update={"ttl_seconds": ttl}))
+        while store.deliver_runner_command() != "empty":
+            pass
+        return lease
+
+    def ready(container, runner, log, pids):
+        def acknowledged():
+            assert runner.poll() is None, log.read_text(encoding="utf-8")
+            return len(deployment.workload_pids(container, pids)) == 2 and query(
+                db, "SELECT count(*) FROM runner_commands WHERE acknowledged_at IS NULL"
+            ) == [(0,)]
+
+        eventually("Container Runner did not start and ACK", acknowledged)
+        processes = deployment.workload_pids(container, pids)
+        assert len(processes) == 2
+        assert all(deployment.active(container, pid) for pid in processes)
+        return processes
+
+    def finish(runner, log, action):
+        runner.stdin.write(f"{action}\n")
+        runner.stdin.flush()
+        assert runner.wait(timeout=5) == 0, log.read_text(encoding="utf-8")
+
+    with deployment.gateway() as gateway, deployment.runner_container() as container:
+        deployment.wait_gateway(container)
+        runner_options = dict(
+            target="gateway:50051", container=container, work=deployment.runner_work
+        )
+        normal = start("container-normal", 15)
+        with deployment.runner("normal", normal, **runner_options) as (runner, log, pids):
+            processes = ready(container, runner, log, pids)
+            began = monotonic()
+            finish(runner, log, "stop")
+            assert store.get(normal.key).status == "stopped"
+            elapsed = monotonic() - began
+            assert elapsed <= 5
+            assert not any(deployment.active(container, pid) for pid in processes)
+            print(f"container normal stop and database confirmation: {elapsed:.3f}s")
+
+        docker("restart", "--time", "2", gateway)
+        deployment.wait_gateway(container)
+        lease = start("container-partition", 8)
+        with deployment.runner("partition", lease, **runner_options) as (runner, log, pids):
+            processes = ready(container, runner, log, pids)
+            with deployment.partition(container):
+                assert (
+                    docker("inspect", "-f", "{{len .NetworkSettings.Networks}}", container) == "0"
+                )
+                docker(
+                    "exec",
+                    gateway,
+                    "python",
+                    "-c",
+                    "import socket; "
+                    "socket.create_connection(('127.0.0.1', 50051), timeout=2).close()",
+                )
+
+                def expired():
+                    return next(
+                        (
+                            line
+                            for line in log.read_text().splitlines()
+                            if line.startswith("local EXPIRED ")
+                        ),
+                        None,
+                    )
+
+                lag = int(
+                    eventually("Container Runner missed hard TTL", expired, timeout=10)
+                    .split()[2]
+                    .removesuffix("ms")
+                )
+                assert 0 <= lag <= 500
+                assert not any(deployment.active(container, pid) for pid in processes)
+                assert store.get(lease.key).status == "active"
+                with pytest.raises(LeaseError, match="SHARD_BUSY"):
+                    store.reserve(request(lease.key.shard_id, attempt=2))
+                print(f"container partition TTL completion after deadline: {lag}ms")
+            finish(runner, log, "reconcile")
+            assert store.get(lease.key).status == "stopped"
+            assert query(
+                db,
+                "SELECT count(*) FROM outbox_events "
+                "WHERE event_type = 'closed' AND fencing_token = %s",
+                (lease.fencing_token,),
+            ) == [(1,)]
+            replacement = store.reserve(request(lease.key.shard_id, attempt=2))
+            assert replacement.fencing_token > lease.fencing_token
