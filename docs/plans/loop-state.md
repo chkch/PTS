@@ -8,7 +8,7 @@
 - S005-D 已合并至 `main`。Telemetry Ingest 接收 JSON/gzip 批次，ClickHouse 同步写入成功后返回 ACK，查询按逻辑批次键去重并检测同键异内容。[PR #8](https://github.com/chkch/PTS/pull/8)
 - S005-E 交付 Runner 指标上传与 SQLite 持久化队列。按批次数与正文大小限制积压，校验 ACK 后逐批清理，重启时保留原键补传。[S005-E 规格](../specs/005e-runner-spool/spec.md) · [PR #9](https://github.com/chkch/PTS/pull/9)
 - S005-F 交付预置节点的持久注册、未关闭租约查询，以及 Native Runner 和 PostgreSQL 的可信停流对账接口。旧 token 被拒绝，重复确认只关闭一次。重启后缺失本地停流证据时保留租约。[S005-F 规格](../specs/005f-runner-reconciliation/spec.md) · [PR #10](https://github.com/chkch/PTS/pull/10)
-- S005-G 交付 PostgreSQL Outbox 内部投递接口。并发消费者可分别领取事件，失败后延迟重试。消费写入和完成标记原子提交，已完成事件不会再次投递。预留失效后丢弃，关闭通知保留原 attempt 和 fencing token。[S005-G 规格](../specs/005g-postgres-outbox/spec.md)
+- S005-G 交付 PostgreSQL Outbox 内部投递接口。并发消费者可分别领取事件，失败后延迟重试。消费写入和完成标记原子提交，已完成事件不会再次投递。预留失效后丢弃，关闭通知保留原 attempt 和 fencing token。[S005-G 规格](../specs/005g-postgres-outbox/spec.md) · [PR #11](https://github.com/chkch/PTS/pull/11)
 
 ## 验证结果
 
