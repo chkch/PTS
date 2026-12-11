@@ -4,6 +4,7 @@ import gzip
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -24,12 +25,18 @@ def client():
     dsn = os.getenv("PTS_TEST_CLICKHOUSE_DSN")
     if not dsn:
         pytest.skip("PTS_TEST_CLICKHOUSE_DSN is required for ClickHouse integration")
+    with isolated_clickhouse(dsn) as connection:
+        yield connection
+
+
+@contextmanager
+def isolated_clickhouse(dsn):
     with clickhouse_connect.get_client(dsn=dsn, send_receive_timeout=15) as admin:
         database = f"ingest_{uuid4().hex}"
         admin.command(f"CREATE DATABASE {database}")
         try:
             with clickhouse_connect.get_client(
-                dsn=dsn, database=database, send_receive_timeout=15
+                dsn=dsn, database=database, send_receive_timeout=15, autogenerate_session_id=False
             ) as connection:
                 TelemetryIngest(connection).initialize()
                 yield connection

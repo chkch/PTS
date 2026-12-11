@@ -888,3 +888,92 @@ def test_runner_control_stream_replays_until_authenticated_ack(db, tmp_path, mon
                 awaiting_ack.set()
     finally:
         server.stop(0).wait()
+
+
+def test_telemetry_gateway_authorizes_batch_and_replays_after_lost_ack(db, tmp_path):
+    import ssl
+    from hashlib import sha256
+
+    import grpc
+    from clickhouse_connect.driver.exceptions import OperationalError
+    from pts_platform.ingest import BatchKey, IngestScope, TelemetryIngest
+    from pts_platform.runner_spool import RunnerSpool
+    from pts_platform.telemetry_gateway import TelemetryUpload, create_telemetry_server
+    from runner_tls import certificates
+    from test_clickhouse_ingest import batch, isolated_clickhouse, wire
+
+    clickhouse_dsn = os.getenv("PTS_TEST_CLICKHOUSE_DSN")
+    if not clickhouse_dsn:
+        pytest.skip("PTS_TEST_CLICKHOUSE_DSN is required for dual database integration")
+    store = PostgresLeaseStore(db)
+    owned = store.reserve(request())
+    peer = store.reserve(request("s2", node="n2"))
+    for node in ("n1", "n2"):
+        store.register_runner(RunnerRegistration(node_id=node, node_name=node, agent_version="1"))
+    store.confirm_runner_stopped("n1", owned.key, owned.fencing_token)
+    ca, root, pair = certificates(tmp_path)
+    nodes = {
+        sha256(ssl.PEM_cert_to_DER_cert(pair[node][1].decode("ascii"))).hexdigest(): node
+        for node in ("n1", "n2")
+    }
+    scope = IngestScope(project_id="p", run_id="r", workload_id="w")
+    valid, other = (
+        batch(project="p", run="r", workload="w", shard=lease.key.shard_id)
+        for lease in (owned, peer)
+    )
+
+    class LoseFirstAck(TelemetryIngest):
+        lost = False
+
+        def accept(self, *args, **kwargs):
+            keys = super().accept(*args, **kwargs)
+            if not self.lost:
+                self.lost = True
+                raise OperationalError("response lost after insert")
+            return keys
+
+    with isolated_clickhouse(clickhouse_dsn) as clickhouse:
+        ingest = LoseFirstAck(clickhouse)
+        server, port = create_telemetry_server(
+            store,
+            ingest,
+            "127.0.0.1:0",
+            server_key=pair["server"][0],
+            server_chain=pair["server"][1],
+            runner_ca=ca,
+            certificate_nodes=nodes,
+        )
+        server.start()
+        try:
+
+            def connect(node):
+                credentials = grpc.ssl_channel_credentials(root, *pair[node])
+                return grpc.secure_channel(f"localhost:{port}", credentials)
+
+            with connect("unknown") as channel:
+                with pytest.raises(grpc.RpcError) as error:
+                    TelemetryUpload(channel)(scope, wire(valid), encoding="identity")
+                assert error.value.code() == grpc.StatusCode.UNAUTHENTICATED
+            with connect("n1") as channel:
+                upload = TelemetryUpload(channel)
+                with pytest.raises(grpc.RpcError) as error:
+                    upload(scope, wire(valid, other), encoding="identity")
+                assert error.value.code() == grpc.StatusCode.PERMISSION_DENIED
+                assert clickhouse.query("SELECT count() FROM perf_metric_batches").first_row == (0,)
+
+                spool_path = tmp_path / "spool.sqlite"
+                spool = RunnerSpool(spool_path)
+                spool.enqueue(valid)
+                with pytest.raises(grpc.RpcError) as error:
+                    spool.upload_once(upload)
+                assert error.value.code() == grpc.StatusCode.UNAVAILABLE
+                assert clickhouse.query("SELECT count() FROM perf_metric_batches").first_row == (1,)
+            with connect("n1") as channel:
+                reopened = RunnerSpool(spool_path)
+                upload = TelemetryUpload(channel)
+                assert reopened.upload_once(upload) == (BatchKey.from_batch(valid),)
+                assert reopened.upload_once(upload) == ()
+                assert clickhouse.query("SELECT count() FROM perf_metric_batches").first_row == (2,)
+                assert ingest.report(scope).sent == valid.points[0].sent
+        finally:
+            server.stop(0).wait()

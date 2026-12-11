@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package performance.runner.v1;
+
+service TelemetryGateway {
+  rpc Upload(TelemetryUploadRequest) returns (TelemetryUploadResponse);
+}
+
+message TelemetryUploadRequest {
+  string project_id = 1;
+  string run_id = 2;
+  string workload_id = 3;
+  string encoding = 4;
+  bytes payload = 5;
+}
+
+message TelemetryBatchAck {
+  string shard_id = 1;
+  uint32 attempt = 2;
+  uint64 sequence = 3;
+}
+
+message TelemetryUploadResponse {
+  repeated TelemetryBatchAck batches = 1;
+}

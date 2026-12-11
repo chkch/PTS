@@ -3,19 +3,16 @@
 import argparse
 import json
 import os
-import re
-import ssl
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from hashlib import sha256
 from pathlib import Path
 from threading import BoundedSemaphore, Event
 
 import grpc
 import psycopg
 from google.protobuf.empty_pb2 import Empty
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 
 from pts_platform.leases import (
     LeaseError,
@@ -24,7 +21,7 @@ from pts_platform.leases import (
     RunnerLease,
     RunnerRegistration,
 )
-from pts_platform.leases.models import Id
+from pts_platform.runner_identity import RunnerCertificates
 from pts_platform.runner_proto import runner_pb2 as wire
 from pts_platform.runner_proto import runner_pb2_grpc as rpc
 
@@ -64,22 +61,13 @@ def _open_lease(lease: RunnerLease) -> wire.OpenLease:
 
 
 class _Gateway(rpc.RunnerGatewayServicer):
-    def __init__(self, store: PostgresLeaseStore, certificate_nodes: Mapping[str, str]):
+    def __init__(self, store: PostgresLeaseStore, identities: RunnerCertificates):
         self._store = store
-        self._certificate_nodes = certificate_nodes
+        self._identities = identities
         self._control_slots = BoundedSemaphore(MAX_CONTROL_STREAMS)
 
-    def _node(self, context) -> str:
-        certificates = context.auth_context().get("x509_pem_cert", ())
-        if len(certificates) == 1:
-            digest = sha256(ssl.PEM_cert_to_DER_cert(certificates[0].decode("ascii"))).hexdigest()
-            node = self._certificate_nodes.get(digest)
-            if node is not None:
-                return node
-        context.abort(grpc.StatusCode.UNAUTHENTICATED, "RUNNER_CERTIFICATE_NOT_MAPPED")
-
     def Register(self, request, context):
-        node = self._node(context)
+        node = self._identities.require_node(context)
         if node != request.node_id:
             context.abort(grpc.StatusCode.PERMISSION_DENIED, "RUNNER_IDENTITY_MISMATCH")
         with _ledger_errors(context):
@@ -91,7 +79,7 @@ class _Gateway(rpc.RunnerGatewayServicer):
         return wire.RegisterResponse(**registered.model_dump())
 
     def ListOpenLeases(self, request, context):
-        node = self._node(context)
+        node = self._identities.require_node(context)
         if request.after_fencing_token < 0:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "INVALID_LEASE_CURSOR")
         with _ledger_errors(context):
@@ -106,7 +94,7 @@ class _Gateway(rpc.RunnerGatewayServicer):
         return response
 
     def ConfirmStopped(self, request, context):
-        node = self._node(context)
+        node = self._identities.require_node(context)
         if not request.HasField("key") or request.fencing_token <= 0:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "INVALID_STOP_CONFIRMATION")
         with _ledger_errors(context):
@@ -120,7 +108,7 @@ class _Gateway(rpc.RunnerGatewayServicer):
         return Empty()
 
     def Connect(self, request_iterator, context):
-        node = self._node(context)
+        node = self._identities.require_node(context)
         if not self._control_slots.acquire(blocking=False):
             context.abort(grpc.StatusCode.RESOURCE_EXHAUSTED, "RUNNER_CONTROL_STREAM_LIMIT")
         try:
@@ -163,13 +151,7 @@ def create_server(
     runner_ca: bytes,
     certificate_nodes: Mapping[str, str],
 ) -> tuple[grpc.Server, int]:
-    nodes = dict(certificate_nodes)
-    if not nodes or any(re.fullmatch(r"[0-9a-f]{64}", digest) is None for digest in nodes):
-        raise ValueError("Expected lowercase SHA-256 certificate fingerprints")
-    node_id = TypeAdapter(Id)
-    for node in nodes.values():
-        node_id.validate_python(node)
-
+    identities = RunnerCertificates(certificate_nodes)
     credentials = grpc.ssl_server_credentials(
         [(server_key, server_chain)], root_certificates=runner_ca, require_client_auth=True
     )
@@ -178,7 +160,7 @@ def create_server(
         options=(("grpc.max_receive_message_length", 16 * 1024),),
         maximum_concurrent_rpcs=MAX_CONTROL_STREAMS + 16,
     )
-    rpc.add_RunnerGatewayServicer_to_server(_Gateway(store, nodes), server)
+    rpc.add_RunnerGatewayServicer_to_server(_Gateway(store, identities), server)
     port = server.add_secure_port(address, credentials)
     return server, port
 
