@@ -79,57 +79,93 @@ func TestSupervisedExecutorLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("Runner receives SIGKILL", func(t *testing.T) {
-		root := t.TempDir()
-		pidFile := filepath.Join(root, "job-pids")
-		testBinary, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
+	for _, renew := range []bool{false, true} {
+		name := "Runner receives SIGKILL"
+		if renew {
+			name = "paused Runner honors acknowledged renewal"
 		}
-		runner := exec.Command(testBinary, "-test.run=^TestCrashableRunnerProcess$")
-		runner.Env = append(os.Environ(), "PTS_TEST_SUPERVISOR_PATH="+binary,
-			"PTS_TEST_EXECUTOR_ROOT="+root, "PTS_TEST_JOB_PIDS="+pidFile)
-		runner.Stdout, runner.Stderr = os.Stdout, os.Stderr
-		if err := runner.Start(); err != nil {
-			t.Fatal(err)
-		}
-		waited := false
-		t.Cleanup(func() {
-			if !waited {
-				_ = runner.Process.Kill()
-				_ = runner.Wait()
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			pidFile := filepath.Join(root, "job-pids")
+			testBinary, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
 			}
-		})
-		processes := readProcessIDs(t, pidFile, 2)
-		group, err := syscall.Getpgid(processes[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if processActive(processes[0]) || processActive(processes[1]) {
-				killGroup(group, syscall.SIGKILL)
+			runner := exec.Command(testBinary, "-test.run=^TestCrashableRunnerProcess$")
+			runner.Env = append(os.Environ(), "PTS_TEST_SUPERVISOR_PATH="+binary,
+				"PTS_TEST_EXECUTOR_ROOT="+root, "PTS_TEST_JOB_PIDS="+pidFile)
+			if renew {
+				runner.Env = append(runner.Env, "PTS_TEST_RENEW_LEASE=1")
 			}
-		})
-		for _, pid := range append(processes, group) {
-			if !processActive(pid) {
-				t.Fatalf("process %d was not active when injecting the crash", pid)
+			runner.Stdout, runner.Stderr = os.Stdout, os.Stderr
+			if err := runner.Start(); err != nil {
+				t.Fatal(err)
 			}
-		}
-		if err := runner.Process.Kill(); err != nil {
-			t.Fatal(err)
-		}
-		_ = runner.Wait()
-		waited = true
+			waited := false
+			t.Cleanup(func() {
+				if !waited {
+					_ = runner.Process.Kill()
+					_ = runner.Wait()
+				}
+			})
+			processes := readProcessIDs(t, pidFile, 2)
+			group, err := syscall.Getpgid(processes[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if processActive(processes[0]) || processActive(processes[1]) {
+					killGroup(group, syscall.SIGKILL)
+				}
+			})
+			for _, pid := range append(processes, group) {
+				if !processActive(pid) {
+					t.Fatalf("process %d was not active when injecting the crash", pid)
+				}
+			}
+			if renew {
+				deadlines := readRenewalDeadlines(t, root)
+				if err := runner.Process.Signal(syscall.SIGSTOP); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Until(deadlines[0].Add(150 * time.Millisecond)))
+				for _, pid := range processes {
+					if !processActive(pid) {
+						t.Fatalf("process %d stopped at original deadline after renewal", pid)
+					}
+				}
+				time.Sleep(time.Until(deadlines[1].Add(500 * time.Millisecond)))
+				for _, pid := range append(processes, group) {
+					if processActive(pid) {
+						t.Fatalf("process %d survived renewed deadline with Runner paused", pid)
+					}
+				}
+				if err := runner.Process.Signal(syscall.SIGCONT); err != nil {
+					t.Fatal(err)
+				}
+				err := runner.Wait()
+				waited = true
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err := runner.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			_ = runner.Wait()
+			waited = true
 
-		assertProcessesStopped(t, append(processes, group))
-		restarted, err := NewSupervised(root, binary)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := restarted.ConfirmLeaseStopped(context.Background(), 19); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("restart confirmed a lease without local evidence: %v", err)
-		}
-	})
+			assertProcessesStopped(t, append(processes, group))
+			restarted, err := NewSupervised(root, binary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := restarted.ConfirmLeaseStopped(context.Background(), 19); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("restart confirmed a lease without local evidence: %v", err)
+			}
+		})
+	}
 }
 
 func TestCrashableRunnerProcess(t *testing.T) {
@@ -141,11 +177,16 @@ func TestCrashableRunnerProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	renew := os.Getenv("PTS_TEST_RENEW_LEASE") != ""
+	deadline := time.Now().Add(15 * time.Second)
+	if renew {
+		deadline = time.Now().Add(2 * time.Second)
+	}
 	id, err := executor.PrepareLease(Spec{
 		Executable: "/bin/sh", Args: []string{"-c",
 			"trap '' TERM; sleep 30 & p=$!; printf '%s %s' \"$$\" \"$p\" > \"$1\"; wait \"$p\"",
 			"fixture", os.Getenv("PTS_TEST_JOB_PIDS")},
-		FencingToken: 19, Revision: 1, LeaseDeadline: time.Now().Add(15 * time.Second),
+		FencingToken: 19, Revision: 1, LeaseDeadline: deadline,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +194,44 @@ func TestCrashableRunnerProcess(t *testing.T) {
 	if err := executor.Start(id, 19); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = executor.Wait(context.Background(), id)
+	if renew {
+		extended := deadline.Add(2 * time.Second)
+		if err := executor.RenewLease(id, 18, 2, extended); !errors.Is(err, ErrStale) {
+			t.Fatalf("wrong fence renewal = %v", err)
+		}
+		if err := executor.RenewLease(id, 19, 2, extended); err != nil {
+			t.Fatal(err)
+		}
+		if err := executor.RenewLease(id, 19, 2, extended.Add(time.Second)); !errors.Is(err, ErrStale) {
+			t.Fatalf("duplicate revision renewal = %v", err)
+		}
+		body := fmt.Sprintf("%d %d", deadline.UnixNano(), extended.UnixNano())
+		if err := os.WriteFile(filepath.Join(executor.Root(), "renewed"), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	status, err := executor.Wait(ctx, id)
+	if err != nil || status.State != Expired || (renew && status.Revision != 2) {
+		t.Fatalf("final status=%+v, err=%v", status, err)
+	}
+}
+
+func readRenewalDeadlines(t *testing.T, root string) [2]time.Time {
+	t.Helper()
+	for limit := time.Now().Add(5 * time.Second); time.Now().Before(limit); {
+		body, err := os.ReadFile(filepath.Join(root, "renewed"))
+		if err == nil {
+			var original, extended int64
+			if _, err := fmt.Sscan(string(body), &original, &extended); err == nil {
+				return [2]time.Time{time.Unix(0, original), time.Unix(0, extended)}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("Runner did not report a successful renewal")
+	return [2]time.Time{}
 }
 
 func readProcessIDs(t *testing.T, path string, count int) []int {
