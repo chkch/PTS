@@ -58,6 +58,7 @@ jobs:
         env:
           PTS_TEST_POSTGRES_DSN: postgresql://postgres:pts_test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/pts_test
           PTS_TEST_GO: go
+          PTS_TEST_KERNEL_DROP: "1"
 
   engine-smoke:
     strategy:
