@@ -24,6 +24,7 @@ from .models import (
     Renewal,
     ReservationRequest,
     Resources,
+    RunnerCommand,
     RunnerLease,
     RunnerRegistration,
 )
@@ -241,6 +242,28 @@ def _require_registered(conn: Connection[DictRow], runner_id: str) -> None:
         raise LeaseError("RUNNER_NOT_REGISTERED")
 
 
+def _stage_runner_command(conn: Connection[DictRow], event: OutboxEvent) -> None:
+    if event.event_type == "closed":
+        conn.execute(
+            """
+            UPDATE runner_commands
+            SET superseded = true
+            WHERE event_id = (
+                SELECT event_id FROM outbox_events
+                WHERE fencing_token = %s AND event_type = 'reserved'
+            ) AND acknowledged_at IS NULL
+            """,
+            (event.lease.fencing_token,),
+        )
+    conn.execute(
+        """
+        INSERT INTO runner_commands (event_id, node_id) VALUES (%s, %s)
+        ON CONFLICT (event_id) DO NOTHING
+        """,
+        (event.event_id, event.lease.node_id),
+    )
+
+
 class PostgresLeaseStore:
     """Each call owns its transaction. Use only with trusted control-plane inputs."""
 
@@ -316,6 +339,54 @@ class PostgresLeaseStore:
                 )
                 return outcome
         raise failure
+
+    def deliver_runner_command(self) -> Literal["empty", "delivered", "discarded"]:
+        """Stage the next due lease notification in the Outbox transaction."""
+        return self.deliver_next_event(_stage_runner_command)
+
+    def list_runner_commands(self, runner_id: str) -> tuple[RunnerCommand, ...]:
+        """Read due, unacknowledged notifications as the registered target Runner."""
+        with self._connect() as conn:
+            _require_registered(conn, runner_id)
+            rows = conn.execute(
+                """
+                SELECT e.event_id, e.event_type, l.project_id, l.run_id, l.shard_id,
+                       l.attempt, l.fencing_token, l.revision, l.expires_at
+                FROM runner_commands c
+                JOIN outbox_events e ON e.event_id = c.event_id
+                JOIN resource_leases l ON l.fencing_token = e.fencing_token
+                WHERE c.node_id = %s AND c.acknowledged_at IS NULL AND NOT c.superseded
+                  AND (e.event_type = 'closed'
+                       OR (l.status = 'active' AND l.expires_at > statement_timestamp()))
+                ORDER BY c.event_id LIMIT 128
+                """,
+                (runner_id,),
+            )
+            return tuple(
+                RunnerCommand(
+                    command_id=row["event_id"],
+                    event_type=row["event_type"],
+                    lease=_runner_lease(row),
+                )
+                for row in rows
+            )
+
+    def ack_runner_command(self, runner_id: str, command_id: int) -> None:
+        """Record receipt without modifying the lease or releasing any capacity."""
+        if type(command_id) is not int or not 1 <= command_id <= MAX_BIGINT:
+            raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
+        with self._connect() as conn:
+            _require_registered(conn, runner_id)
+            row = conn.execute(
+                """
+                UPDATE runner_commands
+                SET acknowledged_at = coalesce(acknowledged_at, clock_timestamp())
+                WHERE event_id = %s AND node_id = %s RETURNING event_id
+                """,
+                (command_id, runner_id),
+            ).fetchone()
+            if row is None:
+                raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
 
     def register_runner(self, registration: RunnerRegistration) -> RegisteredRunner:
         """Register a node already provisioned by the trusted control plane."""

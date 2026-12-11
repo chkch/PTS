@@ -669,3 +669,117 @@ def test_runner_gateway_authentication_and_fenced_reconciliation(db, tmp_path, m
             ) == [(1,)]
     finally:
         server.stop(0).wait()
+
+
+def test_runner_commands_deliver_concurrently_and_replay_until_owned_ack(db):
+    store = PostgresLeaseStore(db)
+    first = store.reserve(request())
+    second = store.reserve(request("s2", node="n2"))
+    for node in ("n1", "n2"):
+        store.register_runner(RunnerRegistration(node_id=node, node_name=node, agent_version="1"))
+        assert store.list_runner_commands(node) == ()
+
+    ready = Barrier(2)
+
+    def deliver():
+        ready.wait(timeout=3)
+        return PostgresLeaseStore(db).deliver_runner_command()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        consumers = [pool.submit(deliver) for _ in range(2)]
+        assert [job.result(timeout=10) for job in consumers] == ["delivered", "delivered"]
+
+    restarted = PostgresLeaseStore(db)
+    assert restarted.deliver_runner_command() == "empty"
+    (one,) = restarted.list_runner_commands("n1")
+    (two,) = restarted.list_runner_commands("n2")
+    assert one.command_id != two.command_id
+    assert one.event_type == two.event_type == "reserved"
+    assert (one.lease.key, one.lease.fencing_token) == (first.key, first.fencing_token)
+    assert (two.lease.key, two.lease.fencing_token) == (second.key, second.fencing_token)
+    with pytest.raises(LeaseError, match="RUNNER_COMMAND_NOT_FOUND"):
+        restarted.ack_runner_command("n2", one.command_id)
+    with pytest.raises(LeaseError, match="RUNNER_NOT_REGISTERED"):
+        restarted.list_runner_commands("n3")
+
+    restarted.ack_runner_command("n1", one.command_id)
+    before = query(
+        db, "SELECT acknowledged_at FROM runner_commands WHERE event_id = %s", (one.command_id,)
+    )
+    store.ack_runner_command("n1", one.command_id)
+    assert (
+        query(
+            db, "SELECT acknowledged_at FROM runner_commands WHERE event_id = %s", (one.command_id,)
+        )
+        == before
+    )
+    assert store.list_runner_commands("n1") == ()
+    assert store.list_runner_commands("n2") == (two,)
+    assert store.get(first.key).status == "active"
+
+
+def test_runner_commands_drop_stale_reservations_but_keep_original_close(db):
+    from pts_platform.runner_command_worker import run_worker
+
+    store = PostgresLeaseStore(db)
+    store.register_runner(RunnerRegistration(node_id="n1", node_name="runner", agent_version="1"))
+    first = store.reserve(request())
+    expiring = store.reserve(request("s2"))
+    assert store.deliver_runner_command() == "delivered"
+    assert store.deliver_runner_command() == "delivered"
+    assert len(store.list_runner_commands("n1")) == 2
+    query(
+        db,
+        "UPDATE resource_leases SET expires_at = clock_timestamp() "
+        "WHERE fencing_token = %s RETURNING fencing_token",
+        (expiring.fencing_token,),
+    )
+    store.confirm_runner_stopped("n1", first.key, first.fencing_token)
+    assert store.list_runner_commands("n1") == ()
+    replacement = store.reserve(request(attempt=2))
+    stop = Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(run_worker, store, stop, poll_interval=0.01)
+        try:
+            for _ in range(200):
+                pending = store.list_runner_commands("n1")
+                if len(pending) == 2:
+                    break
+                stop.wait(0.01)
+        finally:
+            stop.set()
+            worker.result(timeout=10)
+
+    closed, reserved = pending
+    assert closed.event_type == "closed"
+    assert (closed.lease.key, closed.lease.fencing_token) == (first.key, first.fencing_token)
+    assert reserved.event_type == "reserved"
+    assert reserved.lease.fencing_token == replacement.fencing_token
+    assert query(
+        db,
+        "SELECT e.fencing_token FROM runner_commands c "
+        "JOIN outbox_events e ON e.event_id = c.event_id WHERE c.superseded",
+    ) == [(first.fencing_token,)]
+    assert store.get(expiring.key).status == "active"
+
+
+@pytest.mark.parametrize("db", ["0003_outbox_delivery"], indirect=True)
+def test_runner_command_migration_backfills_only_applicable_deliveries(db):
+    store = PostgresLeaseStore(db)
+    store.register_runner(RunnerRegistration(node_id="n1", node_name="runner", agent_version="1"))
+    stale = store.reserve(request())
+    fresh = store.reserve(request("s2"))
+    assert store.deliver_next_event(lambda *_: None) == "delivered"
+    assert store.deliver_next_event(lambda *_: None) == "delivered"
+    store.confirm_stopped(stale.key, stale.fencing_token)
+    assert store.deliver_next_event(lambda *_: None) == "delivered"
+    pending = store.reserve(request(attempt=2))
+    command.upgrade(Config(ROOT / "alembic.ini"), "head")
+
+    before = store.list_runner_commands("n1")
+    assert [(item.event_type, item.lease.fencing_token) for item in before] == [
+        ("reserved", fresh.fencing_token),
+        ("closed", stale.fencing_token),
+    ]
+    assert store.deliver_runner_command() == "delivered"
+    assert store.list_runner_commands("n1")[-1].lease.fencing_token == pending.fencing_token

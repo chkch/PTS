@@ -105,3 +105,9 @@ class OutboxEvent(Contract):
     event_id: BigPositive
     event_type: Literal["reserved", "closed"]
     lease: LeaseGrant
+
+
+class RunnerCommand(Contract):
+    command_id: BigPositive
+    event_type: Literal["reserved", "closed"]
+    lease: RunnerLease
