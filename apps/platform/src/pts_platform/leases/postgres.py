@@ -1,7 +1,9 @@
 """Atomic ledger operations for a trusted scheduler and reconciler."""
 
+from collections.abc import Callable
 from datetime import timedelta
 from hashlib import sha256
+from typing import Literal
 
 import psycopg
 from psycopg import Connection, IsolationLevel
@@ -17,6 +19,7 @@ from .models import (
     LeaseError,
     LeaseGrant,
     LeaseKey,
+    OutboxEvent,
     RegisteredRunner,
     Renewal,
     ReservationRequest,
@@ -255,6 +258,64 @@ class PostgresLeaseStore:
             if row is None:
                 raise LeaseError("LEASE_NOT_FOUND")
             return _grant(conn, row)
+
+    def deliver_next_event(
+        self, consume: Callable[[Connection[DictRow], OutboxEvent], None]
+    ) -> Literal["empty", "delivered", "discarded"]:
+        """Deliver one due event to a trusted transactional PostgreSQL consumer.
+
+        The callback writes through the supplied connection and leaves transaction control
+        to this method. Its writes commit together with the event's completion record.
+        """
+        with self._connect() as conn:
+            pending = conn.execute(
+                """
+                SELECT event_id, fencing_token, event_type FROM outbox_events
+                WHERE completed_at IS NULL AND available_at <= statement_timestamp()
+                ORDER BY available_at, event_id LIMIT 1 FOR UPDATE SKIP LOCKED
+                """
+            ).fetchone()
+            if pending is None:
+                return "empty"
+
+            event_id = pending["event_id"]
+            row = conn.execute(
+                "SELECT * FROM resource_leases WHERE fencing_token = %s FOR UPDATE",
+                (pending["fencing_token"],),
+            ).fetchone()
+            event = OutboxEvent(
+                event_id=event_id, event_type=pending["event_type"], lease=_grant(conn, row)
+            )
+            if event.event_type == "reserved":
+                now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+                eligible = event.lease.status == "active" and event.lease.expires_at > now
+            else:
+                eligible = event.lease.status in ("stopped", "expired")
+
+            try:
+                if eligible:
+                    with conn.transaction():
+                        consume(conn, event)
+            except Exception as error:
+                conn.execute(
+                    """
+                    UPDATE outbox_events SET available_at = clock_timestamp() + interval '5 sec'
+                    WHERE event_id = %s
+                    """,
+                    (event_id,),
+                )
+                failure = error
+            else:
+                outcome = "delivered" if eligible else "discarded"
+                conn.execute(
+                    """
+                    UPDATE outbox_events SET completed_at = clock_timestamp(), outcome = %s
+                    WHERE event_id = %s
+                    """,
+                    (outcome, event_id),
+                )
+                return outcome
+        raise failure
 
     def register_runner(self, registration: RunnerRegistration) -> RegisteredRunner:
         """Register a node already provisioned by the trusted control plane."""
