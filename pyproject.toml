@@ -5,6 +5,7 @@ description = "PTS V1.2 control-plane domain foundation"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.16,<2",
+    "clickhouse-connect>=0.10,<1",
     "psycopg[binary]>=3.2,<4",
     "pydantic>=2.12,<3",
 ]
