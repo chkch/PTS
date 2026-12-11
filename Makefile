@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 export UV_CACHE_DIR ?= $(CURDIR)/.local/uv-cache
 GO_BIN ?= go
-.PHONY: bootstrap test lint check mock-test mock-build smoke-tools engine-smoke engine-snapshot-smoke
+.PHONY: bootstrap test lint check mock-test mock-build smoke-tools engine-smoke engine-snapshot-smoke native-test
 
 bootstrap:
 	uv sync --locked
@@ -17,6 +17,9 @@ check: lint test
 
 mock-test:
 	cd poc/mock-services/http && $(GO_BIN) test -race ./...
+
+native-test:
+	cd poc/native-executor && $(GO_BIN) test -race ./...
 
 mock-build:
 	mkdir -p .local/bin

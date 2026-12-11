@@ -46,6 +46,7 @@ jobs:
       - run: python -m pip install uv==0.13.9
       - run: make smoke-tools
       - run: make mock-test
+      - run: make native-test
       - run: make engine-smoke
       - run: make engine-snapshot-smoke
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
