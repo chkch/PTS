@@ -1,5 +1,6 @@
 """Run each native engine from a frozen snapshot and allocated secret-bearing rows."""
 
+import gzip
 import hashlib
 import hmac
 import json
@@ -14,14 +15,20 @@ from pts_platform.datasets.allocation import RowReader, plan_unique
 from pts_platform.datasets.models import DatasetDefinition, ShardDemand
 from pts_platform.datasets.parser import parse_dataset
 from pts_platform.engines.batch import fixture_wire_digest, prepare_batch, run_batch
+from pts_platform.engines.snapshot_metrics import SnapshotTelemetry
 from pts_platform.http_spec.models import HttpConfig, HttpRequestSpec, Layer, ProfileRef, SecretRef
 from pts_platform.http_spec.resolver import resolve_http
 from pts_platform.http_spec.runtime import RuntimeSigner
+from pts_platform.ingest import BatchKey, IngestScope
+from pts_platform.metrics import MetricBatch, aggregate
+from pts_platform.runner_spool import RunnerSpool
+from pydantic import TypeAdapter
 
 root = Path(__file__).resolve().parents[1]
 run_root = root / ".local/poc" / ("snapshot-engines-" + uuid.uuid4().hex)
 run_root.mkdir(parents=True, mode=0o700)
 opener = build_opener(ProxyHandler({}))
+metric_payload = TypeAdapter(tuple[MetricBatch, ...])
 mock_log = open(run_root / "mock.stderr.log", "wb")
 mock = subprocess.Popen(
     [str(root / ".local/bin/mock-http")], stdout=subprocess.PIPE, stderr=mock_log
@@ -118,12 +125,16 @@ try:
             ) as response:
                 assert json.load(response) == {"ready": True}
             directory = run_root / (engine + "-" + case)
+            spool = RunnerSpool(run_root / (engine + "-" + case + ".sqlite"))
             result = run_batch(
                 batch,
                 engine,
                 root / (".local/bin/k6" if engine == "k6" else ".venv/bin/locust"),
                 directory,
                 timeout_seconds=12,
+                telemetry=SnapshotTelemetry(
+                    spool=spool, workload_id="snapshot", shard_id="s", attempt=1, operation="echo"
+                ),
             )
             with opener.open(origin + "/__admin/stats?namespace=" + namespace, timeout=2) as r:
                 counts = json.load(r)
@@ -143,6 +154,29 @@ try:
                 raise RuntimeError(
                     f"BATCH_CONFORMANCE_FAILED {engine}/{case}: {result}, {counts}, {verification}"
                 )
+            uploaded = []
+
+            def receive(scope, body, *, encoding, secret=sentinel, batches=uploaded):
+                if scope != IngestScope(project_id="p", run_id="r", workload_id="snapshot"):
+                    raise RuntimeError("BATCH_TELEMETRY_SCOPE_MISMATCH")
+                if encoding == "gzip":
+                    body = gzip.decompress(body)
+                if secret.encode() in body:
+                    raise RuntimeError("SECRET_IN_TELEMETRY")
+                batches.extend(metric_payload.validate_json(body))
+                return tuple(BatchKey.from_batch(item) for item in batches)
+
+            spool.upload_once(receive)
+            metrics = aggregate(uploaded, expected_producers={("s", 1)})
+            if (
+                metrics.incomplete
+                or (metrics.scheduled, metrics.sent, metrics.completed) != (2, 2, 2)
+                or metrics.failed != expected_failed
+                or metrics.success != 2 - expected_failed
+                or metrics.duration_count != 2
+                or sum(metrics.bucket_counts) != 2
+            ):
+                raise RuntimeError(f"BATCH_TELEMETRY_FAILED {engine}/{case}: {metrics}")
             hashes = {}
             for artifact in directory.iterdir():
                 if artifact.is_file():
@@ -158,6 +192,14 @@ try:
                     "failed": result.failed,
                     "ground_truth": counts,
                     "verification": verification,
+                    "metrics": {
+                        "scheduled": metrics.scheduled,
+                        "sent": metrics.sent,
+                        "completed": metrics.completed,
+                        "failed": metrics.failed,
+                        "bucket_counts": metrics.bucket_counts,
+                        "incomplete": metrics.incomplete,
+                    },
                     "artifacts_sha256": hashes,
                 }
             )

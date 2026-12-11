@@ -93,3 +93,70 @@ def test_missing_secret_never_starts_batch():
     dataset, allocation, snapshot = fixture()
     with pytest.raises(ValueError, match="SECRET_RESOLVER_REQUIRED"):
         prepare_batch(snapshot, RowReader(dataset, allocation), 1)
+
+
+def test_engine_metric_samples_use_fixed_buckets_and_mark_partial_data(tmp_path):
+    import json
+
+    from pts_platform.engines.snapshot_metrics import collect_engine_metrics
+    from pts_platform.metrics import Recorder, aggregate
+
+    def point(metric, value, status=None):
+        return json.dumps(
+            {
+                "type": "Point",
+                "metric": metric,
+                "data": {
+                    "time": "2026-01-01T00:00:00.123Z",
+                    "value": value,
+                    "tags": {"outcome": status} if status is not None else {},
+                },
+            }
+        )
+
+    samples = tmp_path / "telemetry.jsonl"
+    samples.write_text(
+        "\n".join(
+            [
+                point("pts_http_start", 1),
+                point("pts_http_complete", 100, "failed"),
+                point("pts_http_start", 1),
+                point("pts_http_complete", 101, "timeout"),
+            ]
+        )
+    )
+
+    def collect(expected_failures):
+        recorder = Recorder(project_id="p", run_id="r", workload_id="w", shard_id="s", attempt=1)
+        return aggregate(
+            (
+                collect_engine_metrics(
+                    samples,
+                    recorder,
+                    "echo",
+                    expected_count=2,
+                    expected_failures=expected_failures,
+                ),
+            )
+        )
+
+    totals = collect(2)
+    assert not totals.incomplete
+    assert (totals.scheduled, totals.sent, totals.completed, totals.failed, totals.timeout) == (
+        2,
+        2,
+        2,
+        2,
+        1,
+    )
+    assert totals.duration_sum_us == 201
+    assert totals.bucket_counts[:4] == (0, 1, 1, 0)
+    assert collect(1).incomplete
+
+    samples.write_text(point("pts_http_start", 1) + "\n{bad json")
+    partial = collect(None)
+    assert (partial.sent, partial.completed, partial.incomplete) == (1, 0, True)
+
+    samples.unlink()
+    missing = collect(None)
+    assert (missing.sent, missing.completed, missing.incomplete) == (0, 0, True)
