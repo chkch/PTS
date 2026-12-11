@@ -560,3 +560,112 @@ def test_outbox_revalidates_original_attempt_after_stop_and_renewal(db):
         ("closed", closed),
         ("reserved", renewed),
     ]
+
+
+def test_runner_gateway_authentication_and_fenced_reconciliation(db, tmp_path, monkeypatch):
+    import ssl
+    from contextlib import ExitStack
+    from hashlib import sha256
+
+    import grpc
+    from pts_platform import runner_gateway
+    from pts_platform.runner_proto import runner_pb2 as wire
+    from pts_platform.runner_proto.runner_pb2_grpc import RunnerGatewayStub
+    from runner_tls import certificates
+
+    runner_ca, gateway_ca, pair = certificates(tmp_path)
+
+    def fingerprint(name):
+        return sha256(ssl.PEM_cert_to_DER_cert(pair[name][1].decode("ascii"))).hexdigest()
+
+    store = PostgresLeaseStore(db)
+    monkeypatch.setattr(runner_gateway, "PAGE_SIZE", 1)
+    first = store.reserve(request(accounts=1))
+    second = store.reserve(request("s2"))
+    other = store.reserve(request("s3", node="n2"))
+    server, port = runner_gateway.create_server(
+        store,
+        "127.0.0.1:0",
+        server_key=pair["server"][0],
+        server_chain=pair["server"][1],
+        runner_ca=runner_ca,
+        certificate_nodes={fingerprint("n1"): "n1", fingerprint("n2"): "n2"},
+    )
+    server.start()
+    try:
+        with ExitStack() as channels:
+
+            def connect(name=None):
+                key, certificate = pair[name] if name else (None, None)
+                credentials = grpc.ssl_channel_credentials(gateway_ca, key, certificate)
+                channel = channels.enter_context(
+                    grpc.secure_channel(f"localhost:{port}", credentials)
+                )
+                return RunnerGatewayStub(channel)
+
+            def register(client, node):
+                return client.Register(
+                    wire.RegisterRequest(node_id=node, node_name=node, agent_version="1"),
+                    timeout=3,
+                )
+
+            def reject(method, message, status):
+                with pytest.raises(grpc.RpcError) as exc:
+                    method(message, timeout=3)
+                assert exc.value.code() == status
+
+            idle = wire.ListOpenLeasesRequest()
+            for unauthenticated in (None, "foreign"):
+                reject(
+                    connect(unauthenticated).ListOpenLeases,
+                    idle,
+                    grpc.StatusCode.UNAVAILABLE,
+                )
+            reject(connect("unknown").ListOpenLeases, idle, grpc.StatusCode.UNAUTHENTICATED)
+            a, b = connect("n1"), connect("n2")
+            reject(a.ListOpenLeases, idle, grpc.StatusCode.FAILED_PRECONDITION)
+            reject(
+                a.Register,
+                wire.RegisterRequest(node_id="n2"),
+                grpc.StatusCode.PERMISSION_DENIED,
+            )
+            assert register(a, "n1") == register(a, "n1")
+            assert register(b, "n2").runner_id == "n2"
+
+            first_page = a.ListOpenLeases(idle, timeout=3)
+            assert len(first_page.leases) == 1
+            lease = first_page.leases[0]
+            assert lease.expires_at.ToDatetime(tzinfo=first.expires_at.tzinfo) == first.expires_at
+            assert lease.key == wire.LeaseKey(**first.key.model_dump())
+            assert lease.revision == first.revision
+            assert first_page.next_after_fencing_token == first.fencing_token
+            second_page = a.ListOpenLeases(
+                wire.ListOpenLeasesRequest(after_fencing_token=first_page.next_after_fencing_token),
+                timeout=3,
+            )
+            assert [item.fencing_token for item in second_page.leases] == [second.fencing_token]
+            assert second_page.next_after_fencing_token == 0
+            assert [item.fencing_token for item in b.ListOpenLeases(idle, timeout=3).leases] == [
+                other.fencing_token
+            ]
+
+            confirmation = wire.ConfirmStoppedRequest(
+                key=lease.key,
+                fencing_token=first.fencing_token,
+            )
+            reject(b.ConfirmStopped, confirmation, grpc.StatusCode.PERMISSION_DENIED)
+            invalid = wire.ConfirmStoppedRequest(key=lease.key, fencing_token=second.fencing_token)
+            reject(a.ConfirmStopped, invalid, grpc.StatusCode.FAILED_PRECONDITION)
+            assert store.get(first.key).status == "active"
+            a.ConfirmStopped(confirmation, timeout=3)
+            reconnected = connect("n1")
+            assert register(reconnected, "n1").runner_id == "n1"
+            reconnected.ConfirmStopped(confirmation, timeout=3)
+            assert reconnected.ListOpenLeases(idle, timeout=3).leases[0].key.shard_id == "s2"
+            assert store.get(second.key).status == "active"
+            assert query(
+                db,
+                "SELECT count(*) FROM outbox_events WHERE event_type = 'closed'",
+            ) == [(1,)]
+    finally:
+        server.stop(0).wait()
