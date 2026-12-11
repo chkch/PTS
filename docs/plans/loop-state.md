@@ -21,6 +21,7 @@
 - S005-Q 将双向 TCP 黑洞故障注入纳入 PostgreSQL 部署回归。覆盖 Native 本地 TTL、旧 attempt 隔离、链路恢复后的停流确认及 fencing token 递增。[S005-Q 规格](../specs/005q-control-blackhole/spec.md)
 - S005-R 将 Runner 暂停和恢复用例纳入 PostgreSQL 部署回归，覆盖截止时的进程状态、恢复前旧租约隔离、恢复后对账及 fencing token 递增。[S005-R 规格](../specs/005r-runner-pause/spec.md)
 - S005-S 交付 Native 独立监督进程硬 TTL，并在监督进程确认后提交续租。Runner 与监督进程须成对重新构建并部署。[S005-S 规格](../specs/005s-supervisor-ttl/spec.md)
+- S005-T 将 Linux 内核 TCP 丢包纳入 PostgreSQL 部署回归，覆盖 Native 硬 TTL、旧 attempt 隔离及恢复对账。[S005-T 规格](../specs/005t-kernel-packet-loss/spec.md)
 
 ## 验证结果
 
@@ -41,13 +42,14 @@
 - S005-Q 在 Linux AMD64 实测静默断联后，工作负载和子进程在 8 秒租约截止后 5 毫秒完成清理。双数据库回归 417 项、Go 竞态测试、Ruff、Python 构建和 k6/Locust 冒烟及快照回归通过。[S005-Q 验证](../specs/005q-control-blackhole/tasks.md)
 - S005-R 在 Linux AMD64 实测 Runner 暂停时，工作负载和子进程在 8 秒租约截止后 511 毫秒仍存活。旧租约拒绝替代 attempt。恢复后约 10 毫秒完成清理，对账只产生一条关闭事件。Python 本地 405 项通过，12 项 ClickHouse 相关用例跳过。Go 竞态测试、Ruff 和 Python 构建通过。[S005-R 验证](../specs/005r-runner-pause/tasks.md)
 - S005-S 在 Linux AMD64 确认 Runner 暂停时，首发租约截止后 500 毫秒进程组已停止。已确认续租越过旧截止并在新截止停流。恢复前账本隔离旧 attempt，恢复后只关闭一次旧租约。[S005-S 验证](../specs/005s-supervisor-ttl/tasks.md)
+- S005-T 在 Linux AMD64 回环 TCP 双向丢包下，8 秒租约截止后 7 毫秒完成停流。丢包期间拒绝替代 attempt，恢复后旧租约只关闭一次。PostgreSQL 集成回归 33 项通过，默认代理模式 Python 回归 405 项通过，Go 竞态测试、Ruff 和 Python 构建通过。[S005-T 验证](../specs/005t-kernel-packet-loss/tasks.md)
 
 ## 待办
 
-- 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐内核丢包和跨主机网络分区、主机故障和混合调度的停流证据。开放正式执行前完成 B01 授权。
+- 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和混合调度的停流证据。开放正式执行前完成 B01 授权。
 - S003-B 数据集随机取行、join 和多文件支持。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
 
-从最新 `main` 开始，在指定部署中启用 S005-S 并优先补齐 P15–P16 的内核丢包、跨主机分区、主机故障和混合调度证据。取得 Mac M4、Linux ARM64/AMD64 和 Scale 环境后，继续采集 P15–P18 整栈证据，包括跨引擎精度和指标可见延迟。[验收追踪](V1.2-traceability.md)
+从最新 `main` 开始，在指定部署中启用 S005-S，使用独立的 Runner 和 Gateway 主机优先采集 P15–P16 跨主机分区证据，再验证主机故障和混合调度。取得 Mac M4、Linux ARM64/AMD64 和 Scale 环境后，继续采集 P15–P18 整栈证据，包括跨引擎精度和指标可见延迟。[验收追踪](V1.2-traceability.md)

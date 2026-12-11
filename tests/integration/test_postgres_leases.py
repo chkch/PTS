@@ -1011,6 +1011,7 @@ def test_telemetry_gateway_authorizes_and_replays_through_storage_faults(db, tmp
 def test_native_deployment_stops_and_reconciles(db, tmp_path):
     from contextlib import ExitStack
     from datetime import UTC, datetime
+    from functools import partial
     from signal import SIGCONT, SIGSTOP
     from time import monotonic, sleep
 
@@ -1020,6 +1021,7 @@ def test_native_deployment_stops_and_reconciles(db, tmp_path):
         active_workload,
         control_proxy,
         eventually,
+        kernel_control_drop,
         process_active,
     )
 
@@ -1111,22 +1113,32 @@ def test_native_deployment_stops_and_reconciles(db, tmp_path):
             assert_exit(runner, log)
             assert store.get(lease.key).status == "stopped"
 
-    with deployment.gateway(), control_proxy(deployment.port) as (port, dropping):
+    kernel_drop = os.getenv("PTS_TEST_KERNEL_DROP") == "1"
+    with deployment.gateway(), ExitStack() as network:
+        if kernel_drop:
+            port = deployment.port
+            fault = partial(kernel_control_drop, port)
+        else:
+            port, fault = network.enter_context(control_proxy(deployment.port))
+
         partition = start("partition", 8)
         with deployment.runner("partition", partition, port=port) as (runner, log, pids):
             processes = assert_ready(runner, log, pids)
-            dropping.set()
-            with pytest.raises(grpc.RpcError) as exc:
-                deployment.probe(port, timeout=0.5)
-            assert exc.value.code() == grpc.StatusCode.DEADLINE_EXCEEDED
-            assert deployment.probe(deployment.port, timeout=2).runner_id == "n1"
-            assert all(map(process_active, processes))
-            assert_ledger_retains(partition)
-            lag = assert_expired(log, processes)
-            assert "control disconnected" not in log.read_text(encoding="utf-8")
-            assert_ledger_retains(partition)
-            print(f"silent partition TTL completion after deadline: {lag}ms")
-            dropping.clear()
+            assert deployment.probe(port, timeout=2).runner_id == "n1"
+            with fault():
+                with pytest.raises(grpc.RpcError) as exc:
+                    deployment.probe(port, timeout=0.5)
+                assert exc.value.code() == grpc.StatusCode.DEADLINE_EXCEEDED
+                if not kernel_drop:
+                    assert deployment.probe(deployment.port, timeout=2).runner_id == "n1"
+                assert all(map(process_active, processes))
+                assert_ledger_retains(partition)
+                lag = assert_expired(log, processes)
+                assert "control disconnected" not in log.read_text(encoding="utf-8")
+                assert_ledger_retains(partition)
+                fault_name = "kernel packet loss" if kernel_drop else "silent partition"
+                print(f"{fault_name} TTL completion after deadline: {lag}ms")
+            assert deployment.probe(port, timeout=2).runner_id == "n1"
             send(runner, "reconcile")
             assert_exit(runner, log)
             assert store.get(partition.key).status == "stopped"

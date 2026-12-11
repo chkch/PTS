@@ -134,10 +134,46 @@ class Deployment:
 
 
 @contextmanager
+def kernel_control_drop(port):
+    """Drop both TCP directions for one IPv4 loopback Gateway port."""
+    command = ["iptables"] if os.geteuid() == 0 else ["sudo", "-n", "iptables"]
+    rule = [
+        "OUTPUT",
+        "-o",
+        "lo",
+        "-s",
+        "127.0.0.1/32",
+        "-d",
+        "127.0.0.1/32",
+        "-p",
+        "tcp",
+        "-m",
+        "multiport",
+        "--ports",
+        str(port),
+        "-j",
+        "DROP",
+    ]
+    subprocess.run([*command, "-w", "5", "-I", *rule], check=True, timeout=10)
+    try:
+        yield
+    finally:
+        subprocess.run([*command, "-w", "5", "-D", *rule], check=True, timeout=10)
+
+
+@contextmanager
 def control_proxy(gateway_port):
     """Discard both directions without closing established TCP connections."""
     dropping = Event()
     stopping = Event()
+
+    @contextmanager
+    def drop():
+        dropping.set()
+        try:
+            yield
+        finally:
+            dropping.clear()
 
     class Forward(socketserver.BaseRequestHandler):
         def handle(self):
@@ -160,7 +196,7 @@ def control_proxy(gateway_port):
         worker = Thread(target=server.serve_forever)
         worker.start()
         try:
-            yield server.server_address[1], dropping
+            yield server.server_address[1], drop
         finally:
             stopping.set()
             server.shutdown()
