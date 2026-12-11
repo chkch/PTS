@@ -1,0 +1,389 @@
+"""Atomic ledger operations for a trusted scheduler and reconciler."""
+
+from datetime import timedelta
+from hashlib import sha256
+
+import psycopg
+from psycopg import Connection, IsolationLevel
+from psycopg.rows import DictRow, dict_row
+
+from pts_platform.datasets.allocation import DatasetExhausted, plan_unique
+from pts_platform.datasets.models import Allocation, DatasetRef, ShardDemand
+
+from .models import (
+    MAX_BIGINT,
+    AccountDemand,
+    DatasetDemand,
+    LeaseError,
+    LeaseGrant,
+    LeaseKey,
+    Renewal,
+    ReservationRequest,
+    Resources,
+)
+
+RECLAIM_BUFFER = timedelta(seconds=5)
+_SHARD_MATCH = "project_id = %s AND run_id = %s AND shard_id = %s"
+_LEASE_MATCH = f"{_SHARD_MATCH} AND attempt = %s"
+_LOCK_SHARD = f"SELECT 1 FROM lease_shards WHERE {_SHARD_MATCH} FOR UPDATE"
+_LATEST = f"""
+    SELECT * FROM resource_leases WHERE {_SHARD_MATCH} ORDER BY attempt DESC LIMIT 1
+"""
+_LOOKUP = f"SELECT * FROM resource_leases WHERE {_LEASE_MATCH}"
+_LOOKUP_LOCKED = f"{_LOOKUP} FOR UPDATE"
+_USAGE = """
+    SELECT
+        coalesce(sum(cpu_millicores), 0) AS cpu_millicores,
+        coalesce(sum(memory_bytes), 0) AS memory_bytes,
+        coalesce(sum(file_descriptors), 0) AS file_descriptors,
+        coalesce(sum(connections), 0) AS connections,
+        coalesce(sum(bandwidth_mbps), 0) AS bandwidth_mbps,
+        count(DISTINCT (project_id, run_id)) FILTER (
+            WHERE (project_id, run_id) <> (%(project)s, %(run)s)
+        ) AS other_runs
+    FROM resource_leases
+    WHERE host_id = %(host)s AND status = 'active'
+"""
+
+
+def _shard(key: LeaseKey) -> tuple[str, str, str]:
+    return key.project_id, key.run_id, key.shard_id
+
+
+def _lookup(conn: Connection[DictRow], key: LeaseKey, *, lock: bool = False) -> DictRow | None:
+    return conn.execute(_LOOKUP_LOCKED if lock else _LOOKUP, (*_shard(key), key.attempt)).fetchone()
+
+
+def _owned(conn: Connection[DictRow], key: LeaseKey, fence: int) -> DictRow:
+    if type(fence) is not int or not 1 <= fence <= MAX_BIGINT:
+        raise LeaseError("STALE_FENCE")
+    row = _lookup(conn, key, lock=True)
+    if row is None or row["fencing_token"] != fence:
+        raise LeaseError("STALE_FENCE")
+    return row
+
+
+def _grant(conn: Connection[DictRow], row: DictRow) -> LeaseGrant:
+    fence = row["fencing_token"]
+    key = LeaseKey(
+        project_id=row["project_id"],
+        run_id=row["run_id"],
+        shard_id=row["shard_id"],
+        attempt=row["attempt"],
+    )
+    interval = conn.execute(
+        """
+        SELECT project_id, dataset_id, version, content_sha256, schema_sha256, start_row, end_row
+        FROM dataset_allocations WHERE fencing_token = %s
+        """,
+        (fence,),
+    ).fetchone()
+    allocation = None
+    if interval:
+        start = interval.pop("start_row")
+        end = interval.pop("end_row")
+        allocation = Allocation(
+            run_id=key.run_id,
+            shard_id=key.shard_id,
+            start_row=start,
+            end_row=end,
+            dataset_ref=DatasetRef(**interval),
+        )
+    account_ids = tuple(
+        item["account_id"]
+        for item in conn.execute(
+            "SELECT account_id FROM account_leases WHERE fencing_token = %s ORDER BY account_id",
+            (fence,),
+        )
+    )
+    return LeaseGrant(
+        key=key,
+        node_id=row["node_id"],
+        fencing_token=fence,
+        revision=row["revision"],
+        expires_at=row["expires_at"],
+        status=row["status"],
+        allocation=allocation,
+        account_ids=account_ids,
+    )
+
+
+def _check_capacity(budget: DictRow, used: DictRow, demand: Resources) -> None:
+    if used["other_runs"] >= budget["max_active_runs"] or any(
+        used[name] + amount > budget[name] for name, amount in demand.model_dump().items()
+    ):
+        raise LeaseError("INSUFFICIENT_RESOURCES")
+
+
+def _reserve_capacity(conn: Connection[DictRow], request: ReservationRequest) -> str:
+    host = conn.execute(
+        """
+        SELECT * FROM resource_host_budgets WHERE host_id = (
+            SELECT host_id FROM runner_nodes WHERE node_id = %s
+        ) FOR UPDATE
+        """,
+        (request.node_id,),
+    ).fetchone()
+    if host is None:
+        raise LeaseError("RUNNER_UNAVAILABLE")
+    node = conn.execute(
+        "SELECT * FROM runner_nodes WHERE node_id = %s AND host_id = %s FOR UPDATE",
+        (request.node_id, host["host_id"]),
+    ).fetchone()
+    if node is None:
+        raise LeaseError("RUNNER_UNAVAILABLE")
+    args = {
+        "project": request.key.project_id,
+        "run": request.key.run_id,
+        "host": host["host_id"],
+        "node": request.node_id,
+    }
+    host_used = conn.execute(_USAGE, args).fetchone()
+    node_used = conn.execute(_USAGE + " AND node_id = %(node)s", args).fetchone()
+    _check_capacity(host, host_used, request.resources)
+    _check_capacity(node, node_used, request.resources)
+    return host["host_id"]
+
+
+def _allocate_rows(conn: Connection[DictRow], key: LeaseKey, demand: DatasetDemand) -> Allocation:
+    ref = demand.metadata.ref
+    identity = (key.project_id, ref.dataset_id, ref.version)
+    version = conn.execute(
+        """
+        SELECT content_sha256, schema_sha256, row_count, next_row FROM dataset_versions
+        WHERE (project_id, dataset_id, version) = (%s, %s, %s) FOR UPDATE
+        """,
+        identity,
+    ).fetchone()
+    if version is None or (
+        version["content_sha256"],
+        version["schema_sha256"],
+        version["row_count"],
+    ) != (ref.content_sha256, ref.schema_sha256, demand.metadata.row_count):
+        raise LeaseError("DATASET_VERSION_MISMATCH")
+    try:
+        plan = plan_unique(
+            demand.metadata,
+            key.project_id,
+            key.run_id,
+            (ShardDemand(shard_id=key.shard_id, row_count=demand.rows),),
+            version["next_row"],
+        )
+    except DatasetExhausted as error:
+        raise LeaseError("DATASET_EXHAUSTED") from error
+    conn.execute(
+        """
+        UPDATE dataset_versions SET next_row = %s
+        WHERE (project_id, dataset_id, version) = (%s, %s, %s)
+        """,
+        (plan.next_cursor, *identity),
+    )
+    return plan.allocations[0]
+
+
+def _claim_accounts(
+    conn: Connection[DictRow], project: str, demand: AccountDemand
+) -> tuple[str, ...]:
+    scope = (project, demand.pool_id)
+    pool = conn.execute(
+        "SELECT 1 FROM account_pools WHERE (project_id, pool_id) = (%s, %s) FOR UPDATE",
+        scope,
+    ).fetchone()
+    if pool is None:
+        raise LeaseError("ACCOUNTS_UNAVAILABLE")
+    accounts = tuple(
+        row["account_id"]
+        for row in conn.execute(
+            """
+            SELECT a.account_id FROM test_accounts a
+            WHERE (a.project_id, a.pool_id) = (%s, %s)
+              AND NOT EXISTS (
+                  SELECT 1 FROM account_leases l
+                  WHERE (l.project_id, l.account_id) = (a.project_id, a.account_id)
+                    AND l.status IN ('held', 'quarantined')
+              )
+            ORDER BY a.account_id LIMIT %s
+            """,
+            (*scope, demand.count),
+        )
+    )
+    if len(accounts) != demand.count:
+        raise LeaseError("ACCOUNTS_UNAVAILABLE")
+    return accounts
+
+
+def _event(conn: Connection[DictRow], fence: int, event_type: str) -> None:
+    conn.execute(
+        "INSERT INTO outbox_events (fencing_token, event_type) VALUES (%s, %s)",
+        (fence, event_type),
+    )
+
+
+class PostgresLeaseStore:
+    """Each call owns its transaction. Use only with trusted control-plane inputs."""
+
+    def __init__(self, dsn: str):
+        self._dsn = dsn
+
+    def _connect(self) -> Connection[DictRow]:
+        conn = psycopg.connect(self._dsn, row_factory=dict_row)
+        conn.isolation_level = IsolationLevel.READ_COMMITTED
+        return conn
+
+    def get(self, key: LeaseKey) -> LeaseGrant:
+        with self._connect() as conn:
+            row = _lookup(conn, key)
+            if row is None:
+                raise LeaseError("LEASE_NOT_FOUND")
+            return _grant(conn, row)
+
+    def reserve(self, request: ReservationRequest) -> LeaseGrant:
+        key = request.key
+        if request.dataset and request.dataset.metadata.ref.project_id != key.project_id:
+            raise LeaseError("PERMISSION_DENIED")
+        digest = sha256(request.model_dump_json().encode()).hexdigest()
+        shard = _shard(key)
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO lease_shards VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", shard
+            )
+            conn.execute(_LOCK_SHARD, shard)
+            existing = _lookup(conn, key)
+            if existing is not None:
+                if existing["request_digest"] != digest:
+                    raise LeaseError("RESERVATION_CONFLICT")
+                return _grant(conn, existing)
+            latest = conn.execute(_LATEST, shard).fetchone()
+            if latest is not None:
+                if key.attempt <= latest["attempt"]:
+                    raise LeaseError("STALE_ATTEMPT")
+                if latest["status"] == "active":
+                    raise LeaseError("SHARD_BUSY")
+
+            host_id = _reserve_capacity(conn, request)
+            allocation = _allocate_rows(conn, key, request.dataset) if request.dataset else None
+            accounts = (
+                _claim_accounts(conn, key.project_id, request.accounts) if request.accounts else ()
+            )
+            row = conn.execute(
+                """
+                INSERT INTO resource_leases (
+                    project_id, run_id, shard_id, attempt, request_digest, host_id, node_id,
+                    cpu_millicores, memory_bytes, file_descriptors, connections, bandwidth_mbps,
+                    ttl_seconds, expires_at
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    clock_timestamp() + make_interval(secs => %s)
+                ) RETURNING *
+                """,
+                (
+                    *shard,
+                    key.attempt,
+                    digest,
+                    host_id,
+                    request.node_id,
+                    request.resources.cpu_millicores,
+                    request.resources.memory_bytes,
+                    request.resources.file_descriptors,
+                    request.resources.connections,
+                    request.resources.bandwidth_mbps,
+                    request.ttl_seconds,
+                    request.ttl_seconds,
+                ),
+            ).fetchone()
+            fence = row["fencing_token"]
+            if allocation is not None:
+                ref = allocation.dataset_ref
+                conn.execute(
+                    """
+                    INSERT INTO dataset_allocations (
+                        fencing_token, project_id, dataset_id, version, content_sha256,
+                        schema_sha256, row_count, start_row, end_row
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        fence,
+                        ref.project_id,
+                        ref.dataset_id,
+                        ref.version,
+                        ref.content_sha256,
+                        ref.schema_sha256,
+                        request.dataset.metadata.row_count,
+                        allocation.start_row,
+                        allocation.end_row,
+                    ),
+                )
+            if accounts:
+                with conn.cursor() as cursor:
+                    cursor.executemany(
+                        "INSERT INTO account_leases (fencing_token, project_id, account_id) "
+                        "VALUES (%s, %s, %s)",
+                        [(fence, key.project_id, account) for account in accounts],
+                    )
+            _event(conn, fence, "reserved")
+            return _grant(conn, row)
+
+    def renew(self, key: LeaseKey, fence: int, *, revision: int, ttl_seconds: int) -> LeaseGrant:
+        renewal = Renewal(revision=revision, ttl_seconds=ttl_seconds)
+        with self._connect() as conn:
+            row = _owned(conn, key, fence)
+            now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+            if row["status"] != "active" or row["expires_at"] <= now:
+                raise LeaseError("LEASE_EXPIRED")
+            if renewal.revision == row["revision"] and renewal.ttl_seconds == row["ttl_seconds"]:
+                return _grant(conn, row)
+            if renewal.revision != row["revision"] + 1:
+                raise LeaseError("REVISION_CONFLICT")
+            expires_at = max(row["expires_at"], now + timedelta(seconds=renewal.ttl_seconds))
+            updated = conn.execute(
+                """
+                UPDATE resource_leases SET revision = %s, expires_at = %s, ttl_seconds = %s
+                WHERE fencing_token = %s RETURNING *
+                """,
+                (renewal.revision, expires_at, renewal.ttl_seconds, fence),
+            ).fetchone()
+            return _grant(conn, updated)
+
+    def confirm_stopped(self, key: LeaseKey, fence: int) -> LeaseGrant:
+        """Release capacity after the trusted caller has verified traffic stopped."""
+        return self._close(key, fence, stopped=True)
+
+    def reap_expired(self, key: LeaseKey, fence: int) -> LeaseGrant:
+        """Release capacity after the Runner's TTL and the buffer elapsed."""
+        return self._close(key, fence, stopped=False)
+
+    def _close(self, key: LeaseKey, fence: int, *, stopped: bool) -> LeaseGrant:
+        with self._connect() as conn:
+            row = _owned(conn, key, fence)
+            if row["status"] != "active":
+                return _grant(conn, row)
+            now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+            if not stopped and now < row["expires_at"] + RECLAIM_BUFFER:
+                raise LeaseError("LEASE_NOT_RECLAIMABLE")
+            updated = conn.execute(
+                """
+                UPDATE resource_leases SET status = %s, closed_at = %s
+                WHERE fencing_token = %s RETURNING *
+                """,
+                ("stopped" if stopped else "expired", now, fence),
+            ).fetchone()
+            conn.execute(
+                "UPDATE account_leases SET status = 'quarantined' WHERE fencing_token = %s",
+                (fence,),
+            )
+            _event(conn, fence, "closed")
+            return _grant(conn, updated)
+
+    def confirm_accounts_clean(self, key: LeaseKey, fence: int) -> None:
+        """Unquarantine accounts only after reconciling all of this attempt's accounts."""
+        with self._connect() as conn:
+            row = _owned(conn, key, fence)
+            if row["status"] == "active":
+                raise LeaseError("LEASE_ACTIVE")
+            conn.execute(
+                """
+                UPDATE account_leases SET status = 'released'
+                WHERE fencing_token = %s AND status = 'quarantined'
+                """,
+                (fence,),
+            )

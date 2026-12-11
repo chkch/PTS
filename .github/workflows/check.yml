@@ -28,6 +28,32 @@ jobs:
       - run: make check
       - run: uv build
 
+  postgres-leases:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: pts_test
+          POSTGRES_DB: pts_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pts_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install uv==0.13.9
+      - run: uv run --locked pytest -q tests/integration/test_postgres_leases.py
+        env:
+          PTS_TEST_POSTGRES_DSN: postgresql://postgres:pts_test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/pts_test
+
   engine-smoke:
     strategy:
       matrix:

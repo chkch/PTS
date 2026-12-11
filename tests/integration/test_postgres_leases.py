@@ -1,0 +1,315 @@
+"""Real PostgreSQL contracts. Set PTS_TEST_POSTGRES_DSN to enable."""
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
+from uuid import uuid4
+
+import psycopg
+import pytest
+from alembic import command
+from alembic.config import Config
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+from pts_platform.datasets.models import Column, DatasetMetadata, DatasetRef, schema_digest
+from pts_platform.leases import (
+    AccountDemand,
+    DatasetDemand,
+    LeaseError,
+    LeaseKey,
+    PostgresLeaseStore,
+    ReservationRequest,
+    Resources,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+COLUMNS = (Column(name="account"),)
+REF = DatasetRef(
+    project_id="p",
+    dataset_id="d",
+    version=1,
+    content_sha256="a" * 64,
+    schema_sha256=schema_digest("csv", COLUMNS),
+)
+METADATA = DatasetMetadata(ref=REF, format="csv", size_bytes=100, row_count=10, columns=COLUMNS)
+
+
+@pytest.fixture
+def db(monkeypatch):
+    base = os.getenv("PTS_TEST_POSTGRES_DSN")
+    if not base:
+        pytest.skip("PTS_TEST_POSTGRES_DSN is required for real PostgreSQL integration")
+    schema = f"leases_{uuid4().hex}"
+    with psycopg.connect(base, autocommit=True) as admin:
+        admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        dsn = make_conninfo(base, options=f"-c search_path={schema} -c statement_timeout=10000")
+        monkeypatch.setenv("PTS_POSTGRES_DSN", dsn)
+        config = Config(ROOT / "alembic.ini")
+        try:
+            command.upgrade(config, "head")
+            with psycopg.connect(dsn) as conn:
+                conn.execute(
+                    "INSERT INTO resource_host_budgets VALUES "
+                    "('h1', 10, 10, 10, 10, 10, 2), ('h2', 10, 10, 10, 10, 10, 2)"
+                )
+                conn.execute(
+                    "INSERT INTO runner_nodes VALUES "
+                    "('n1', 'h1', 8, 8, 8, 8, 8, 2), ('n2', 'h1', 8, 8, 8, 8, 8, 2), "
+                    "('n3', 'h2', 8, 8, 8, 8, 8, 2)"
+                )
+                conn.execute(
+                    """INSERT INTO dataset_versions
+                       (project_id, dataset_id, version, content_sha256, schema_sha256, row_count)
+                       VALUES (%s, %s, %s, %s, %s, %s)""",
+                    ("p", "d", 1, REF.content_sha256, REF.schema_sha256, 10),
+                )
+                conn.execute("INSERT INTO account_pools VALUES ('p', 'pool'), ('other', 'pool')")
+                conn.execute(
+                    "INSERT INTO test_accounts VALUES "
+                    "('p', 'a1', 'pool', 'test-ref-1'), ('p', 'a2', 'pool', 'test-ref-2'), "
+                    "('other', 'a1', 'pool', 'test-ref-3')"
+                )
+            yield dsn
+        finally:
+            admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def request(
+    shard="s1",
+    *,
+    run="r",
+    project="p",
+    attempt=1,
+    node="n1",
+    cpu=1,
+    rows=0,
+    accounts=0,
+):
+    return ReservationRequest(
+        key=LeaseKey(project_id=project, run_id=run, shard_id=shard, attempt=attempt),
+        node_id=node,
+        resources=Resources(cpu_millicores=cpu, memory_bytes=1),
+        ttl_seconds=15,
+        dataset=DatasetDemand(metadata=METADATA, rows=rows) if rows else None,
+        accounts=AccountDemand(pool_id="pool", count=accounts) if accounts else None,
+    )
+
+
+def race(dsn, *requests):
+    barrier = Barrier(len(requests))
+
+    def reserve(item):
+        barrier.wait(timeout=10)
+        try:
+            return PostgresLeaseStore(dsn).reserve(item)
+        except LeaseError as error:
+            return error.code
+
+    with ThreadPoolExecutor(max_workers=len(requests)) as pool:
+        return list(pool.map(reserve, requests))
+
+
+def query(dsn, statement, params=None):
+    with psycopg.connect(dsn) as conn:
+        return conn.execute(statement, params).fetchall()
+
+
+def test_shared_host_serializes_budget_across_nodes(db):
+    results = race(db, request(cpu=6), request("s2", node="n2", cpu=6))
+    assert results.count("INSUFFICIENT_RESOURCES") == 1
+    assert query(db, "SELECT sum(cpu_millicores) FROM resource_leases") == [(6,)]
+
+
+@pytest.mark.parametrize(
+    "field", ["memory_bytes", "file_descriptors", "connections", "bandwidth_mbps"]
+)
+def test_each_node_and_host_dimension_is_enforced(db, field):
+    store = PostgresLeaseStore(db)
+    first = request()
+    large = first.resources.model_copy(update={field: 6})
+    store.reserve(first.model_copy(update={"resources": large}))
+    for node in ("n1", "n2"):
+        second = request("s2", node=node)
+        with pytest.raises(LeaseError, match="INSUFFICIENT_RESOURCES"):
+            store.reserve(second.model_copy(update={"resources": large}))
+
+
+def test_active_runs_are_distinct_and_project_scoped(db):
+    store = PostgresLeaseStore(db)
+    store.reserve(request())
+    store.reserve(request("s2", node="n2"))
+    store.reserve(request(project="other"))
+    with pytest.raises(LeaseError, match="INSUFFICIENT_RESOURCES"):
+        store.reserve(request(run="r2", node="n2"))
+
+
+def test_atomic_rollback_leaves_no_lease_cursor_or_event(db):
+    store = PostgresLeaseStore(db)
+    with pytest.raises(LeaseError, match="ACCOUNTS_UNAVAILABLE"):
+        store.reserve(request(rows=4, accounts=3))
+    with pytest.raises(LeaseError, match="DATASET_EXHAUSTED"):
+        store.reserve(request(rows=11, accounts=1))
+    assert query(db, "SELECT next_row FROM dataset_versions") == [(0,)]
+    for table in (
+        "lease_shards",
+        "resource_leases",
+        "dataset_allocations",
+        "account_leases",
+        "outbox_events",
+    ):
+        assert query(db, sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))) == [(0,)]
+    good = store.reserve(request(rows=4, accounts=2))
+    assert (good.allocation.start_row, good.allocation.end_row) == (0, 4)
+    assert good.account_ids == ("a1", "a2")
+
+
+def test_late_outbox_error_rolls_back_all_reservations(db):
+    with psycopg.connect(db) as conn:
+        conn.execute("ALTER TABLE outbox_events ADD CHECK (event_type <> 'reserved')")
+    store = PostgresLeaseStore(db)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        store.reserve(request(rows=3, accounts=1))
+    assert query(db, "SELECT next_row FROM dataset_versions") == [(0,)]
+    for table in ("resource_leases", "dataset_allocations", "account_leases"):
+        assert query(db, sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))) == [(0,)]
+
+
+def test_dataset_is_scoped_and_pinned_by_both_digests(db):
+    store = PostgresLeaseStore(db)
+    with pytest.raises(LeaseError, match="PERMISSION_DENIED"):
+        store.reserve(request(project="other", rows=1))
+    original = request(rows=1)
+    variants = (
+        METADATA.model_copy(update={"ref": REF.model_copy(update={"content_sha256": "b" * 64})}),
+        DatasetMetadata(
+            ref=REF.model_copy(update={"schema_sha256": schema_digest("csv", (Column(name="x"),))}),
+            format="csv",
+            size_bytes=100,
+            row_count=10,
+            columns=(Column(name="x"),),
+        ),
+        METADATA.model_copy(update={"row_count": METADATA.row_count + 1}),
+    )
+    for metadata in variants:
+        modified = original.model_copy(update={"dataset": DatasetDemand(metadata=metadata, rows=1)})
+        with pytest.raises(LeaseError, match="DATASET_VERSION_MISMATCH"):
+            store.reserve(modified)
+    assert store.reserve(original).allocation.dataset_ref == REF
+    with pytest.raises(psycopg.errors.ForeignKeyViolation), psycopg.connect(db) as conn:
+        conn.execute("UPDATE dataset_versions SET content_sha256 = %s", ("b" * 64,))
+
+
+def test_concurrent_ranges_and_exact_replay_survive_new_connection(db):
+    first = request(rows=3, accounts=1)
+    second = request("s2", node="n3", rows=4)
+    grants = race(db, first, first, second)
+    assert grants[0] == grants[1] == PostgresLeaseStore(db).get(first.key)
+    ranges = sorted((g.allocation.start_row, g.allocation.end_row) for g in (grants[0], grants[2]))
+    assert ranges[0][0] == 0
+    assert ranges[0][1] == ranges[1][0]
+    assert ranges[1][1] == 7
+    assert query(db, "SELECT count(*) FROM outbox_events") == [(2,)]
+    with pytest.raises(LeaseError, match="RESERVATION_CONFLICT"):
+        PostgresLeaseStore(db).reserve(request(rows=2, accounts=1))
+
+
+def test_simultaneous_account_claims_are_exclusive_across_hosts(db):
+    results = race(db, request(accounts=2), request("s2", node="n3", accounts=2))
+    assert results.count("ACCOUNTS_UNAVAILABLE") == 1
+    grant = next(item for item in results if not isinstance(item, str))
+    assert grant.account_ids == ("a1", "a2")
+
+
+def test_close_quarantines_accounts_and_fences_previous_attempt(db):
+    store = PostgresLeaseStore(db)
+    first = request(rows=3, accounts=2)
+    old = store.reserve(first)
+    with pytest.raises(LeaseError, match="SHARD_BUSY"):
+        store.reserve(request(attempt=2))
+    with pytest.raises(LeaseError, match="LEASE_ACTIVE"):
+        store.confirm_accounts_clean(first.key, old.fencing_token)
+    assert store.confirm_stopped(first.key, old.fencing_token).status == "stopped"
+    assert store.reserve(first).status == "stopped"
+    with pytest.raises(LeaseError, match="ACCOUNTS_UNAVAILABLE"):
+        store.reserve(request(attempt=2, accounts=2))
+    store.confirm_accounts_clean(first.key, old.fencing_token)
+    new = store.reserve(request(attempt=2, rows=2, accounts=2))
+    assert new.fencing_token > old.fencing_token
+    assert new.allocation.start_row == 3
+    assert new.account_ids == old.account_ids
+    store.confirm_accounts_clean(first.key, old.fencing_token)
+    store.confirm_stopped(first.key, old.fencing_token)
+    with pytest.raises(LeaseError, match="ACCOUNTS_UNAVAILABLE"):
+        store.reserve(request("s2", accounts=1))
+    with pytest.raises(LeaseError, match="STALE_FENCE"):
+        store.confirm_stopped(new.key, old.fencing_token)
+    store.reserve(request(attempt=2, shard="skipped"))
+    with pytest.raises(LeaseError, match="STALE_ATTEMPT"):
+        store.reserve(request(attempt=1, shard="skipped"))
+    assert query(
+        db,
+        "SELECT event_type FROM outbox_events WHERE fencing_token = %s ORDER BY event_type",
+        (old.fencing_token,),
+    ) == [("closed",), ("reserved",)]
+
+
+def test_renewal_uses_revision_and_expiry_is_conservative(db):
+    store = PostgresLeaseStore(db)
+    active = store.reserve(request(cpu=8, accounts=1))
+    key, fence = active.key, active.fencing_token
+    extended = store.renew(key, fence, revision=1, ttl_seconds=40)
+    assert extended.expires_at > active.expires_at
+    assert store.renew(key, fence, revision=1, ttl_seconds=40) == extended
+    assert store.renew(key, fence, revision=2, ttl_seconds=1).expires_at == extended.expires_at
+    with pytest.raises(LeaseError, match="REVISION_CONFLICT"):
+        store.renew(key, fence, revision=1, ttl_seconds=41)
+    with pytest.raises(LeaseError, match="REVISION_CONFLICT"):
+        store.renew(key, fence, revision=4, ttl_seconds=40)
+    with psycopg.connect(db) as conn:
+        conn.execute(
+            "UPDATE resource_leases SET expires_at = clock_timestamp() - interval '1 second'"
+        )
+    with pytest.raises(LeaseError, match="LEASE_EXPIRED"):
+        store.renew(key, fence, revision=3, ttl_seconds=40)
+    with pytest.raises(LeaseError, match="LEASE_NOT_RECLAIMABLE"):
+        store.reap_expired(key, fence)
+    with pytest.raises(LeaseError, match="INSUFFICIENT_RESOURCES"):
+        store.reserve(request("s2", node="n2", cpu=3))
+    with psycopg.connect(db) as conn:
+        conn.execute(
+            "UPDATE resource_leases SET expires_at = clock_timestamp() - interval '6 seconds'"
+        )
+    assert store.reap_expired(key, fence).status == "expired"
+    assert store.reap_expired(key, fence).status == "expired"
+    store.reserve(request("s2", node="n2", cpu=3, accounts=1))
+    assert query(db, "SELECT status FROM account_leases ORDER BY fencing_token") == [
+        ("quarantined",),
+        ("held",),
+    ]
+
+
+def test_close_failure_preserves_capacity_and_account_ownership(db):
+    store = PostgresLeaseStore(db)
+    grant = store.reserve(request(cpu=8, accounts=2))
+    with psycopg.connect(db) as conn:
+        conn.execute("ALTER TABLE outbox_events ADD CHECK (event_type <> 'closed')")
+    with pytest.raises(psycopg.errors.CheckViolation):
+        store.confirm_stopped(grant.key, grant.fencing_token)
+    assert store.get(grant.key) == grant
+    assert query(db, "SELECT DISTINCT status FROM account_leases") == [("held",)]
+    with pytest.raises(LeaseError, match="INSUFFICIENT_RESOURCES"):
+        store.reserve(request("s2", node="n2", cpu=3))
+
+
+def test_parallel_first_attempts_on_different_hosts_cannot_both_own_shard(db):
+    results = race(db, request(node="n1"), request(node="n3"))
+    assert results.count("RESERVATION_CONFLICT") == 1
+    assert query(db, "SELECT count(*) FROM resource_leases") == [(1,)]
+
+
+def test_migration_upgrade_replay_preserves_durable_data(db):
+    store = PostgresLeaseStore(db)
+    grant = store.reserve(request(rows=2, accounts=1))
+    command.upgrade(Config(ROOT / "alembic.ini"), "head")
+    assert PostgresLeaseStore(db).get(grant.key) == grant

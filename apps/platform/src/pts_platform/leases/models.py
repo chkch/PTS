@@ -1,0 +1,80 @@
+"""Immutable contracts for the trusted PostgreSQL lease ledger."""
+
+from datetime import datetime
+from typing import Annotated, Literal, Self
+
+from pydantic import Field, StrictInt, StringConstraints, model_validator
+
+from pts_platform.datasets.models import Allocation, Contract, DatasetMetadata, Positive
+from pts_platform.preflight.models import Capacity
+
+MAX_BIGINT = 2**63 - 1
+Id = Annotated[
+    str, StringConstraints(strict=True, min_length=1, max_length=128, pattern=r"^[^\s\x00]+$")
+]
+BigPositive = Annotated[StrictInt, Field(gt=0, le=MAX_BIGINT)]
+BigCount = Annotated[StrictInt, Field(ge=0, le=MAX_BIGINT)]
+TTL = Annotated[StrictInt, Field(ge=1, le=60)]
+LeaseStatus = Literal["active", "stopped", "expired"]
+
+
+class LeaseError(ValueError):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+class LeaseKey(Contract):
+    project_id: Id
+    run_id: Id
+    shard_id: Id
+    attempt: BigPositive
+
+
+class Resources(Capacity):
+    cpu_millicores: BigPositive
+    memory_bytes: BigPositive
+    file_descriptors: BigCount = 0
+    connections: BigCount = 0
+    bandwidth_mbps: BigCount = 0
+
+
+class DatasetDemand(Contract):
+    metadata: DatasetMetadata
+    rows: Positive
+
+    @model_validator(mode="after")
+    def postgres_key(self) -> Self:
+        if self.metadata.ref.version > MAX_BIGINT or "\0" in self.metadata.ref.dataset_id:
+            raise ValueError("DATASET_VERSION_INVALID")
+        return self
+
+
+class AccountDemand(Contract):
+    pool_id: Id
+    count: Annotated[StrictInt, Field(ge=1, le=10000)]
+
+
+class ReservationRequest(Contract):
+    key: LeaseKey
+    node_id: Id
+    resources: Resources
+    ttl_seconds: TTL
+    dataset: DatasetDemand | None = None
+    accounts: AccountDemand | None = None
+
+
+class Renewal(Contract):
+    revision: BigPositive
+    ttl_seconds: TTL
+
+
+class LeaseGrant(Contract):
+    key: LeaseKey
+    node_id: Id
+    fencing_token: BigPositive
+    revision: BigCount
+    expires_at: datetime
+    status: LeaseStatus
+    allocation: Allocation | None = None
+    account_ids: tuple[Id, ...] = ()
