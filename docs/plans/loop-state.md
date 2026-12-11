@@ -12,7 +12,8 @@
 - S005-H 交付 Runner mTLS Gateway 和 Go 对账客户端。Gateway 将已验证客户端证书绑定到预置节点，支持注册、分页查询未关闭租约及幂等停流确认。Runner 重连时只确认本地 Executor 已证实停流的租约。[S005-H 规格](../specs/005h-runner-grpc/spec.md) · [PR #12](https://github.com/chkch/PTS/pull/12)
 - S005-I 交付 PostgreSQL Outbox 后台 Worker 和持久 Runner 命令。旧事件可迁移，命令和事件完成标记原子提交，重启后未 ACK 命令仍可读取。租约失效后过滤旧预留，关闭通知保留原 attempt 和 fencing token。[S005-I 规格](../specs/005i-runner-commands/spec.md) · [PR #13](https://github.com/chkch/PTS/pull/13)
 - S005-J 交付 mTLS Runner 双向控制流。按节点发送持久租约通知，逐条确认并在断线后重放未确认命令。Go Runner 每次接入前重新对账，关闭通知只停止原 fencing token 的本地任务。[S005-J 规格](../specs/005j-runner-control-stream/spec.md) · [PR #14](https://github.com/chkch/PTS/pull/14)
-- S005-K 交付独立 mTLS 遥测端点和 SQLite 上传 Worker。按证书节点验证新旧租约 attempt，整批授权后同步写入 ClickHouse，收到有效 ACK 才清理本地队列。暂时故障有界退避，重连按原键补传。[S005-K 规格](../specs/005k-telemetry-upload/spec.md)
+- S005-K 交付独立 mTLS 遥测端点和 SQLite 上传 Worker。按证书节点验证新旧租约 attempt，整批授权后同步写入 ClickHouse，收到有效 ACK 才清理本地队列。暂时故障有界退避，重连按原键补传。[S005-K 规格](../specs/005k-telemetry-upload/spec.md) · [PR #15](https://github.com/chkch/PTS/pull/15)
+- S005-L 将 k6 和 Locust 的有限 HTTP 快照请求指标接入 S005-B 固定桶与 SQLite 队列。记录请求发起、应用断言结果、超时和微秒耗时，损坏或缺失样本标记不完整。[S005-L 规格](../specs/005l-engine-metrics/spec.md)
 
 ## 验证结果
 
@@ -24,14 +25,15 @@
 - S005-H 本地通过 395 项 Python 测试，其中 PostgreSQL 17.12 集成用例 28 项。mTLS 回归覆盖错误 CA、未映射证书、身份冒用、分页、错节点和旧 token 拒绝及重复确认。Go 竞态测试、Ruff 和 Python 构建通过。Go → Python Gateway → PostgreSQL 互操作和 GitHub CI 6 项检查通过。
 - S005-I 本地双数据库回归通过 407 项 Python 测试，其中 PostgreSQL 17.12 集成用例 31 项、ClickHouse 25.8.1.5101 集成用例 9 项。新增 3 项覆盖旧账本升级、并发投递、重启重读、节点隔离和失效通知过滤。Go 竞态测试、Ruff、Python 构建及 GitHub CI 6 项检查通过。
 - S005-J 本地双数据库回归通过 408 项 Python 测试，其中 PostgreSQL 集成用例 32 项、ClickHouse 集成用例 9 项。Go 竞态测试、Go ↔ Python Gateway ↔ PostgreSQL 双向控制互操作、Ruff、Python 构建、k6/Locust 冒烟及快照回归和 GitHub CI 6 项检查通过。
-- S005-K 本地双数据库回归通过 410 项 Python 测试，新增双库 mTLS 与丢 ACK 补传测试和有界退避测试。Go 竞态测试、Ruff 和 Python 构建通过。
+- S005-K 本地双数据库回归通过 410 项 Python 测试，新增双库 mTLS 与丢 ACK 补传测试和有界退避测试。Go 竞态测试、Ruff、Python 构建及 GitHub CI 6 项检查通过。
+- S005-L 本地双数据库回归通过 411 项 Python 测试。真实 k6/Locust 8 个快照场景通过计数、断言、直方图、作用域和凭据检查，两引擎各通过 1 次独立超时验证。Go 竞态测试、Ruff 和 Python 构建通过。
 
 ## 待办
 
-- Runner 证书签发、崩溃后残留进程清理和部署级 TTL 验证，以及引擎指标 SDK 接入。开放正式执行前完成 B01 授权。
+- Runner 证书签发、崩溃后残留进程清理和部署级 TTL 验证。开放正式执行前完成 B01 授权。
 - S003-B 数据集随机取行、join 和多文件支持。
 - P15/P17/P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
 
-从最新 `main` 新建分支，将 k6 和 Locust 的请求指标接入现有统一直方图和 Runner 队列。先以真实 loopback 快照验证请求计数、应用断言状态、延迟桶边界和指标缺失标记。[S005-B 规格](../specs/005b-metrics-contract/spec.md) · [S005-K 规格](../specs/005k-telemetry-upload/spec.md)
+从最新 `main` 新建分支，为可信 Native Executor 接入 Runner 崩溃后的残留进程组清理。先验证进程启动、正常退出、TTL、强制终止 Runner，以及重启后仍保守处理缺少停流证据的租约。[S005-A 规格](../specs/005a-native-executor/spec.md) · [S005-F 规格](../specs/005f-runner-reconciliation/spec.md)

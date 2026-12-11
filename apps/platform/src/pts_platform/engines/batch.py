@@ -13,13 +13,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from pydantic import TypeAdapter
+
 from pts_platform.datasets.allocation import RowReader
 from pts_platform.http_spec.models import Snapshot, canonical, strict_json
 from pts_platform.http_spec.runtime import RuntimeSigner, SecretResolver, prepare_request
+from pts_platform.metrics import Recorder
+from pts_platform.metrics.contract import Operation
 
 from .compiler import validate_summary
 from .process import run_process
 from .smoke import SmokeResult, verify_engine
+from .snapshot_metrics import METRIC_FILE, SnapshotTelemetry, collect_engine_metrics
 
 
 class BatchError(ValueError):
@@ -157,11 +162,15 @@ def prepare_batch(
 
 
 K6_SCRIPT = """import http from 'k6/http';
-import { Counter } from 'k6/metrics';
+import { Counter, Trend } from 'k6/metrics';
+const telemetry = __K6_TELEMETRY__;
+const started = new Counter('pts_http_start');
+const completed = new Trend('pts_http_complete');
 const requests = new Counter('pts_requests');
 const failed = new Counter('pts_failed');
 export const options = {scenarios:{batch:{executor:'shared-iterations',vus:1,
-  iterations:__COUNT__,maxDuration:'30s'}},maxRedirects:0};
+  iterations:__COUNT__,maxDuration:'30s'}},maxRedirects:0,
+  ...(telemetry ? {systemTags:[]} : {})};
 function equal(a,b) {
   if (typeof a!==typeof b || a===null || b===null) return a===b;
   if (typeof a!=='object') return a===b;
@@ -176,6 +185,7 @@ export function setup() {
 }
 export default function(data) {
   const item=data.requests[__ITER];
+  if (telemetry) started.add(1);
   const response=http.request(item.method,item.url,item.body,
     {headers:item.headers,redirects:0,timeout:'3s'});
   let ok=response.status===item.status;
@@ -191,6 +201,10 @@ export default function(data) {
       ok=equal(value,item.json_expected);
     } catch (_) { ok=false; }
   }
+  if (telemetry) {
+    const outcome = response.error_code === 1050 ? 'timeout' : (ok ? 'success' : 'failed');
+    completed.add(Math.round(response.timings.duration * 1000), {outcome});
+  }
   requests.add(1); failed.add(ok?0:1);
 }
 export function handleSummary(data) {
@@ -201,10 +215,19 @@ export function handleSummary(data) {
 """
 
 LOCUST_SCRIPT = """import json
+from datetime import UTC, datetime
 from urllib.request import build_opener, ProxyHandler
 from locust import HttpUser, task, constant, events
+from requests.exceptions import Timeout
+TELEMETRY = __LOCUST_TELEMETRY__
 with build_opener(ProxyHandler({})).open('__CONFIG_URL__',timeout=3) as source:
     ITEMS=json.load(source)['requests']
+
+def sample(metric, value, outcome=None):
+    tags = {'outcome': outcome} if outcome is not None else {}
+    data = {'time': datetime.now(UTC).isoformat(), 'value': value, 'tags': tags}
+    with open('__METRIC_FILE__', 'a') as output:
+        output.write(json.dumps({'type': 'Point', 'metric': metric, 'data': data}) + '\\n')
 
 def equal(a,b):
     if (type(a) in (int,float) and type(b) in (int,float)):
@@ -231,6 +254,8 @@ class BatchUser(HttpUser):
     @task
     def send(self):
         item=ITEMS[self.sent]
+        if TELEMETRY:
+            sample('pts_http_start', 1)
         with self.client.request(item['method'],item['url'],data=item['body'],
             headers=item['headers'],allow_redirects=False,timeout=3,
             catch_response=True,name='batch') as response:
@@ -242,6 +267,11 @@ class BatchUser(HttpUser):
                         value=value[part]
                     ok=equal(value,item['json_expected'])
                 except (ValueError,KeyError,IndexError,TypeError): ok=False
+            if TELEMETRY:
+                timed_out = isinstance(getattr(response, 'error', None), Timeout)
+                outcome = 'timeout' if timed_out else ('success' if ok else 'failed')
+                sample('pts_http_complete', round(response.request_meta['response_time'] * 1000),
+                       outcome)
             if not ok: response.failure('ASSERTION_FAILED')
         self.sent+=1
         if self.sent>=len(ITEMS): self.environment.runner.quit()
@@ -249,7 +279,14 @@ class BatchUser(HttpUser):
 
 
 def run_batch(
-    batch: PreparedBatch, engine: str, executable, workdir, timeout_seconds=10, cancel_event=None
+    batch: PreparedBatch,
+    engine: str,
+    executable,
+    workdir,
+    timeout_seconds=10,
+    cancel_event=None,
+    *,
+    telemetry: SnapshotTelemetry | None = None,
 ) -> SmokeResult:
     if engine not in {"k6", "locust"}:
         raise BatchError("ENGINE_UNSUPPORTED")
@@ -261,6 +298,16 @@ def run_batch(
     payload = canonical({"requests": batch.requests}).encode()
     if len(payload) > 256 * 1024:
         raise BatchError("BATCH_TOO_LARGE")
+    recorder = None
+    if telemetry is not None:
+        TypeAdapter(Operation).validate_python(telemetry.operation)
+        recorder = Recorder(
+            project_id=batch.dataset_ref.project_id,
+            run_id=batch.run_id,
+            workload_id=telemetry.workload_id,
+            shard_id=telemetry.shard_id,
+            attempt=telemetry.attempt,
+        )
     served = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
@@ -288,6 +335,9 @@ def run_batch(
             (K6_SCRIPT if engine == "k6" else LOCUST_SCRIPT)
             .replace("__CONFIG_URL__", endpoint)
             .replace("__COUNT__", str(batch.count))
+            .replace("__K6_TELEMETRY__", "true" if telemetry else "false")
+            .replace("__LOCUST_TELEMETRY__", "True" if telemetry else "False")
+            .replace("__METRIC_FILE__", METRIC_FILE)
         )
         filename = "script.js" if engine == "k6" else "locustfile.py"
         script = workdir / filename
@@ -314,6 +364,7 @@ def run_batch(
                 "--no-color",
                 "--config",
                 "k6-config.json",
+                *(("--out", f"json={METRIC_FILE}") if telemetry is not None else ()),
                 filename,
             )
         else:
@@ -342,40 +393,51 @@ def run_batch(
                 "/dev/null",
             )
         outcome = run_process(command, workdir, timeout_seconds, cancel_event, discard_output=True)
-        if outcome.status != "EXITED":
-            status = outcome.status if outcome.status in {"TIMED_OUT", "CANCELED"} else "FAILED"
-            return SmokeResult(
-                engine,
-                status,
-                outcome.returncode,
-                None,
-                None,
-                outcome.status,
-                outcome.duration_seconds,
-            )
-        summary = workdir / "result.json"
-        if not summary.is_file():
-            values = dict(status="FAILED", error_code="SUMMARY_MISSING", requests=None, failed=None)
-        elif summary.stat().st_size > 65536:
-            values = dict(
-                status="FAILED", error_code="METRICS_INCOMPLETE", requests=None, failed=None
-            )
-        else:
-            try:
-                values = validate_summary(
-                    summary.read_text(), engine, batch.count, outcome.returncode
+        result = _snapshot_result(engine, batch.count, workdir, outcome)
+        if telemetry is not None and recorder is not None:
+            telemetry.spool.enqueue(
+                collect_engine_metrics(
+                    workdir / METRIC_FILE,
+                    recorder,
+                    telemetry.operation,
+                    expected_count=batch.count,
+                    expected_failures=result.failed if result.requests == batch.count else None,
                 )
-            except UnicodeError:
-                values = dict(
-                    status="FAILED", error_code="METRICS_INCOMPLETE", requests=None, failed=None
-                )
-        return SmokeResult(
-            engine=engine,
-            exit_code=outcome.returncode,
-            duration_seconds=outcome.duration_seconds,
-            **values,
-        )
+            )
+        return result
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def _snapshot_result(engine, count, workdir, outcome):
+    if outcome.status != "EXITED":
+        status = outcome.status if outcome.status in {"TIMED_OUT", "CANCELED"} else "FAILED"
+        return SmokeResult(
+            engine,
+            status,
+            outcome.returncode,
+            None,
+            None,
+            outcome.status,
+            outcome.duration_seconds,
+        )
+    summary = workdir / "result.json"
+    if not summary.is_file():
+        values = dict(status="FAILED", error_code="SUMMARY_MISSING", requests=None, failed=None)
+    elif summary.stat().st_size > 65536:
+        values = dict(status="FAILED", error_code="METRICS_INCOMPLETE", requests=None, failed=None)
+    else:
+        try:
+            values = validate_summary(summary.read_text(), engine, count, outcome.returncode)
+        except UnicodeError:
+            values = dict(
+                status="FAILED", error_code="METRICS_INCOMPLETE", requests=None, failed=None
+            )
+    return SmokeResult(
+        engine=engine,
+        exit_code=outcome.returncode,
+        duration_seconds=outcome.duration_seconds,
+        **values,
+    )
