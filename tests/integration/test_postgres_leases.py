@@ -1010,7 +1010,9 @@ def test_telemetry_gateway_authorizes_and_replays_through_storage_faults(db, tmp
 
 def test_native_deployment_stops_and_reconciles(db, tmp_path):
     from contextlib import ExitStack
-    from time import monotonic
+    from datetime import UTC, datetime
+    from signal import SIGCONT, SIGSTOP
+    from time import monotonic, sleep
 
     import grpc
     from runner_deployment import (
@@ -1130,6 +1132,52 @@ def test_native_deployment_stops_and_reconciles(db, tmp_path):
             assert store.get(partition.key).status == "stopped"
 
     with deployment.gateway():
+        paused = start("paused", 8)
+        with deployment.runner("paused", paused) as (runner, log, pids):
+            workload, child, supervisor = assert_ready(runner, log, pids)
+            runner.send_signal(SIGSTOP)
+            try:
+                stopped = eventually(
+                    "Runner did not enter SIGSTOP",
+                    lambda: os.waitid(os.P_PID, runner.pid, os.WSTOPPED | os.WNOHANG),
+                )
+                assert stopped.si_status == SIGSTOP
+                assert all(map(process_active, (workload, child, supervisor)))
+                assert_ledger_retains(paused)
+                # Record the stop boundary while the Runner cannot run its lease timer.
+                for offset in (0, 0.5):
+                    remaining = (paused.expires_at - datetime.now(UTC)).total_seconds() + offset
+                    sleep(max(0, remaining))
+                    workload_active, child_active, supervisor_active = map(
+                        process_active, (workload, child, supervisor)
+                    )
+                    lag = (datetime.now(UTC) - paused.expires_at).total_seconds()
+                    print(
+                        f"paused Runner at TTL +{lag:.3f}s: "
+                        f"workload={workload_active}, child={child_active}, "
+                        f"supervisor={supervisor_active}"
+                    )
+                assert_ledger_retains(paused)
+                assert query(
+                    db,
+                    "SELECT count(*) FROM outbox_events "
+                    "WHERE event_type = 'closed' AND fencing_token = %s",
+                    (paused.fencing_token,),
+                ) == [(0,)]
+            finally:
+                resumed = monotonic()
+                runner.send_signal(SIGCONT)
+            eventually(
+                "Workload group did not stop after Runner resumed",
+                lambda: not any(map(process_active, (workload, child, supervisor))),
+            )
+            print(f"Runner resume through workload cleanup: {monotonic() - resumed:.3f}s")
+            assert_ledger_retains(paused)
+            send(runner, "reconcile")
+            assert_exit(runner, log)
+            assert store.get(paused.key).status == "stopped"
+
+    with deployment.gateway():
         crash = start("crash", 15)
         with deployment.runner("crash", crash) as (runner, log, pids):
             processes = assert_ready(runner, log, pids)
@@ -1150,6 +1198,12 @@ def test_native_deployment_stops_and_reconciles(db, tmp_path):
         db,
         "SELECT fencing_token, count(*) FROM outbox_events WHERE event_type = 'closed' "
         "GROUP BY fencing_token ORDER BY fencing_token",
-    ) == [(normal.fencing_token, 1), (lease.fencing_token, 1), (partition.fencing_token, 1)]
+    ) == [
+        (normal.fencing_token, 1),
+        (lease.fencing_token, 1),
+        (partition.fencing_token, 1),
+        (paused.fencing_token, 1),
+    ]
     assert store.reserve(request("outage", attempt=2)).fencing_token > lease.fencing_token
     assert store.reserve(request("partition", attempt=2)).fencing_token > partition.fencing_token
+    assert store.reserve(request("paused", attempt=2)).fencing_token > paused.fencing_token

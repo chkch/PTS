@@ -19,6 +19,7 @@
 - S005-O 交付 Native 停流部署回归。Native Executor 可接收 PostgreSQL 首发 revision 0，并在 TTL 截止时直接强停进程组。PostgreSQL CI 运行离线签发、mTLS 控制流和监督进程的联调用例。[S005-O 规格](../specs/005o-deployment-ttl/spec.md)
 - S005-P 交付 ClickHouse 过载恢复、90 天接收时间 TTL 和已知样本的精度回归。修复分位最近秩的浮点舍入错误。[S005-P 规格](../specs/005p-clickhouse-validation/spec.md)
 - S005-Q 将双向 TCP 黑洞故障注入纳入 PostgreSQL 部署回归。覆盖 Native 本地 TTL、旧 attempt 隔离、链路恢复后的停流确认及 fencing token 递增。[S005-Q 规格](../specs/005q-control-blackhole/spec.md)
+- S005-R 将 Runner 暂停和恢复用例纳入 PostgreSQL 部署回归，覆盖截止时的进程状态、恢复前旧租约隔离、恢复后对账及 fencing token 递增。[S005-R 规格](../specs/005r-runner-pause/spec.md)
 
 ## 验证结果
 
@@ -37,13 +38,15 @@
 - S005-O 在 Linux AMD64 实测正常停流并确认 0.247 秒、Gateway 中断时在截止后 5 毫秒完成清理、Runner SIGKILL 后 0.134 秒清理进程组。双数据库回归 412 项、Go 竞态测试、Ruff 和 Python 构建通过。[验证记录](../specs/005o-deployment-ttl/tasks.md)
 - S005-P 在 Linux AMD64 实测 ClickHouse 拒写后 Runner 按原键补传，报表计数准确。后台 TTL 清理过期数据片并保留未过期批次。1,200 个已知样本计数误差为 0%，P50、P95、P99 的桶上界估计误差为 2.04%、2.56%、2.04%。宽桶样本 P96 的上界误差为 138.10%。双数据库回归 417 项通过。[验证记录](../specs/005p-clickhouse-validation/tasks.md)
 - S005-Q 在 Linux AMD64 实测静默断联后，工作负载和子进程在 8 秒租约截止后 5 毫秒完成清理。双数据库回归 417 项、Go 竞态测试、Ruff、Python 构建和 k6/Locust 冒烟及快照回归通过。[S005-Q 验证](../specs/005q-control-blackhole/tasks.md)
+- S005-R 在 Linux AMD64 实测 Runner 暂停时，工作负载和子进程在 8 秒租约截止后 511 毫秒仍存活。旧租约拒绝替代 attempt。恢复后约 10 毫秒完成清理，对账只产生一条关闭事件。Python 本地 405 项通过，12 项 ClickHouse 相关用例跳过。Go 竞态测试、Ruff 和 Python 构建通过。[S005-R 验证](../specs/005r-runner-pause/tasks.md)
 
 ## 待办
 
-- 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐内核丢包和跨主机网络分区、Runner 暂停、主机故障和混合调度的停流证据。开放正式执行前完成 B01 授权。
+- 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐内核丢包和跨主机网络分区、主机故障和混合调度的停流证据。开放正式执行前完成 B01 授权。
+- 修复 Runner 暂停时的硬 TTL 缺口，复测原截止时间、续租和旧 attempt 隔离。
 - S003-B 数据集随机取行、join 和多文件支持。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
 
-从最新 `main` 开始，复用 S005-O/Q 部署用例验证 Runner 暂停时的停流边界，记录截止时的工作负载状态和旧租约处理。取得 Mac M4、Linux ARM64/AMD64 和 Scale 环境后，复测内核丢包与跨主机分区、主机故障、跨引擎精度和指标可见延迟，采集 P15–P18 整栈证据。[S005-Q 复测](../specs/005q-control-blackhole/tasks.md) · [验收追踪](V1.2-traceability.md)
+从最新 `main` 开始，基于 S005-R 为独立监督进程设计租约截止和续租契约，并把暂停期间的进程状态采样升级为强制停流断言。取得 Mac M4、Linux ARM64/AMD64 和 Scale 环境后，复测内核丢包、跨主机分区、主机故障、跨引擎精度和指标可见延迟，采集 P15–P18 整栈证据。[S005-R 复测](../specs/005r-runner-pause/tasks.md) · [验收追踪](V1.2-traceability.md)
