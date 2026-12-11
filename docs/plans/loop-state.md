@@ -16,6 +16,7 @@
 - S005-L 将 k6 和 Locust 的有限 HTTP 快照请求指标接入 S005-B 固定桶与 SQLite 队列。记录请求发起、应用断言结果、超时和微秒耗时，损坏或缺失样本标记不完整。[S005-L 规格](../specs/005l-engine-metrics/spec.md) · [PR #16](https://github.com/chkch/PTS/pull/16)
 - S005-M 交付可信 Native Executor 监督模式。启用后监督程序在 Runner 崩溃时清理私有进程组，保留启动错误、正常退出码和本地 TTL。新 Executor 继续保留缺少停流证据的旧租约。[S005-M 规格](../specs/005m-native-supervisor/spec.md) · [PR #17](https://github.com/chkch/PTS/pull/17)
 - S005-N 交付离线 Runner CA 签发工具。管理员批准 CSR 后签发短期客户端证书和节点指纹绑定，控制与遥测 Gateway 可按现有配置接入并轮换证书。[S005-N 规格](../specs/005n-runner-ca/spec.md) · [签发和轮换](../specs/005n-runner-ca/operations.md) · [PR #18](https://github.com/chkch/PTS/pull/18)
+- S005-O 交付 Native 停流部署回归。Native Executor 可接收 PostgreSQL 首发 revision 0，并在 TTL 截止时直接强停进程组。PostgreSQL CI 运行离线签发、mTLS 控制流和监督进程的联调用例。[S005-O 规格](../specs/005o-deployment-ttl/spec.md)
 
 ## 验证结果
 
@@ -30,14 +31,15 @@
 - S005-K 本地双数据库回归通过 410 项 Python 测试，新增双库 mTLS 与丢 ACK 补传测试和有界退避测试。Go 竞态测试、Ruff、Python 构建及 GitHub CI 6 项检查通过。
 - S005-L 本地双数据库回归通过 411 项 Python 测试。真实 k6/Locust 8 个快照场景通过计数、断言、直方图、作用域和凭据检查，两引擎各通过 1 次独立超时验证。Go 竞态测试、Ruff、Python 构建及 GitHub CI 6 项检查通过。
 - S005-M 本地 Go 竞态测试通过，覆盖启动失败、自然退出后清理组内后代、TTL 和 SIGKILL 终止 Runner。重启后仍拒绝无本地停流证据的确认。双数据库回归 411 项、Ruff 和 Python 构建通过。
-- S005-N 在 Linux AMD64 通过 Go Native Executor 竞态测试和本机双 Gateway mTLS 验证。控制注册和遥测上传均通过，冒用节点和移除指纹后的旧证书均被拒绝。Python 本地 369 项通过，42 项数据库用例跳过，Ruff 和 Python 构建通过。[验证记录](../specs/005n-runner-ca/tasks.md)
+- S005-N 在 Linux AMD64 通过 Go Native Executor 竞态测试和本机双 Gateway mTLS 验证。控制注册和遥测上传均通过，冒用节点和移除指纹后的旧证书均被拒绝。Python 本地 369 项通过，42 项数据库用例跳过，Ruff 和 Python 构建通过。GitHub CI 六项最终全部通过。[验证记录](../specs/005n-runner-ca/tasks.md) · [PR #18 检查](https://github.com/chkch/PTS/pull/18/checks)
+- S005-O 在 Linux AMD64 实测正常停流并确认 0.247 秒、Gateway 中断时在截止后 5 毫秒完成清理、Runner SIGKILL 后 0.134 秒清理进程组。双数据库回归 412 项、Go 竞态测试、Ruff 和 Python 构建通过。[验证记录](../specs/005o-deployment-ttl/tasks.md)
 
 ## 待办
 
-- 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，并执行部署级 TTL 验证。开放正式执行前完成 B01 授权。
+- 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐丢包型网络分区、Runner 暂停、主机故障和混合调度的停流证据。开放正式执行前完成 B01 授权。
 - S003-B 数据集随机取行、join 和多文件支持。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
 
-从最新 `main` 开始，按签发指南在指定 Mac M4 和 Linux ARM64/AMD64 部署中配置 Runner mTLS，启用 S005-M 监督模式。先采集正常停流、网络分区及进程或主机故障下的部署级 TTL 证据，再在 Local 和 Scale 分别验证 ClickHouse 过载及指标精度，按证据更新 P15–P18。[签发和轮换](../specs/005n-runner-ca/operations.md) · [S005-M 规格](../specs/005m-native-supervisor/spec.md) · [验收追踪](V1.2-traceability.md)
+从最新 `main` 开始，在可用的 Local 环境验证 ClickHouse 过载、实际 TTL 清理及指标精度。用 S005-O 用例在指定 Mac M4 和 Linux ARM64/AMD64 复测 Native 停流，补测网络分区和主机故障，随后在 Scale 整栈按 P15–P18 采集证据。[S005-O 验证](../specs/005o-deployment-ttl/tasks.md) · [验收追踪](V1.2-traceability.md)

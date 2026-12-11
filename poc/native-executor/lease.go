@@ -23,7 +23,8 @@ func (e *Executor) PrepareLease(spec Spec) (string, error) {
 		return "", ErrInvalid
 	}
 	spec.RunID = leaseRunID(spec.FencingToken)
-	if err := e.Prepare(spec); err != nil {
+	// The PostgreSQL ledger issues the initial lease at revision zero.
+	if err := e.prepare(spec); err != nil {
 		return "", err
 	}
 	return spec.RunID, nil

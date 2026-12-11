@@ -8,6 +8,46 @@ import (
 	"time"
 )
 
+func TestLedgerLeaseStartsAtRevisionZero(t *testing.T) {
+	executor, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	defer executor.Close(ctx)
+
+	spec := Spec{
+		Executable: "/bin/sleep", Args: []string{"30"},
+		FencingToken: 42, LeaseDeadline: time.Now().Add(10 * time.Second),
+	}
+	standalone := spec
+	standalone.RunID = "standalone"
+	if err := executor.Prepare(standalone); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("standalone revision zero = %v", err)
+	}
+	id, err := executor.PrepareLease(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, err := executor.Status(id); err != nil || status.Revision != 0 {
+		t.Fatalf("initial revision = %+v, %v", status, err)
+	}
+	if err := executor.Start(id, spec.FencingToken); err != nil {
+		t.Fatal(err)
+	}
+	deadline := spec.LeaseDeadline.Add(time.Second)
+	if err := executor.RenewLease(id, spec.FencingToken, 0, deadline); !errors.Is(err, ErrStale) {
+		t.Fatalf("replayed initial revision = %v", err)
+	}
+	if err := executor.RenewLease(id, spec.FencingToken, 1, deadline); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := executor.Status(id); err != nil || status.Revision != 1 {
+		t.Fatalf("first renewal = %+v, %v", status, err)
+	}
+}
+
 func TestLeaseStopConfirmationIsFencedAndRepeatable(t *testing.T) {
 	executor, err := New(t.TempDir())
 	if err != nil {

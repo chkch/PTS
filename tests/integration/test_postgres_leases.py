@@ -977,3 +977,117 @@ def test_telemetry_gateway_authorizes_batch_and_replays_after_lost_ack(db, tmp_p
                 assert ingest.report(scope).sent == valid.points[0].sent
         finally:
             server.stop(0).wait()
+
+
+def test_native_deployment_stops_and_reconciles(db, tmp_path):
+    from contextlib import ExitStack
+    from time import monotonic
+
+    from runner_deployment import Deployment, active_workload, eventually, process_active
+
+    go = os.getenv("PTS_TEST_GO")
+    if not go:
+        pytest.skip("PTS_TEST_GO is required for the native deployment regression")
+    store = PostgresLeaseStore(db)
+    deployment = Deployment(go, ROOT / "poc/native-executor", tmp_path, store)
+
+    def assert_ledger_retains(lease):
+        assert store.get(lease.key).status == "active"
+        with pytest.raises(LeaseError, match="SHARD_BUSY"):
+            store.reserve(request(lease.key.shard_id, attempt=2))
+
+    def send(runner, action):
+        runner.stdin.write(f"{action}\n")
+        runner.stdin.flush()
+
+    def assert_exit(runner, log):
+        assert runner.wait(timeout=5) == 0, log.read_text(encoding="utf-8")
+
+    def start(shard, ttl):
+        lease = store.reserve(request(shard).model_copy(update={"ttl_seconds": ttl}))
+        assert lease.revision == 0
+        while store.deliver_runner_command() != "empty":
+            pass
+        return lease
+
+    def assert_ready(runner, log, pids):
+        def ready():
+            assert runner.poll() is None, log.read_text(encoding="utf-8")
+            return active_workload(pids)
+
+        processes = eventually("Runner workload and child did not start", ready)
+        eventually(
+            "Runner did not ACK the reservation",
+            lambda: query(db, "SELECT count(*) FROM runner_commands WHERE acknowledged_at IS NULL")
+            == [(0,)],
+        )
+        return processes
+
+    with deployment.gateway():
+        normal = start("normal", 15)
+        with deployment.runner("normal", normal) as (runner, log, pids):
+            processes = assert_ready(runner, log, pids)
+            assert_ledger_retains(normal)
+            began = monotonic()
+            send(runner, "stop")
+            assert_exit(runner, log)
+            assert "local STOPPED" in log.read_text(encoding="utf-8")
+            assert not any(map(process_active, processes))
+            assert store.get(normal.key).status == "stopped"
+            duration = monotonic() - began
+            assert duration <= 5
+            print(f"normal stop and database confirmation: {duration:.3f}s")
+
+    with ExitStack() as jobs:
+        with deployment.gateway():
+            lease = start("outage", 8)
+            runner, log, pids = jobs.enter_context(deployment.runner("outage", lease))
+            processes = assert_ready(runner, log, pids)
+        eventually(
+            "Runner did not observe the Gateway disconnect",
+            lambda: "control disconnected" in log.read_text(encoding="utf-8"),
+        )
+        assert_ledger_retains(lease)
+        eventually(
+            "Runner did not enforce local TTL",
+            lambda: "local EXPIRED" in log.read_text(encoding="utf-8"),
+            timeout=10,
+        )
+        expiry_line = next(
+            line
+            for line in log.read_text(encoding="utf-8").splitlines()
+            if line.startswith("local EXPIRED ")
+        )
+        lag = int(expiry_line.split()[2].removesuffix("ms"))
+        assert 0 <= lag <= 500
+        assert not any(map(process_active, processes))
+        assert_ledger_retains(lease)
+        print(f"outage TTL completion after deadline: {lag}ms")
+        with deployment.gateway():
+            send(runner, "reconcile")
+            assert_exit(runner, log)
+            assert store.get(lease.key).status == "stopped"
+
+    with deployment.gateway():
+        crash = start("crash", 15)
+        with deployment.runner("crash", crash) as (runner, log, pids):
+            processes = assert_ready(runner, log, pids)
+            began = monotonic()
+            runner.kill()
+            assert runner.wait(timeout=3) < 0
+            eventually(
+                "supervisor left workload processes running after Runner SIGKILL",
+                lambda: not any(map(process_active, processes)),
+                timeout=3,
+            )
+            print(f"Runner crash cleanup: {monotonic() - began:.3f}s")
+        with deployment.runner("after-crash") as (runner, log, _):
+            assert_exit(runner, log)
+            assert_ledger_retains(crash)
+
+    assert query(
+        db,
+        "SELECT fencing_token, count(*) FROM outbox_events WHERE event_type = 'closed' "
+        "GROUP BY fencing_token ORDER BY fencing_token",
+    ) == [(normal.fencing_token, 1), (lease.fencing_token, 1)]
+    assert store.reserve(request("outage", attempt=2)).fencing_token > lease.fencing_token
