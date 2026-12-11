@@ -359,10 +359,13 @@ func (e *Executor) Close(ctx context.Context) error {
 		items[id] = r.status.FencingToken
 	}
 	e.mu.Unlock()
+	var first error
 	for id, token := range items {
 		if err := e.Stop(ctx, id, token); err != nil {
-			return err
+			if first == nil {
+				first = err
+			}
 		}
 	}
-	return nil
+	return first
 }

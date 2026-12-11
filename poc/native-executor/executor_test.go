@@ -245,3 +245,23 @@ func TestStartFailureIsTerminal(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestCloseAttemptsAllRunsEvenWhenCallerCanceled(t *testing.T) {
+	e := newTestExecutor(t)
+	for _, id := range []string{"a", "b"} {
+		if err := e.Prepare(spec(id, "sleep 10", 5*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Start(id, 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = e.Close(ctx)
+	for _, id := range []string{"a", "b"} {
+		if got := wait(t, e, id); got.State != Stopped {
+			t.Fatalf("%s: %+v", id, got)
+		}
+	}
+}
