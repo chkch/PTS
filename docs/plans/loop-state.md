@@ -33,6 +33,8 @@
 
 - S003-B 交付 P04 FastAPI 参数文件上传路由。接入可信项目写入授权依赖和不可变版本存储，限制 CSV/JSONL 正文大小，返回含固定引用的版本元数据。[上传规格](../specs/003b-dataset-http-upload/spec.md)
 
+- S005-V 交付单机跨主机拓扑模拟。独立控制网段经透明 TCP 转发接入 mTLS Gateway，独立负载网段记录双 Runner 的发流顺序。覆盖静默分区、停流对账、跨节点接管和整容器退出后重接入。[S005-V 规格](../specs/005v-routed-container-partition/spec.md)
+
 ## 验证结果
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
@@ -64,6 +66,8 @@
 
 - P04 HTTP 上传契约在路由缺失时失败，实现后新增 10 项通过，覆盖 CSV/JSONL、精确重试、版本冲突、授权拒绝、限额、错误脱敏及上传中断。本地 Python 413 项通过，46 项外部数据库用例跳过。Ruff 和 Python 构建通过。
 
+- S005-V 在 Linux AMD64 rootless Docker 中实测，旧 attempt 的最后一条请求比 8 秒租约截止早 32.2 毫秒，进程组在截止后 5 毫秒停止。链路恢复后旧租约只关闭一次，接管 token 递增，目标未观测到重叠发流。接管容器被强杀并重启后，其旧租约仍拒绝替代 attempt。Go 竞态测试、Ruff 和 Python 构建通过。[S005-V 验证](../specs/005v-routed-container-partition/tasks.md)
+
 ## 待办
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和混合调度的停流证据。开放正式执行前完成 B01 授权。
@@ -72,4 +76,4 @@
 
 ## 下一轮入口
 
-从最新 `main` 开始，在指定部署中启用 S005-S，沿用 S005-U 的停流和对账断言，优先在独立的 Runner 和 Gateway 主机采集 P15–P16 跨主机分区证据，再验证主机故障和混合调度。取得 Mac M4、Linux ARM64/AMD64 和 Scale 环境后，继续采集 P15–P18 整栈证据，包括跨引擎精度和指标可见延迟。部署条件仍缺失时，继续 P04 控制面集成，将上传路由绑定到实际项目写入权限，并验证授权项目的固定版本引用能进入执行配置。[验收追踪](V1.2-traceability.md)
+从最新 `main` 开始，在指定部署中启用 S005-S，复用 S005-V 的双 Runner、目标端流量和停流对账断言，优先在独立的 Runner 和 Gateway 主机采集 P15–P16 跨主机分区证据，再验证主机故障和混合调度。取得 Mac M4、Linux ARM64/AMD64 和 Scale 环境后，继续采集 P15–P18 整栈证据，包括跨引擎精度和指标可见延迟。部署条件仍缺失时，继续 P04 控制面集成，将上传路由绑定到实际项目写入权限，并验证授权项目的固定版本引用能进入执行配置。[验收追踪](V1.2-traceability.md)

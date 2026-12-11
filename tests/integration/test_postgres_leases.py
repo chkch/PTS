@@ -1209,10 +1209,9 @@ def test_native_deployment_stops_and_reconciles(db, tmp_path):
     assert store.reserve(request("paused", attempt=2)).fencing_token > paused.fencing_token
 
 
-def test_native_container_deployment(db, tmp_path):
-    from time import monotonic
-
-    from runner_deployment import ContainerDeployment, docker, eventually
+@pytest.fixture
+def container_deployment(db, tmp_path):
+    from runner_deployment import ContainerDeployment
 
     go = os.getenv("PTS_TEST_GO")
     image = os.getenv("PTS_TEST_CONTAINER_IMAGE")
@@ -1221,7 +1220,7 @@ def test_native_container_deployment(db, tmp_path):
     if not all((go, image, network, database)):
         pytest.skip("Container regression needs the Go toolchain, image, network and database host")
     store = PostgresLeaseStore(db)
-    deployment = ContainerDeployment(
+    return ContainerDeployment(
         go,
         ROOT / "poc/native-executor",
         tmp_path,
@@ -1231,6 +1230,15 @@ def test_native_container_deployment(db, tmp_path):
         database=database,
         dsn=db,
     )
+
+
+def test_native_container_deployment(db, container_deployment):
+    from time import monotonic
+
+    from runner_deployment import docker, eventually
+
+    deployment = container_deployment
+    store = deployment.store
 
     def start(shard, ttl):
         lease = store.reserve(request(shard).model_copy(update={"ttl_seconds": ttl}))
@@ -1321,3 +1329,170 @@ def test_native_container_deployment(db, tmp_path):
             ) == [(1,)]
             replacement = store.reserve(request(lease.key.shard_id, attempt=2))
             assert replacement.fencing_token > lease.fencing_token
+
+
+def test_native_routed_container_partition(db, container_deployment):
+    import json
+    from datetime import UTC, datetime
+    from time import sleep, time
+
+    from runner_deployment import docker, eventually
+
+    deployment = container_deployment
+    store = deployment.store
+    shard = "routed-partition"
+
+    def start(attempt, node):
+        reservation = request(shard, attempt=attempt, node=node, rows=1)
+        lease = store.reserve(reservation.model_copy(update={"ttl_seconds": 8}))
+        while store.deliver_runner_command() != "empty":
+            pass
+        return lease
+
+    def rows(target):
+        return [json.loads(line) for line in docker("logs", target).splitlines()]
+
+    def ready(container, runner, log, pids, target, lease):
+        def acknowledged():
+            assert runner.poll() is None, log.read_text()
+            return any(row[2] == lease.fencing_token for row in rows(target)) and query(
+                db,
+                "SELECT c.acknowledged_at IS NOT NULL FROM runner_commands c "
+                "JOIN outbox_events e USING (event_id) "
+                "WHERE e.event_type = 'reserved' AND e.fencing_token = %s AND c.node_id = %s",
+                (lease.fencing_token, lease.node_id),
+            ) == [(True,)]
+
+        eventually(f"Attempt {lease.key.attempt} did not ACK and reach the target", acknowledged)
+        pids = deployment.workload_pids(container, pids)
+        assert len(pids) == 2
+        assert all(deployment.active(container, pid) for pid in pids)
+        return pids
+
+    def reject_takeover(old, next_attempt, node):
+        assert store.get(old.key).status == "active"
+        with pytest.raises(LeaseError, match="SHARD_BUSY"):
+            store.reserve(request(shard, attempt=next_attempt, node=node, rows=1))
+
+    def close_events(lease):
+        return query(
+            db,
+            "SELECT count(*) FROM outbox_events WHERE event_type = 'closed' AND fencing_token = %s",
+            (lease.fencing_token,),
+        )[0][0]
+
+    deployment.enable_routed_topology()
+    with (
+        deployment.gateway(),
+        deployment.routed_topology("python:3.12-alpine") as (edge, traffic, relay, target),
+    ):
+        with (
+            deployment.runner_container(network=edge, traffic=traffic) as primary,
+            deployment.runner_container(node="n3", traffic=traffic) as standby,
+        ):
+            route = "relay:50051"
+            deployment.wait_gateway(primary, target=route)
+            deployment.wait_gateway(standby, node="n3")
+            first = start(1, "n1")
+            with deployment.runner(
+                "routed",
+                first,
+                target=route,
+                container=primary,
+                work=deployment.runner_work,
+                workload_host="target:8080",
+            ) as (runner, log, pids):
+                processes = ready(primary, runner, log, pids, target, first)
+                docker("exec", relay, "touch", "/tmp/drop-control")
+                partition_started = time()
+                assert deployment.probe_container(primary, target=route) == "DEADLINE_EXCEEDED"
+                assert deployment.probe_container(standby, node="n3") == "n3"
+                eventually(
+                    "Target did not receive traffic during the control partition",
+                    lambda: any(row[3] > partition_started for row in rows(target)),
+                )
+                reject_takeover(first, 2, "n3")
+                line = eventually(
+                    "Runner did not enforce hard TTL",
+                    lambda: next(
+                        (
+                            line
+                            for line in log.read_text().splitlines()
+                            if line.startswith("local EXPIRED ")
+                        ),
+                        None,
+                    ),
+                    timeout=10,
+                )
+                lag = int(line.split()[2].removesuffix("ms"))
+                assert 0 <= lag <= 500
+                assert "control disconnected" not in log.read_text()
+                assert not any(deployment.active(primary, pid) for pid in processes)
+                reject_takeover(first, 2, "n3")
+                assert close_events(first) == 0
+                docker("exec", relay, "rm", "/tmp/drop-control")
+                deployment.wait_gateway(primary, target=route)
+                runner.stdin.write("reconcile\n")
+                runner.stdin.flush()
+                assert runner.wait(timeout=5) == 0, log.read_text()
+
+            assert store.get(first.key).status == "stopped"
+            assert close_events(first) == 1
+            second = start(2, "n3")
+            assert second.fencing_token > first.fencing_token
+            with deployment.runner(
+                "replacement",
+                second,
+                container=standby,
+                target="gateway:50051",
+                work=deployment.standby_work,
+                node="n3",
+                workload_host="target:8080",
+            ) as (runner, log, pids):
+                ready(standby, runner, log, pids, target, second)
+                docker("kill", standby)
+                assert runner.wait(timeout=5) != 0
+                stopped_at = time()
+
+        with deployment.runner_container(node="n3", traffic=traffic) as restarted:
+            deployment.wait_gateway(restarted, node="n3")
+            with deployment.runner(
+                "restarted",
+                target="gateway:50051",
+                container=restarted,
+                work=deployment.standby_work,
+                node="n3",
+            ) as (runner, log, _):
+                assert runner.wait(timeout=5) == 0, log.read_text()
+            sleep(max(0, (second.expires_at - datetime.now(UTC)).total_seconds()) + 0.1)
+            reject_takeover(second, 3, "n1")
+            assert close_events(second) == 0
+
+        docker(
+            "exec",
+            target,
+            "python",
+            "-c",
+            "from urllib.request import urlopen; "
+            "assert urlopen('http://127.0.0.1:8080/health', timeout=2).status == 204",
+        )
+        events = rows(target)
+        old_times = [
+            stamp
+            for node, attempt, token, stamp in events
+            if (node, attempt, token) == ("n1", 1, first.fencing_token)
+        ]
+        new_times = [
+            stamp
+            for node, attempt, token, stamp in events
+            if (node, attempt, token) == ("n3", 2, second.fencing_token)
+        ]
+        assert len(old_times) + len(new_times) == len(events)
+        assert partition_started < max(old_times) <= first.expires_at.timestamp() + 0.5
+        assert max(old_times) < min(new_times) <= max(new_times) <= stopped_at + 0.5
+        last_request_ms = (max(old_times) - first.expires_at.timestamp()) * 1000
+        print(
+            f"routed partition hard TTL completion: {lag}ms after deadline, "
+            f"last old-attempt request: {last_request_ms:.1f}ms "
+            "relative to deadline"
+        )

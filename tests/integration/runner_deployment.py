@@ -2,15 +2,13 @@
 
 import json
 import os
-import select
 import shutil
-import socket
-import socketserver
 import subprocess
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, sleep
+from uuid import uuid4
 
 import grpc
 import pytest
@@ -19,6 +17,7 @@ from pts_platform.runner_gateway import create_server
 from pts_platform.runner_proto.runner_pb2 import RegisterRequest
 from pts_platform.runner_proto.runner_pb2_grpc import RunnerGatewayStub
 from runner_tls import certificates
+from runner_topology import control_relay
 
 
 class Deployment:
@@ -39,6 +38,11 @@ class Deployment:
         )
         self.ca, self.gateway_ca, pairs = certificates(work)
         self.server_key, self.server_chain = pairs["server"]
+        self.nodes = self.issue("n1", "issued.pem")
+        self.port = 0
+
+    def issue(self, node, filename):
+        work = self.work
         issuance = json.loads(
             subprocess.check_output(
                 [
@@ -48,9 +52,9 @@ class Deployment:
                     "--ca-key",
                     "runner-ca.key",
                     "--csr",
-                    "n1.csr",
+                    f"{node}.csr",
                     "--node",
-                    "n1",
+                    node,
                     "--valid-days",
                     "1",
                 ],
@@ -58,9 +62,8 @@ class Deployment:
                 timeout=10,
             )
         )
-        (work / "issued.pem").write_text(issuance["certificate_pem"], encoding="ascii")
-        self.nodes = issuance["certificate_nodes"]
-        self.port = 0
+        (work / filename).write_text(issuance["certificate_pem"], encoding="ascii")
+        return issuance["certificate_nodes"]
 
     @contextmanager
     def gateway(self):
@@ -92,7 +95,18 @@ class Deployment:
             )
 
     @contextmanager
-    def runner(self, name, lease=None, *, port=None, target=None, container=None, work=None):
+    def runner(
+        self,
+        name,
+        lease=None,
+        *,
+        port=None,
+        target=None,
+        container=None,
+        work=None,
+        node="n1",
+        workload_host="",
+    ):
         work = work or self.work
         config, log, pids = (work / f"{name}.{suffix}" for suffix in ("json", "log", "pids"))
         runtime = Path("/runner") if container else work
@@ -102,12 +116,15 @@ class Deployment:
                     "Target": target or f"127.0.0.1:{self.port if port is None else port}",
                     "ServerCA": str(runtime / "gateway-ca.pem"),
                     "Certificate": str(runtime / "issued.pem"),
-                    "Key": str(runtime / "n1.key"),
+                    "Key": str(runtime / "runner.key") if container else str(runtime / "n1.key"),
+                    "Node": node,
+                    "WorkloadHost": workload_host,
                     "Root": str(runtime / name),
                     "Supervisor": str(runtime / "lease-supervisor"),
                     "PIDs": str(runtime / pids.name),
                     **(
                         {
+                            "Attempt": lease.key.attempt,
                             "Token": lease.fencing_token,
                             "Revision": lease.revision,
                             "Deadline": lease.expires_at.isoformat(),
@@ -186,24 +203,9 @@ def control_proxy(gateway_port):
         finally:
             dropping.clear()
 
-    class Forward(socketserver.BaseRequestHandler):
-        def handle(self):
-            with (
-                suppress(OSError),
-                socket.create_connection(("127.0.0.1", gateway_port), timeout=1) as gateway,
-            ):
-                self.request.settimeout(1)
-                peers = {self.request: gateway, gateway: self.request}
-                while not stopping.is_set():
-                    readable, _, _ = select.select(list(peers), [], [], 0.05)
-                    for source in readable:
-                        data = source.recv(65536)
-                        if not data:
-                            return
-                        if not dropping.is_set():
-                            peers[source].sendall(data)
-
-    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Forward) as server:
+    with control_relay(
+        ("127.0.0.1", 0), ("127.0.0.1", gateway_port), dropping.is_set, stopping.is_set
+    ) as server:
         worker = Thread(target=server.serve_forever)
         worker.start()
         try:
@@ -273,8 +275,85 @@ class ContainerDeployment(Deployment):
         for name in ("server.key", "server.pem", "runner-ca.pem"):
             shutil.copy2(work / name, self.gateway_work)
         (self.gateway_work / "nodes.json").write_text(json.dumps(self.nodes), encoding="utf-8")
-        for name in ("runner.test", "lease-supervisor", "gateway-ca.pem", "issued.pem", "n1.key"):
-            shutil.copy2(work / name, self.runner_work)
+        self._stage_runner(self.runner_work, "n1", "issued.pem")
+
+    def _stage_runner(self, directory, node, cert):
+        for name in ("runner.test", "lease-supervisor", "gateway-ca.pem"):
+            shutil.copy2(self.work / name, directory)
+        shutil.copy2(self.work / cert, directory / "issued.pem")
+        shutil.copy2(self.work / f"{node}.key", directory / "runner.key")
+
+    def enable_routed_topology(self):
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-new",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:P-256",
+                "-nodes",
+                "-subj",
+                "/CN=n3",
+                "-keyout",
+                "n3.key",
+                "-out",
+                "n3.csr",
+            ],
+            cwd=self.work,
+            check=True,
+            capture_output=True,
+            timeout=10,
+        )
+        self.nodes.update(self.issue("n3", "standby.pem"))
+        (self.gateway_work / "nodes.json").write_text(json.dumps(self.nodes), encoding="utf-8")
+        self.standby_work = self.work / "standby" / "runner"
+        self.standby_work.mkdir(mode=0o700, parents=True)
+        self._stage_runner(self.standby_work, "n3", "standby.pem")
+        self.fixture = self.work / "topology"
+        self.fixture.mkdir()
+        script = Path(__file__).with_name("runner_topology.py")
+        shutil.copy2(script, self.fixture)
+        for directory in (self.runner_work, self.standby_work):
+            shutil.copy2(script, directory)
+
+    @contextmanager
+    def routed_topology(self, fixture_image):
+        with ExitStack() as cleanup:
+            networks = []
+            for role in ("edge", "traffic"):
+                network = docker("network", "create", "--internal", f"pts-{role}-{uuid4().hex}")
+                cleanup.callback(docker, "network", "rm", network)
+                networks.append(network)
+            edge, traffic = networks
+            relay = cleanup.enter_context(
+                deployment_container(
+                    "--network",
+                    self.network,
+                    "--network",
+                    f"name={edge},alias=relay",
+                    fixture_image,
+                    "python",
+                    "/topology/runner_topology.py",
+                    "relay",
+                    files=self.fixture,
+                )
+            )
+            target = cleanup.enter_context(
+                deployment_container(
+                    "--network",
+                    traffic,
+                    "--network-alias",
+                    "target",
+                    fixture_image,
+                    "python",
+                    "/topology/runner_topology.py",
+                    "target",
+                    files=self.fixture,
+                )
+            )
+            yield edge, traffic, relay, target
 
     @contextmanager
     def gateway(self):
@@ -305,8 +384,9 @@ class ContainerDeployment(Deployment):
             yield gateway
 
     @staticmethod
-    def wait_gateway(runner):
+    def probe_container(runner, *, target="gateway:50051", node="n1"):
         probe = """
+import sys
 from pathlib import Path
 
 import grpc
@@ -316,14 +396,15 @@ from pts_platform.runner_proto.runner_pb2_grpc import RunnerGatewayStub
 root = Path("/runner")
 credentials = grpc.ssl_channel_credentials(
     (root / "gateway-ca.pem").read_bytes(),
-    (root / "n1.key").read_bytes(),
+    (root / "runner.key").read_bytes(),
     (root / "issued.pem").read_bytes(),
 )
 options = (("grpc.ssl_target_name_override", "localhost"),)
-with grpc.secure_channel("gateway:50051", credentials, options) as channel:
+target, node = sys.argv[1:]
+with grpc.secure_channel(target, credentials, options) as channel:
     try:
         result = RunnerGatewayStub(channel).Register(
-            RegisterRequest(node_id="n1", node_name="n1", agent_version="test"),
+            RegisterRequest(node_id=node, node_name=node, agent_version="test"),
             timeout=0.5,
         )
         print(result.runner_id)
@@ -331,25 +412,30 @@ with grpc.secure_channel("gateway:50051", credentials, options) as channel:
         print(error.code().name)
 """
 
-        def registered():
-            return docker("exec", runner, "python", "-c", probe) == "n1"
+        return docker("exec", runner, "python", "-c", probe, target, node)
 
-        eventually("Container Gateway did not accept authenticated registrations", registered)
+    def wait_gateway(self, runner, *, target="gateway:50051", node="n1"):
+        eventually(
+            "Container Gateway did not accept authenticated registrations",
+            lambda: self.probe_container(runner, target=target, node=node) == node,
+        )
 
     @contextmanager
-    def runner_container(self):
+    def runner_container(self, *, node="n1", network=None, traffic=None):
+        extra_network = ("--network", traffic) if traffic else ()
         with deployment_container(
             "--init",
             "-e",
-            "NO_PROXY=gateway,localhost,127.0.0.1",
+            "NO_PROXY=gateway,relay,localhost,127.0.0.1",
             "-e",
-            "no_grpc_proxy=gateway",
+            "no_grpc_proxy=gateway,relay",
             "--network",
-            self.network,
+            network or self.network,
+            *extra_network,
             self.image,
             "sleep",
             "infinity",
-            files=self.runner_work,
+            files=self.runner_work if node == "n1" else self.standby_work,
         ) as runner:
             yield runner
 
