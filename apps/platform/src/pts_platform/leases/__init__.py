@@ -10,6 +10,7 @@ from .models import (
     RegisteredRunner,
     ReservationRequest,
     Resources,
+    RunnerCommand,
     RunnerLease,
     RunnerRegistration,
 )
@@ -26,6 +27,7 @@ __all__ = [
     "RegisteredRunner",
     "ReservationRequest",
     "Resources",
+    "RunnerCommand",
     "RunnerLease",
     "RunnerRegistration",
 ]
