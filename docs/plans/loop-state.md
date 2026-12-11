@@ -10,7 +10,8 @@
 - S005-F 交付预置节点的持久注册、未关闭租约查询，以及 Native Runner 和 PostgreSQL 的可信停流对账接口。旧 token 被拒绝，重复确认只关闭一次。重启后缺失本地停流证据时保留租约。[S005-F 规格](../specs/005f-runner-reconciliation/spec.md) · [PR #10](https://github.com/chkch/PTS/pull/10)
 - S005-G 交付 PostgreSQL Outbox 内部投递接口。并发消费者可分别领取事件，失败后延迟重试。消费写入和完成标记原子提交，已完成事件不会再次投递。预留失效后丢弃，关闭通知保留原 attempt 和 fencing token。[S005-G 规格](../specs/005g-postgres-outbox/spec.md) · [PR #11](https://github.com/chkch/PTS/pull/11)
 - S005-H 交付 Runner mTLS Gateway 和 Go 对账客户端。Gateway 将已验证客户端证书绑定到预置节点，支持注册、分页查询未关闭租约及幂等停流确认。Runner 重连时只确认本地 Executor 已证实停流的租约。[S005-H 规格](../specs/005h-runner-grpc/spec.md) · [PR #12](https://github.com/chkch/PTS/pull/12)
-- S005-I 交付 PostgreSQL Outbox 后台 Worker 和持久 Runner 命令。旧事件可迁移，命令和事件完成标记原子提交，重启后未 ACK 命令仍可读取。租约失效后过滤旧预留，关闭通知保留原 attempt 和 fencing token。[S005-I 规格](../specs/005i-runner-commands/spec.md)
+- S005-I 交付 PostgreSQL Outbox 后台 Worker 和持久 Runner 命令。旧事件可迁移，命令和事件完成标记原子提交，重启后未 ACK 命令仍可读取。租约失效后过滤旧预留，关闭通知保留原 attempt 和 fencing token。[S005-I 规格](../specs/005i-runner-commands/spec.md) · [PR #13](https://github.com/chkch/PTS/pull/13)
+- S005-J 交付 mTLS Runner 双向控制流。按节点发送持久租约通知，逐条确认并在断线后重放未确认命令。Go Runner 每次接入前重新对账，关闭通知只停止原 fencing token 的本地任务。[S005-J 规格](../specs/005j-runner-control-stream/spec.md)
 
 ## 验证结果
 
@@ -20,14 +21,15 @@
 - S005-F 本地通过 386 项 Python 测试，其中 PostgreSQL 17.12 集成用例 19 项，覆盖旧账本升级、跨节点与旧 token 拒绝、并发确认及重启对账。Ruff、Python 构建、Go 竞态测试和 k6/Locust 冒烟及快照回归通过。
 - S005-G 本地通过 PostgreSQL 17.12 集成测试 27 项，新增 8 项覆盖旧事件迁移、并发领取、失败重试、事务回滚和租约重验。Ruff 和 Python 构建通过。
 - S005-H 本地通过 395 项 Python 测试，其中 PostgreSQL 17.12 集成用例 28 项。mTLS 回归覆盖错误 CA、未映射证书、身份冒用、分页、错节点和旧 token 拒绝及重复确认。Go 竞态测试、Ruff 和 Python 构建通过。Go → Python Gateway → PostgreSQL 互操作和 GitHub CI 6 项检查通过。
-- S005-I 本地通过 398 项 Python 测试，其中 PostgreSQL 17.12 集成用例 31 项。新增 3 项覆盖旧账本升级、并发投递、重启重读、节点隔离和失效通知过滤。Go 竞态测试、Ruff 和 Python 构建通过。
+- S005-I 本地双数据库回归通过 407 项 Python 测试，其中 PostgreSQL 17.12 集成用例 31 项、ClickHouse 25.8.1.5101 集成用例 9 项。新增 3 项覆盖旧账本升级、并发投递、重启重读、节点隔离和失效通知过滤。Go 竞态测试、Ruff、Python 构建及 GitHub CI 6 项检查通过。
+- S005-J 本地双数据库回归通过 408 项 Python 测试，其中 PostgreSQL 集成用例 32 项、ClickHouse 集成用例 9 项。Go 竞态测试、Go ↔ Python Gateway ↔ PostgreSQL 双向控制互操作、Ruff 和 Python 构建通过。
 
 ## 待办
 
-- Runner 双向控制流与证书签发、Runner 命令网络传输、崩溃后残留进程清理和部署级 TTL 验证，以及引擎指标 SDK 接入、遥测网络认证、定时上传和退避。开放正式执行前完成 B01 授权。
+- Runner 证书签发、崩溃后残留进程清理和部署级 TTL 验证，以及引擎指标 SDK 接入、遥测网络认证、定时上传和退避。开放正式执行前完成 B01 授权。
 - S003-B 数据集随机取行、join 和多文件支持。
 - P15/P17/P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
 
-从最新 `main` 新建分支，将 S005-I 的持久租约通知接入 Runner gRPC 控制流。验证 mTLS 节点隔离、丢 ACK 重放、重连对账以及旧 fencing token 无法影响新任务。正式执行命令仍以 B01 授权为前提。[S005-I 规格](../specs/005i-runner-commands/spec.md)
+从最新 `main` 新建分支，将 Runner SQLite 队列接入独立的认证遥测端点。验证仅接受本节点拥有的租约批次、ClickHouse 提交后才 ACK、重连补传去重，以及定时上传与有界退避。[S005-D 规格](../specs/005d-telemetry-ingest/spec.md) · [S005-E 规格](../specs/005e-runner-spool/spec.md)

@@ -344,7 +344,9 @@ class PostgresLeaseStore:
         """Stage the next due lease notification in the Outbox transaction."""
         return self.deliver_next_event(_stage_runner_command)
 
-    def list_runner_commands(self, runner_id: str) -> tuple[RunnerCommand, ...]:
+    def list_runner_commands(
+        self, runner_id: str, *, limit: int = 128
+    ) -> tuple[RunnerCommand, ...]:
         """Read due, unacknowledged notifications as the registered target Runner."""
         with self._connect() as conn:
             _require_registered(conn, runner_id)
@@ -358,9 +360,9 @@ class PostgresLeaseStore:
                 WHERE c.node_id = %s AND c.acknowledged_at IS NULL AND NOT c.superseded
                   AND (e.event_type = 'closed'
                        OR (l.status = 'active' AND l.expires_at > statement_timestamp()))
-                ORDER BY c.event_id LIMIT 128
+                ORDER BY c.event_id LIMIT %s
                 """,
-                (runner_id,),
+                (runner_id, limit),
             )
             return tuple(
                 RunnerCommand(

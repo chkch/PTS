@@ -26,7 +26,7 @@ from google.protobuf import empty_pb2 as google_dot_protobuf_dot_empty__pb2
 from google.protobuf import timestamp_pb2 as google_dot_protobuf_dot_timestamp__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n&pts_platform/runner_proto/runner.proto\x12\x15performance.runner.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"L\n\x0fRegisterRequest\x12\x0f\n\x07node_id\x18\x01 \x01(\t\x12\x11\n\tnode_name\x18\x02 \x01(\t\x12\x15\n\ragent_version\x18\x03 \x01(\t\"d\n\x10RegisterResponse\x12\x11\n\trunner_id\x18\x01 \x01(\t\x12\"\n\x1aheartbeat_interval_seconds\x18\x02 \x01(\x05\x12\x19\n\x11lease_ttl_seconds\x18\x03 \x01(\x05\"Q\n\x08LeaseKey\x12\x12\n\nproject_id\x18\x01 \x01(\t\x12\x0e\n\x06run_id\x18\x02 \x01(\t\x12\x10\n\x08shard_id\x18\x03 \x01(\t\x12\x0f\n\x07\x61ttempt\x18\x04 \x01(\x03\"\x92\x01\n\tOpenLease\x12,\n\x03key\x18\x01 \x01(\x0b\x32\x1f.performance.runner.v1.LeaseKey\x12\x15\n\rfencing_token\x18\x02 \x01(\x03\x12\x10\n\x08revision\x18\x03 \x01(\x03\x12.\n\nexpires_at\x18\x04 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"4\n\x15ListOpenLeasesRequest\x12\x1b\n\x13\x61\x66ter_fencing_token\x18\x01 \x01(\x03\"l\n\x16ListOpenLeasesResponse\x12\x30\n\x06leases\x18\x01 \x03(\x0b\x32 .performance.runner.v1.OpenLease\x12 \n\x18next_after_fencing_token\x18\x02 \x01(\x03\"\\\n\x15\x43onfirmStoppedRequest\x12,\n\x03key\x18\x01 \x01(\x0b\x32\x1f.performance.runner.v1.LeaseKey\x12\x15\n\rfencing_token\x18\x02 \x01(\x03\x32\xb3\x02\n\rRunnerGateway\x12[\n\x08Register\x12&.performance.runner.v1.RegisterRequest\x1a\'.performance.runner.v1.RegisterResponse\x12m\n\x0eListOpenLeases\x12,.performance.runner.v1.ListOpenLeasesRequest\x1a-.performance.runner.v1.ListOpenLeasesResponse\x12V\n\x0e\x43onfirmStopped\x12,.performance.runner.v1.ConfirmStoppedRequest\x1a\x16.google.protobuf.EmptyB3Z1github.com/chkch/PTS/poc/native-executor/runnerpbb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n&pts_platform/runner_proto/runner.proto\x12\x15performance.runner.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"L\n\x0fRegisterRequest\x12\x0f\n\x07node_id\x18\x01 \x01(\t\x12\x11\n\tnode_name\x18\x02 \x01(\t\x12\x15\n\ragent_version\x18\x03 \x01(\t\"d\n\x10RegisterResponse\x12\x11\n\trunner_id\x18\x01 \x01(\t\x12\"\n\x1aheartbeat_interval_seconds\x18\x02 \x01(\x05\x12\x19\n\x11lease_ttl_seconds\x18\x03 \x01(\x05\"Q\n\x08LeaseKey\x12\x12\n\nproject_id\x18\x01 \x01(\t\x12\x0e\n\x06run_id\x18\x02 \x01(\t\x12\x10\n\x08shard_id\x18\x03 \x01(\t\x12\x0f\n\x07\x61ttempt\x18\x04 \x01(\x03\"\x92\x01\n\tOpenLease\x12,\n\x03key\x18\x01 \x01(\x0b\x32\x1f.performance.runner.v1.LeaseKey\x12\x15\n\rfencing_token\x18\x02 \x01(\x03\x12\x10\n\x08revision\x18\x03 \x01(\x03\x12.\n\nexpires_at\x18\x04 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"4\n\x15ListOpenLeasesRequest\x12\x1b\n\x13\x61\x66ter_fencing_token\x18\x01 \x01(\x03\"l\n\x16ListOpenLeasesResponse\x12\x30\n\x06leases\x18\x01 \x03(\x0b\x32 .performance.runner.v1.OpenLease\x12 \n\x18next_after_fencing_token\x18\x02 \x01(\x03\"\\\n\x15\x43onfirmStoppedRequest\x12,\n\x03key\x18\x01 \x01(\x0b\x32\x1f.performance.runner.v1.LeaseKey\x12\x15\n\rfencing_token\x18\x02 \x01(\x03\"Y\n\x0bRunnerEvent\x12\'\n\x05ready\x18\x01 \x01(\x0b\x32\x16.google.protobuf.EmptyH\x00\x12\x18\n\x0e\x61\x63k_command_id\x18\x02 \x01(\x03H\x00\x42\x07\n\x05\x65vent\"\x91\x01\n\rRunnerCommand\x12\x12\n\ncommand_id\x18\x01 \x01(\x03\x12;\n\x0bnotice_type\x18\x02 \x01(\x0e\x32&.performance.runner.v1.LeaseNoticeType\x12/\n\x05lease\x18\x03 \x01(\x0b\x32 .performance.runner.v1.OpenLease*r\n\x0fLeaseNoticeType\x12!\n\x1dLEASE_NOTICE_TYPE_UNSPECIFIED\x10\x00\x12\x1e\n\x1aLEASE_NOTICE_TYPE_RESERVED\x10\x01\x12\x1c\n\x18LEASE_NOTICE_TYPE_CLOSED\x10\x02\x32\x8c\x03\n\rRunnerGateway\x12[\n\x08Register\x12&.performance.runner.v1.RegisterRequest\x1a\'.performance.runner.v1.RegisterResponse\x12m\n\x0eListOpenLeases\x12,.performance.runner.v1.ListOpenLeasesRequest\x1a-.performance.runner.v1.ListOpenLeasesResponse\x12V\n\x0e\x43onfirmStopped\x12,.performance.runner.v1.ConfirmStoppedRequest\x1a\x16.google.protobuf.Empty\x12W\n\x07\x43onnect\x12\".performance.runner.v1.RunnerEvent\x1a$.performance.runner.v1.RunnerCommand(\x01\x30\x01\x42\x33Z1github.com/chkch/PTS/poc/native-executor/runnerpbb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -34,6 +34,8 @@ _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'pts_platform.runner_proto.r
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
   _globals['DESCRIPTOR']._serialized_options = b'Z1github.com/chkch/PTS/poc/native-executor/runnerpb'
+  _globals['_LEASENOTICETYPE']._serialized_start=1036
+  _globals['_LEASENOTICETYPE']._serialized_end=1150
   _globals['_REGISTERREQUEST']._serialized_start=127
   _globals['_REGISTERREQUEST']._serialized_end=203
   _globals['_REGISTERRESPONSE']._serialized_start=205
@@ -48,6 +50,10 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_LISTOPENLEASESRESPONSE']._serialized_end=701
   _globals['_CONFIRMSTOPPEDREQUEST']._serialized_start=703
   _globals['_CONFIRMSTOPPEDREQUEST']._serialized_end=795
-  _globals['_RUNNERGATEWAY']._serialized_start=798
-  _globals['_RUNNERGATEWAY']._serialized_end=1105
+  _globals['_RUNNEREVENT']._serialized_start=797
+  _globals['_RUNNEREVENT']._serialized_end=886
+  _globals['_RUNNERCOMMAND']._serialized_start=889
+  _globals['_RUNNERCOMMAND']._serialized_end=1034
+  _globals['_RUNNERGATEWAY']._serialized_start=1153
+  _globals['_RUNNERGATEWAY']._serialized_end=1549
 # @@protoc_insertion_point(module_scope)

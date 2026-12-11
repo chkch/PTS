@@ -23,6 +23,55 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type LeaseNoticeType int32
+
+const (
+	LeaseNoticeType_LEASE_NOTICE_TYPE_UNSPECIFIED LeaseNoticeType = 0
+	LeaseNoticeType_LEASE_NOTICE_TYPE_RESERVED    LeaseNoticeType = 1
+	LeaseNoticeType_LEASE_NOTICE_TYPE_CLOSED      LeaseNoticeType = 2
+)
+
+// Enum value maps for LeaseNoticeType.
+var (
+	LeaseNoticeType_name = map[int32]string{
+		0: "LEASE_NOTICE_TYPE_UNSPECIFIED",
+		1: "LEASE_NOTICE_TYPE_RESERVED",
+		2: "LEASE_NOTICE_TYPE_CLOSED",
+	}
+	LeaseNoticeType_value = map[string]int32{
+		"LEASE_NOTICE_TYPE_UNSPECIFIED": 0,
+		"LEASE_NOTICE_TYPE_RESERVED":    1,
+		"LEASE_NOTICE_TYPE_CLOSED":      2,
+	}
+)
+
+func (x LeaseNoticeType) Enum() *LeaseNoticeType {
+	p := new(LeaseNoticeType)
+	*p = x
+	return p
+}
+
+func (x LeaseNoticeType) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (LeaseNoticeType) Descriptor() protoreflect.EnumDescriptor {
+	return file_pts_platform_runner_proto_runner_proto_enumTypes[0].Descriptor()
+}
+
+func (LeaseNoticeType) Type() protoreflect.EnumType {
+	return &file_pts_platform_runner_proto_runner_proto_enumTypes[0]
+}
+
+func (x LeaseNoticeType) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use LeaseNoticeType.Descriptor instead.
+func (LeaseNoticeType) EnumDescriptor() ([]byte, []int) {
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{0}
+}
+
 type RegisterRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
@@ -427,6 +476,148 @@ func (x *ConfirmStoppedRequest) GetFencingToken() int64 {
 	return 0
 }
 
+type RunnerEvent struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Event:
+	//
+	//	*RunnerEvent_Ready
+	//	*RunnerEvent_AckCommandId
+	Event         isRunnerEvent_Event `protobuf_oneof:"event"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RunnerEvent) Reset() {
+	*x = RunnerEvent{}
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RunnerEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RunnerEvent) ProtoMessage() {}
+
+func (x *RunnerEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RunnerEvent.ProtoReflect.Descriptor instead.
+func (*RunnerEvent) Descriptor() ([]byte, []int) {
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *RunnerEvent) GetEvent() isRunnerEvent_Event {
+	if x != nil {
+		return x.Event
+	}
+	return nil
+}
+
+func (x *RunnerEvent) GetReady() *emptypb.Empty {
+	if x != nil {
+		if x, ok := x.Event.(*RunnerEvent_Ready); ok {
+			return x.Ready
+		}
+	}
+	return nil
+}
+
+func (x *RunnerEvent) GetAckCommandId() int64 {
+	if x != nil {
+		if x, ok := x.Event.(*RunnerEvent_AckCommandId); ok {
+			return x.AckCommandId
+		}
+	}
+	return 0
+}
+
+type isRunnerEvent_Event interface {
+	isRunnerEvent_Event()
+}
+
+type RunnerEvent_Ready struct {
+	Ready *emptypb.Empty `protobuf:"bytes,1,opt,name=ready,proto3,oneof"`
+}
+
+type RunnerEvent_AckCommandId struct {
+	AckCommandId int64 `protobuf:"varint,2,opt,name=ack_command_id,json=ackCommandId,proto3,oneof"`
+}
+
+func (*RunnerEvent_Ready) isRunnerEvent_Event() {}
+
+func (*RunnerEvent_AckCommandId) isRunnerEvent_Event() {}
+
+type RunnerCommand struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CommandId     int64                  `protobuf:"varint,1,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
+	NoticeType    LeaseNoticeType        `protobuf:"varint,2,opt,name=notice_type,json=noticeType,proto3,enum=performance.runner.v1.LeaseNoticeType" json:"notice_type,omitempty"`
+	Lease         *OpenLease             `protobuf:"bytes,3,opt,name=lease,proto3" json:"lease,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RunnerCommand) Reset() {
+	*x = RunnerCommand{}
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RunnerCommand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RunnerCommand) ProtoMessage() {}
+
+func (x *RunnerCommand) ProtoReflect() protoreflect.Message {
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RunnerCommand.ProtoReflect.Descriptor instead.
+func (*RunnerCommand) Descriptor() ([]byte, []int) {
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *RunnerCommand) GetCommandId() int64 {
+	if x != nil {
+		return x.CommandId
+	}
+	return 0
+}
+
+func (x *RunnerCommand) GetNoticeType() LeaseNoticeType {
+	if x != nil {
+		return x.NoticeType
+	}
+	return LeaseNoticeType_LEASE_NOTICE_TYPE_UNSPECIFIED
+}
+
+func (x *RunnerCommand) GetLease() *OpenLease {
+	if x != nil {
+		return x.Lease
+	}
+	return nil
+}
+
 var File_pts_platform_runner_proto_runner_proto protoreflect.FileDescriptor
 
 const file_pts_platform_runner_proto_runner_proto_rawDesc = "" +
@@ -459,11 +650,26 @@ const file_pts_platform_runner_proto_runner_proto_rawDesc = "" +
 	"\x18next_after_fencing_token\x18\x02 \x01(\x03R\x15nextAfterFencingToken\"o\n" +
 	"\x15ConfirmStoppedRequest\x121\n" +
 	"\x03key\x18\x01 \x01(\v2\x1f.performance.runner.v1.LeaseKeyR\x03key\x12#\n" +
-	"\rfencing_token\x18\x02 \x01(\x03R\ffencingToken2\xb3\x02\n" +
+	"\rfencing_token\x18\x02 \x01(\x03R\ffencingToken\"n\n" +
+	"\vRunnerEvent\x12.\n" +
+	"\x05ready\x18\x01 \x01(\v2\x16.google.protobuf.EmptyH\x00R\x05ready\x12&\n" +
+	"\x0eack_command_id\x18\x02 \x01(\x03H\x00R\fackCommandIdB\a\n" +
+	"\x05event\"\xaf\x01\n" +
+	"\rRunnerCommand\x12\x1d\n" +
+	"\n" +
+	"command_id\x18\x01 \x01(\x03R\tcommandId\x12G\n" +
+	"\vnotice_type\x18\x02 \x01(\x0e2&.performance.runner.v1.LeaseNoticeTypeR\n" +
+	"noticeType\x126\n" +
+	"\x05lease\x18\x03 \x01(\v2 .performance.runner.v1.OpenLeaseR\x05lease*r\n" +
+	"\x0fLeaseNoticeType\x12!\n" +
+	"\x1dLEASE_NOTICE_TYPE_UNSPECIFIED\x10\x00\x12\x1e\n" +
+	"\x1aLEASE_NOTICE_TYPE_RESERVED\x10\x01\x12\x1c\n" +
+	"\x18LEASE_NOTICE_TYPE_CLOSED\x10\x022\x8c\x03\n" +
 	"\rRunnerGateway\x12[\n" +
 	"\bRegister\x12&.performance.runner.v1.RegisterRequest\x1a'.performance.runner.v1.RegisterResponse\x12m\n" +
 	"\x0eListOpenLeases\x12,.performance.runner.v1.ListOpenLeasesRequest\x1a-.performance.runner.v1.ListOpenLeasesResponse\x12V\n" +
-	"\x0eConfirmStopped\x12,.performance.runner.v1.ConfirmStoppedRequest\x1a\x16.google.protobuf.EmptyB3Z1github.com/chkch/PTS/poc/native-executor/runnerpbb\x06proto3"
+	"\x0eConfirmStopped\x12,.performance.runner.v1.ConfirmStoppedRequest\x1a\x16.google.protobuf.Empty\x12W\n" +
+	"\aConnect\x12\".performance.runner.v1.RunnerEvent\x1a$.performance.runner.v1.RunnerCommand(\x010\x01B3Z1github.com/chkch/PTS/poc/native-executor/runnerpbb\x06proto3"
 
 var (
 	file_pts_platform_runner_proto_runner_proto_rawDescOnce sync.Once
@@ -477,34 +683,43 @@ func file_pts_platform_runner_proto_runner_proto_rawDescGZIP() []byte {
 	return file_pts_platform_runner_proto_runner_proto_rawDescData
 }
 
-var file_pts_platform_runner_proto_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_pts_platform_runner_proto_runner_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_pts_platform_runner_proto_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_pts_platform_runner_proto_runner_proto_goTypes = []any{
-	(*RegisterRequest)(nil),        // 0: performance.runner.v1.RegisterRequest
-	(*RegisterResponse)(nil),       // 1: performance.runner.v1.RegisterResponse
-	(*LeaseKey)(nil),               // 2: performance.runner.v1.LeaseKey
-	(*OpenLease)(nil),              // 3: performance.runner.v1.OpenLease
-	(*ListOpenLeasesRequest)(nil),  // 4: performance.runner.v1.ListOpenLeasesRequest
-	(*ListOpenLeasesResponse)(nil), // 5: performance.runner.v1.ListOpenLeasesResponse
-	(*ConfirmStoppedRequest)(nil),  // 6: performance.runner.v1.ConfirmStoppedRequest
-	(*timestamppb.Timestamp)(nil),  // 7: google.protobuf.Timestamp
-	(*emptypb.Empty)(nil),          // 8: google.protobuf.Empty
+	(LeaseNoticeType)(0),           // 0: performance.runner.v1.LeaseNoticeType
+	(*RegisterRequest)(nil),        // 1: performance.runner.v1.RegisterRequest
+	(*RegisterResponse)(nil),       // 2: performance.runner.v1.RegisterResponse
+	(*LeaseKey)(nil),               // 3: performance.runner.v1.LeaseKey
+	(*OpenLease)(nil),              // 4: performance.runner.v1.OpenLease
+	(*ListOpenLeasesRequest)(nil),  // 5: performance.runner.v1.ListOpenLeasesRequest
+	(*ListOpenLeasesResponse)(nil), // 6: performance.runner.v1.ListOpenLeasesResponse
+	(*ConfirmStoppedRequest)(nil),  // 7: performance.runner.v1.ConfirmStoppedRequest
+	(*RunnerEvent)(nil),            // 8: performance.runner.v1.RunnerEvent
+	(*RunnerCommand)(nil),          // 9: performance.runner.v1.RunnerCommand
+	(*timestamppb.Timestamp)(nil),  // 10: google.protobuf.Timestamp
+	(*emptypb.Empty)(nil),          // 11: google.protobuf.Empty
 }
 var file_pts_platform_runner_proto_runner_proto_depIdxs = []int32{
-	2, // 0: performance.runner.v1.OpenLease.key:type_name -> performance.runner.v1.LeaseKey
-	7, // 1: performance.runner.v1.OpenLease.expires_at:type_name -> google.protobuf.Timestamp
-	3, // 2: performance.runner.v1.ListOpenLeasesResponse.leases:type_name -> performance.runner.v1.OpenLease
-	2, // 3: performance.runner.v1.ConfirmStoppedRequest.key:type_name -> performance.runner.v1.LeaseKey
-	0, // 4: performance.runner.v1.RunnerGateway.Register:input_type -> performance.runner.v1.RegisterRequest
-	4, // 5: performance.runner.v1.RunnerGateway.ListOpenLeases:input_type -> performance.runner.v1.ListOpenLeasesRequest
-	6, // 6: performance.runner.v1.RunnerGateway.ConfirmStopped:input_type -> performance.runner.v1.ConfirmStoppedRequest
-	1, // 7: performance.runner.v1.RunnerGateway.Register:output_type -> performance.runner.v1.RegisterResponse
-	5, // 8: performance.runner.v1.RunnerGateway.ListOpenLeases:output_type -> performance.runner.v1.ListOpenLeasesResponse
-	8, // 9: performance.runner.v1.RunnerGateway.ConfirmStopped:output_type -> google.protobuf.Empty
-	7, // [7:10] is the sub-list for method output_type
-	4, // [4:7] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	3,  // 0: performance.runner.v1.OpenLease.key:type_name -> performance.runner.v1.LeaseKey
+	10, // 1: performance.runner.v1.OpenLease.expires_at:type_name -> google.protobuf.Timestamp
+	4,  // 2: performance.runner.v1.ListOpenLeasesResponse.leases:type_name -> performance.runner.v1.OpenLease
+	3,  // 3: performance.runner.v1.ConfirmStoppedRequest.key:type_name -> performance.runner.v1.LeaseKey
+	11, // 4: performance.runner.v1.RunnerEvent.ready:type_name -> google.protobuf.Empty
+	0,  // 5: performance.runner.v1.RunnerCommand.notice_type:type_name -> performance.runner.v1.LeaseNoticeType
+	4,  // 6: performance.runner.v1.RunnerCommand.lease:type_name -> performance.runner.v1.OpenLease
+	1,  // 7: performance.runner.v1.RunnerGateway.Register:input_type -> performance.runner.v1.RegisterRequest
+	5,  // 8: performance.runner.v1.RunnerGateway.ListOpenLeases:input_type -> performance.runner.v1.ListOpenLeasesRequest
+	7,  // 9: performance.runner.v1.RunnerGateway.ConfirmStopped:input_type -> performance.runner.v1.ConfirmStoppedRequest
+	8,  // 10: performance.runner.v1.RunnerGateway.Connect:input_type -> performance.runner.v1.RunnerEvent
+	2,  // 11: performance.runner.v1.RunnerGateway.Register:output_type -> performance.runner.v1.RegisterResponse
+	6,  // 12: performance.runner.v1.RunnerGateway.ListOpenLeases:output_type -> performance.runner.v1.ListOpenLeasesResponse
+	11, // 13: performance.runner.v1.RunnerGateway.ConfirmStopped:output_type -> google.protobuf.Empty
+	9,  // 14: performance.runner.v1.RunnerGateway.Connect:output_type -> performance.runner.v1.RunnerCommand
+	11, // [11:15] is the sub-list for method output_type
+	7,  // [7:11] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_pts_platform_runner_proto_runner_proto_init() }
@@ -512,18 +727,23 @@ func file_pts_platform_runner_proto_runner_proto_init() {
 	if File_pts_platform_runner_proto_runner_proto != nil {
 		return
 	}
+	file_pts_platform_runner_proto_runner_proto_msgTypes[7].OneofWrappers = []any{
+		(*RunnerEvent_Ready)(nil),
+		(*RunnerEvent_AckCommandId)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pts_platform_runner_proto_runner_proto_rawDesc), len(file_pts_platform_runner_proto_runner_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   7,
+			NumEnums:      1,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_pts_platform_runner_proto_runner_proto_goTypes,
 		DependencyIndexes: file_pts_platform_runner_proto_runner_proto_depIdxs,
+		EnumInfos:         file_pts_platform_runner_proto_runner_proto_enumTypes,
 		MessageInfos:      file_pts_platform_runner_proto_runner_proto_msgTypes,
 	}.Build()
 	File_pts_platform_runner_proto_runner_proto = out.File
