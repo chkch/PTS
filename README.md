@@ -2,7 +2,7 @@
 
 需求基线：[AI-Performance-Platform-V1.2.md](AI-Performance-Platform-V1.2.md)。实施路线见 [计划与任务](docs/plans/V1.2-implementation.md)，完整需求及验收状态见 [追踪矩阵](docs/plans/V1.2-traceability.md)。
 
-当前已实现 **S001 共享宿主资源预检**与 **S002 HTTP 配置/渲染核心**，并非已完成的压测平台。没有 Web/API 服务、数据库、Runner 或真实引擎执行。后续按 SDD 规格 → 设计 → 任务 → TDD Red/Green/Refactor 逐个切片交付。
+当前已实现 **S001 共享宿主资源预检**、**S002 HTTP 配置/渲染核心**与 **S003-A 参数文件/分片计划**，并非已完成的压测平台。没有 Web/API 服务、数据库、Runner 或真实引擎执行。后续按 SDD 规格 → 设计 → 任务 → TDD Red/Green/Refactor 逐个切片交付。
 
 ## 开发与验证
 
@@ -41,3 +41,9 @@ S002 支持固定优先级公共配置、大小写无关 Header 和 tombstone、
 `resolve_http` 只消费可信 profile registry/批准对象，`prepare_request` 只构造内存请求，不发流。运行时 SecretResolver 必须自行完成项目/run 授权；Signer 必须匹配冻结的版本引用。不得持久化 RuntimeRequest 的明文 headers/body；其 repr 隐藏内容。当前不支持的鉴权、hook、body 类型和完整 DSL 不会被静默转换。测试中的 loopback HTTP transport 不是正式执行入口。
 
 持续执行流程与下一任务见 [loop 检查点](docs/plans/loop-state.md)。
+
+## 参数文件与分片计划
+
+S003-A 支持有界 CSV UTF-8/BOM、JSONL 的显式类型/列/空值校验，原始字节和 schema 双哈希，默认敏感的脱敏预览，以及绑定项目/run/版本的唯一行段计划。RowReader 仅访问分配范围，unique 不允许 recycle，耗尽时返回 stop_chain / stop_run 动作。见 [规格](docs/specs/003-datasets/spec.md) 和 [验证记录](docs/poc/S003-validation.md)。
+
+公开 metadata/dump/repr 不包含 raw rows；工作进程显式读取 RuntimeRow 并通过 as_variables() 传入 S002。preview 不移动 cursor。planner 不写数据库，正式领取必须在 PG 锁定事务内校验和保存 cursor/计划；重新构建 Reader 不是故障恢复。随机/join、账户 lease、上传/存储/API 及引擎集成尚待实现。
