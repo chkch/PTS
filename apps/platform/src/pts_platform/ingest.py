@@ -12,10 +12,13 @@ from .metrics import Aggregate, MetricBatch, aggregate
 from .metrics.contract import ID, Attempt, Contract, Sequence
 
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024
+MAX_UPLOAD_BATCHES = 64
 MAX_REPORT_BYTES = 32 * 1024 * 1024
 MAX_REPORT_BATCHES = 1024
 
-_UPLOAD = TypeAdapter(Annotated[tuple[MetricBatch, ...], Field(min_length=1, max_length=64)])
+_UPLOAD = TypeAdapter(
+    Annotated[tuple[MetricBatch, ...], Field(min_length=1, max_length=MAX_UPLOAD_BATCHES)]
+)
 
 _CREATE = """
 CREATE TABLE IF NOT EXISTS perf_metric_batches (
@@ -68,6 +71,10 @@ class BatchKey(IngestScope):
     attempt: Attempt
     sequence: Sequence
 
+    @classmethod
+    def from_batch(cls, batch: MetricBatch) -> "BatchKey":
+        return cls(**{column: getattr(batch, column) for column in _KEY_COLUMNS})
+
 
 def _decode(payload: bytes, encoding: str) -> tuple[MetricBatch, ...]:
     if len(payload) > MAX_UPLOAD_BYTES:
@@ -105,7 +112,7 @@ class TelemetryIngest:
         for batch in _decode(payload, encoding):
             if not scope.contains(batch):
                 raise IngestError("METRIC_SCOPE_MISMATCH")
-            key = BatchKey(**{column: getattr(batch, column) for column in _KEY_COLUMNS})
+            key = BatchKey.from_batch(batch)
             canonical = batch.model_dump_json()
             if unique.setdefault(key, canonical) != canonical:
                 raise IngestError("METRIC_BATCH_CONFLICT")
