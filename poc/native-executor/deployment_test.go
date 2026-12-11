@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -22,7 +23,8 @@ func TestDeploymentRunnerProcess(t *testing.T) {
 	}
 	var config struct {
 		Target, ServerCA, Certificate, Key, Root, Supervisor, PIDs string
-		Token, Revision                                            uint64
+		Node, WorkloadHost                                         string
+		Token, Revision, Attempt                                   uint64
 		Deadline                                                   time.Time
 	}
 	data, err := os.ReadFile(configPath)
@@ -51,7 +53,7 @@ func TestDeploymentRunnerProcess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	defer local.Close(ctx)
-	registration := &runnerpb.RegisterRequest{NodeId: "n1", NodeName: "n1", AgentVersion: "test"}
+	registration := &runnerpb.RegisterRequest{NodeId: config.Node, NodeName: config.Node, AgentVersion: "test"}
 	connect := func() *RunnerGateway {
 		gateway, err := NewRunnerGateway(config.Target, "localhost", roots, pair)
 		if err != nil {
@@ -72,10 +74,16 @@ func TestDeploymentRunnerProcess(t *testing.T) {
 		return
 	}
 
+	child := []string{"sleep", "30"}
+	if config.WorkloadHost != "" {
+		child = []string{"python", "/runner/runner_topology.py", "workload", config.WorkloadHost,
+			config.Node, strconv.FormatUint(config.Attempt, 10), strconv.FormatUint(config.Token, 10)}
+	}
+	args := append([]string{"-c",
+		`trap '' TERM; pids=$1; shift; "$@" & p=$!; printf '%s %s' "$$" "$p" > "$pids"; wait "$p"`,
+		"fixture", config.PIDs}, child...)
 	id, err := local.PrepareLease(Spec{
-		Executable: "/bin/sh", Args: []string{"-c",
-			"trap '' TERM; sleep 30 & p=$!; printf '%s %s' \"$$\" \"$p\" > \"$1\"; wait \"$p\"",
-			"fixture", config.PIDs},
+		Executable: "/bin/sh", Args: args,
 		FencingToken: config.Token, Revision: config.Revision, LeaseDeadline: config.Deadline,
 	})
 	if err != nil {
