@@ -15,7 +15,7 @@
 - S005-K 交付独立 mTLS 遥测端点和 SQLite 上传 Worker。按证书节点验证新旧租约 attempt，整批授权后同步写入 ClickHouse，收到有效 ACK 才清理本地队列。暂时故障有界退避，重连按原键补传。[S005-K 规格](../specs/005k-telemetry-upload/spec.md) · [PR #15](https://github.com/chkch/PTS/pull/15)
 - S005-L 将 k6 和 Locust 的有限 HTTP 快照请求指标接入 S005-B 固定桶与 SQLite 队列。记录请求发起、应用断言结果、超时和微秒耗时，损坏或缺失样本标记不完整。[S005-L 规格](../specs/005l-engine-metrics/spec.md) · [PR #16](https://github.com/chkch/PTS/pull/16)
 - S005-M 交付可信 Native Executor 监督模式。启用后监督程序在 Runner 崩溃时清理私有进程组，保留启动错误、正常退出码和本地 TTL。新 Executor 继续保留缺少停流证据的旧租约。[S005-M 规格](../specs/005m-native-supervisor/spec.md) · [PR #17](https://github.com/chkch/PTS/pull/17)
-- S005-N 交付离线 Runner CA 签发工具。管理员批准 CSR 后签发短期客户端证书和节点指纹绑定，控制与遥测 Gateway 可按现有配置接入并轮换证书。[S005-N 规格](../specs/005n-runner-ca/spec.md) · [签发和轮换](../specs/005n-runner-ca/operations.md)
+- S005-N 交付离线 Runner CA 签发工具。管理员批准 CSR 后签发短期客户端证书和节点指纹绑定，控制与遥测 Gateway 可按现有配置接入并轮换证书。[S005-N 规格](../specs/005n-runner-ca/spec.md) · [签发和轮换](../specs/005n-runner-ca/operations.md) · [PR #18](https://github.com/chkch/PTS/pull/18)
 
 ## 验证结果
 
