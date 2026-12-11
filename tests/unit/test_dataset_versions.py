@@ -112,6 +112,15 @@ def test_failed_composition_leaves_no_version(store):
     columns = (Column(name="code"), Column(name="qty", kind="integer"))
     source = store.upload("p1", definition("qty", columns=columns), b"code,qty\nb,3\n")
     relation = KeyJoin(columns=("qty",), base_key="code", source_key="code")
+    with pytest.raises(DatasetError, match="DATASET_LIMIT_EXCEEDED"):
+        store.compose(
+            "p1",
+            base.ref,
+            ((source.ref, relation),),
+            dataset_id="result",
+            version=1,
+            limits=DatasetLimits(max_columns=1),
+        )
     with pytest.raises(DatasetError, match="DATASET_JOIN_MISSING"):
         store.compose("p1", base.ref, ((source.ref, relation),), dataset_id="result", version=1)
     with pytest.raises(DatasetError, match="DATASET_VERSION_NOT_FOUND"):

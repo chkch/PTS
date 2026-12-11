@@ -94,10 +94,14 @@ class DatasetVersionStore:
         limits: DatasetLimits | None = None,
     ) -> DatasetMetadata:
         """Resolve source versions and publish the materialized JSONL."""
+        limits = limits or DatasetLimits()
         base = self.read(project_id, base_ref)
+        width = len(base.metadata.columns) + sum(len(relation.columns) for _, relation in inputs)
+        if len(base.rows) > limits.max_rows or width > limits.max_columns:
+            raise DatasetError("DATASET_LIMIT_EXCEEDED")
         sources = tuple((self.read(project_id, ref), relation) for ref, relation in inputs)
         content, definition = _materialize_dataset(
-            base, sources, dataset_id=dataset_id, version=version, limits=limits or DatasetLimits()
+            base, sources, dataset_id=dataset_id, version=version, limits=limits
         )
         return self.upload(project_id, definition, content, limits)
 
