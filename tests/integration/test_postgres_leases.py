@@ -1144,19 +1144,13 @@ def test_native_deployment_stops_and_reconciles(db, tmp_path):
                 assert stopped.si_status == SIGSTOP
                 assert all(map(process_active, (workload, child, supervisor)))
                 assert_ledger_retains(paused)
-                # Record the stop boundary while the Runner cannot run its lease timer.
-                for offset in (0, 0.5):
-                    remaining = (paused.expires_at - datetime.now(UTC)).total_seconds() + offset
-                    sleep(max(0, remaining))
-                    workload_active, child_active, supervisor_active = map(
-                        process_active, (workload, child, supervisor)
-                    )
-                    lag = (datetime.now(UTC) - paused.expires_at).total_seconds()
-                    print(
-                        f"paused Runner at TTL +{lag:.3f}s: "
-                        f"workload={workload_active}, child={child_active}, "
-                        f"supervisor={supervisor_active}"
-                    )
+                remaining = (paused.expires_at - datetime.now(UTC)).total_seconds() + 0.5
+                sleep(max(0, remaining))
+                lag = (datetime.now(UTC) - paused.expires_at).total_seconds()
+                assert not any(map(process_active, (workload, child, supervisor))), (
+                    f"paused Runner still had active group members at TTL +{lag:.3f}s"
+                )
+                print(f"paused Runner group confirmed stopped at TTL +{lag:.3f}s")
                 assert_ledger_retains(paused)
                 assert query(
                     db,
@@ -1165,13 +1159,7 @@ def test_native_deployment_stops_and_reconciles(db, tmp_path):
                     (paused.fencing_token,),
                 ) == [(0,)]
             finally:
-                resumed = monotonic()
                 runner.send_signal(SIGCONT)
-            eventually(
-                "Workload group did not stop after Runner resumed",
-                lambda: not any(map(process_active, (workload, child, supervisor))),
-            )
-            print(f"Runner resume through workload cleanup: {monotonic() - resumed:.3f}s")
             assert_ledger_retains(paused)
             send(runner, "reconcile")
             assert_exit(runner, log)

@@ -236,17 +236,23 @@ func (r *run) waitProcess() {
 	killGroup(r.cmd.Process.Pid, syscall.SIGKILL)
 	exitCode := r.cmd.ProcessState.ExitCode()
 	succeeded := err == nil
+	r.mu.Lock()
 	if r.watch != nil {
 		exitCode = r.watch.exitCode()
 		succeeded = exitCode == 0
 	}
-	r.mu.Lock()
 	if r.status.State == Running {
-		if succeeded {
+		switch {
+		case exitCode == supervisor.ExpiredExitCode:
+			r.status.State = Expired
+		case succeeded:
 			r.status.State = Completed
-		} else {
+		default:
 			r.status.State = Failed
 		}
+	}
+	if exitCode == supervisor.ExpiredExitCode {
+		exitCode = -1
 	}
 	r.status.ExitCode = exitCode
 	close(r.done)
@@ -312,6 +318,14 @@ func (e *Executor) RenewLease(id string, token, revision uint64, deadline time.T
 	if time.Until(deadline) <= 0 || time.Until(deadline) > 30*time.Second ||
 		!deadline.After(r.status.LeaseDeadline) {
 		return ErrInvalid
+	}
+	if r.watch != nil {
+		if err := r.watch.renew(r.status.LeaseDeadline, deadline); err != nil {
+			// If the ACK was lost, the supervisor may have installed the update.
+			// Closing the pipe forces it to stop independently.
+			_ = r.watch.lifeline.Close()
+			return ErrTerminal
+		}
 	}
 	r.status.Revision = revision
 	r.status.LeaseDeadline = deadline
