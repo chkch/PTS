@@ -95,6 +95,21 @@ def compose_dataset(
     limits: DatasetLimits | None = None,
 ) -> ParsedDataset:
     """Materialize a bounded JSONL dataset with one result row per base row."""
+    dataset, _ = compose_with_content(
+        base, inputs, dataset_id=dataset_id, version=version, limits=limits
+    )
+    return dataset
+
+
+def compose_with_content(
+    base: ParsedDataset,
+    inputs: tuple[tuple[ParsedDataset, RowAlignment | KeyJoin], ...],
+    *,
+    dataset_id: str,
+    version: int,
+    limits: DatasetLimits | None = None,
+) -> tuple[ParsedDataset, bytes]:
+    """Materialize a bounded JSONL dataset with one result row per base row."""
     limits = limits or DatasetLimits()
     project = base.metadata.ref.project_id
     if not inputs:
@@ -149,4 +164,5 @@ def compose_dataset(
         content.extend(line)
         content.append(10)
 
-    return parse_dataset(bytes(content), definition, limits)
+    raw = bytes(content)
+    return parse_dataset(raw, definition, limits), raw
