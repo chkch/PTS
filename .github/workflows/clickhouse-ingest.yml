@@ -52,7 +52,7 @@ jobs:
       - run: python -m pip install uv==0.13.9
       - run: >-
           uv run --locked pytest -q tests/integration/test_clickhouse_ingest.py
-          tests/integration/test_postgres_leases.py::test_telemetry_gateway_authorizes_batch_and_replays_after_lost_ack
+          tests/integration/test_postgres_leases.py::test_telemetry_gateway_authorizes_and_replays_through_storage_faults
         env:
           PTS_TEST_CLICKHOUSE_DSN: http://pts:pts_test@127.0.0.1:${{ job.services.clickhouse.ports[8123] }}/default
           PTS_TEST_POSTGRES_DSN: postgresql://postgres:pts_test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/pts_test

@@ -890,12 +890,12 @@ def test_runner_control_stream_replays_until_authenticated_ack(db, tmp_path, mon
         server.stop(0).wait()
 
 
-def test_telemetry_gateway_authorizes_batch_and_replays_after_lost_ack(db, tmp_path):
+def test_telemetry_gateway_authorizes_and_replays_through_storage_faults(db, tmp_path):
     import ssl
     from hashlib import sha256
 
     import grpc
-    from clickhouse_connect.driver.exceptions import OperationalError
+    from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
     from pts_platform.ingest import BatchKey, IngestScope, TelemetryIngest
     from pts_platform.runner_spool import RunnerSpool
     from pts_platform.telemetry_gateway import TelemetryUpload, create_telemetry_server
@@ -934,6 +934,7 @@ def test_telemetry_gateway_authorizes_batch_and_replays_after_lost_ack(db, tmp_p
 
     with isolated_clickhouse(clickhouse_dsn) as clickhouse:
         ingest = LoseFirstAck(clickhouse)
+        clickhouse.command("SYSTEM STOP MERGES perf_metric_batches")
         server, port = create_telemetry_server(
             store,
             ingest,
@@ -975,6 +976,34 @@ def test_telemetry_gateway_authorizes_batch_and_replays_after_lost_ack(db, tmp_p
                 assert reopened.upload_once(upload) == ()
                 assert clickhouse.query("SELECT count() FROM perf_metric_batches").first_row == (2,)
                 assert ingest.report(scope).sent == valid.points[0].sent
+
+                clickhouse.command(
+                    "ALTER TABLE perf_metric_batches MODIFY SETTING "
+                    "parts_to_delay_insert = 0, parts_to_throw_insert = 2"
+                )
+                pending = batch(2, project="p", run="r", workload="w", shard=valid.shard_id)
+                with pytest.raises(DatabaseError, match="TOO_MANY_PARTS"):
+                    ingest.accept(scope, wire(pending))
+                reopened.enqueue(pending)
+                with pytest.raises(grpc.RpcError) as error:
+                    reopened.upload_once(upload)
+                assert error.value.code() == grpc.StatusCode.UNAVAILABLE
+                assert error.value.details() == "TELEMETRY_STORAGE_UNAVAILABLE"
+                assert clickhouse.query("SELECT count() FROM perf_metric_batches").first_row == (2,)
+
+            clickhouse.command("SYSTEM START MERGES perf_metric_batches")
+            clickhouse.command("OPTIMIZE TABLE perf_metric_batches FINAL")
+            with connect("n1") as channel:
+                recovered = RunnerSpool(spool_path)
+                upload = TelemetryUpload(channel)
+                assert recovered.upload_once(upload) == (BatchKey.from_batch(pending),)
+                assert recovered.upload_once(upload) == ()
+                report = ingest.report(scope)
+                assert (report.sent, report.watermark, report.incomplete) == (
+                    4,
+                    pending.watermark,
+                    False,
+                )
         finally:
             server.stop(0).wait()
 
