@@ -88,7 +88,7 @@ func TestDeploymentRunnerProcess(t *testing.T) {
 	defer gateway.Close()
 	go func() {
 		if err := gateway.FollowCommands(ctx, local, registration); err != nil && ctx.Err() == nil {
-			fmt.Println("control disconnected")
+			fmt.Printf("control disconnected: %v\n", err)
 		}
 	}()
 	finished := make(chan struct{})
