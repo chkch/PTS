@@ -83,6 +83,14 @@ class RowReader:
         self._cursor = allocation.start_row
         self._columns = tuple(column.name for column in dataset.metadata.columns)
 
+    @property
+    def dataset_ref(self):
+        return self._allocation.dataset_ref
+
+    @property
+    def run_id(self):
+        return self._allocation.run_id
+
     def next_row(self) -> RuntimeRow:
         if self._cursor == self._allocation.end_row:
             if self._policy.exhaustion == "recycle":

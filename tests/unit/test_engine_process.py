@@ -79,3 +79,18 @@ time.sleep(10)
     first = marker.read_text()
     time.sleep(0.15)
     assert marker.read_text() == first
+
+
+def test_process_can_discard_sensitive_child_output_while_enforcing_limit(tmp_path):
+    result = run_process(command('print("private-value")'), tmp_path, 3, discard_output=True)
+    assert result.status == "EXITED"
+    assert (tmp_path / "stdout.log").read_bytes() == b""
+    noisy = run_process(
+        command('print("x"*200000)'),
+        tmp_path / "noisy",
+        3,
+        max_output_bytes=4096,
+        discard_output=True,
+    )
+    assert noisy.status == "OUTPUT_LIMIT"
+    assert (tmp_path / "noisy/stdout.log").read_bytes() == b""

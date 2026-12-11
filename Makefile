@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 export UV_CACHE_DIR ?= $(CURDIR)/.local/uv-cache
 GO_BIN ?= go
-.PHONY: bootstrap test lint check mock-test mock-build smoke-tools engine-smoke
+.PHONY: bootstrap test lint check mock-test mock-build smoke-tools engine-smoke engine-snapshot-smoke
 
 bootstrap:
 	uv sync --locked
@@ -28,3 +28,6 @@ smoke-tools:
 
 engine-smoke: mock-build
 	uv run --locked --group engines python scripts/engine-smoke.py
+
+engine-snapshot-smoke: mock-build
+	uv run --locked --group engines python scripts/engine-snapshot-smoke.py
