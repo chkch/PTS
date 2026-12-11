@@ -161,8 +161,13 @@ class ReadPolicy(Contract):
     mode: Literal["unique", "reusable"] = "unique"
     exhaustion: Literal["stop_chain", "stop_run", "recycle"] = "stop_run"
 
+    order: Literal["sequential", "random"] = "sequential"
+    seed: StrictInt | None = None
+
     @model_validator(mode="after")
-    def no_unique_recycle(self) -> Self:
+    def valid_read_policy(self) -> Self:
         if self.mode == "unique" and self.exhaustion == "recycle":
             raise ValueError("UNIQUE_RECYCLE_FORBIDDEN")
+        if self.seed is not None and self.order != "random":
+            raise ValueError("DATASET_SEED_REQUIRES_RANDOM")
         return self

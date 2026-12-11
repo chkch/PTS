@@ -2,7 +2,7 @@
 
 import pytest
 from pts_platform.datasets.allocation import RowReader, plan_unique
-from pts_platform.datasets.models import DatasetDefinition, ShardDemand
+from pts_platform.datasets.models import DatasetDefinition, ReadPolicy, ShardDemand
 from pts_platform.datasets.parser import parse_dataset
 from pts_platform.engines.batch import BatchError, prepare_batch
 from pts_platform.http_spec.models import HttpConfig, HttpRequestSpec, Layer, SecretRef
@@ -44,14 +44,25 @@ def fixture():
     return dataset, allocation, snapshot
 
 
-def test_prepared_batch_contains_rendered_rows_only_in_private_payload():
+@pytest.mark.parametrize(
+    "policy,indices,accounts",
+    [
+        (None, (0, 1), ["first", "second"]),
+        (ReadPolicy(order="random", seed=1), (1, 0), ["second", "first"]),
+    ],
+    ids=["sequential", "seeded-random"],
+)
+def test_prepared_batch_contains_rendered_rows_only_in_private_payload(policy, indices, accounts):
     dataset, allocation, snapshot = fixture()
     batch = prepare_batch(
-        snapshot, RowReader(dataset, allocation), 2, secret_resolver=lambda *_: "private-token"
+        snapshot,
+        RowReader(dataset, allocation, policy),
+        2,
+        secret_resolver=lambda *_: "private-token",
     )
     assert batch.count == 2
-    assert batch.row_indices == (0, 1)
-    assert [item["url"].split("account=")[1] for item in batch.requests] == ["first", "second"]
+    assert batch.row_indices == indices
+    assert [item["url"].split("account=")[1] for item in batch.requests] == accounts
     assert batch.requests[0]["headers"]["authorization"] == "Bearer private-token"
     assert "private-token" not in repr(batch)
     assert "first" not in repr(batch)
