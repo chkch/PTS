@@ -12,6 +12,9 @@ dependencies = [
     "pydantic>=2.12,<3",
 ]
 
+[project.scripts]
+pts-dataset = "pts_platform.datasets.versions:main"
+
 [dependency-groups]
 dev = [
     "grpcio-tools==1.86.0",
