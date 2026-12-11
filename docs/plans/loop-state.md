@@ -4,7 +4,7 @@
 
 每轮固定步骤：选择最小可验收任务 → 查源需求/更新 spec/design/tasks → 写失败测试并记录 Red → 最小实现 Green → 重构/静态检查/相关回归 → 记录环境和限制 → 更新任务/PR → 选择下一个依赖已满足的任务。遇到真实环境/凭据阻塞，保持该项 NOT_RUN 并继续不依赖它的工作。
 
-当前：S001/S002 在 PR #1；S003-A 在 PR #2；S004-A 在 PR #3；S004-B 在 [PR #4](https://github.com/chkch/PTS/pull/4)，四项 Linux/macOS CI 均通过。本轮 S005-A 位于 feat/v1.2-native-executor，基于 PR #4，提供可信本地 Go Native Executor 的 Prepare/Start/Status/Stop/Close 和本地 TTL 停止原型；八组测试、Go race 十轮通过。不擅自合并 main。
+当前：S001/S002 在 PR #1；S003-A 在 PR #2；S004-A 在 PR #3；S004-B 在 [PR #4](https://github.com/chkch/PTS/pull/4)，四项 Linux/macOS CI 均通过。本轮 S005-A 位于基于 PR #4 的 [PR #5](https://github.com/chkch/PTS/pull/5)，提供可信本地 Go Native Executor 的 Prepare/Start/Status/Stop/Close 和本地 TTL 停止原型；八组测试、Go race 十轮通过。不擅自合并 main。
 
 下一轮：统一指标 SDK 和 PG 原子资源/数据租约，随后接入真实 Runner 控制面与 Native Executor。当前原型没有服务端签发 fencing、持久化恢复、命令 ACK 或产品级隔离；不能据此宣称生产执行、RPS/TPS 或 Scale 已完成。S003-B 随机/join/多文件仍待执行。
 
