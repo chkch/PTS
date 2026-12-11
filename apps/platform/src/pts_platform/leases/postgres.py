@@ -334,7 +334,9 @@ class PostgresLeaseStore:
                 raise LeaseError("RUNNER_UNAVAILABLE")
             return RegisteredRunner(runner_id=row["node_id"])
 
-    def reconcile_runner(self, runner_id: str) -> tuple[RunnerLease, ...]:
+    def reconcile_runner(
+        self, runner_id: str, *, after_fencing_token: int = 0, limit: int | None = None
+    ) -> tuple[RunnerLease, ...]:
         """Read unclosed leases for the caller's trusted Runner identity."""
         with self._connect() as conn:
             _require_registered(conn, runner_id)
@@ -342,9 +344,10 @@ class PostgresLeaseStore:
                 """
                 SELECT project_id, run_id, shard_id, attempt, fencing_token, revision, expires_at
                 FROM resource_leases
-                WHERE node_id = %s AND status = 'active' ORDER BY fencing_token
+                WHERE node_id = %s AND status = 'active' AND fencing_token > %s
+                ORDER BY fencing_token LIMIT %s
                 """,
-                (runner_id,),
+                (runner_id, after_fencing_token, limit),
             )
             return tuple(_runner_lease(row) for row in rows)
 
