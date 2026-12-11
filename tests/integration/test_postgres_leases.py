@@ -21,6 +21,7 @@ from pts_platform.leases import (
     PostgresLeaseStore,
     ReservationRequest,
     Resources,
+    RunnerRegistration,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,7 +37,7 @@ METADATA = DatasetMetadata(ref=REF, format="csv", size_bytes=100, row_count=10, 
 
 
 @pytest.fixture
-def db(monkeypatch):
+def db(monkeypatch, request):
     base = os.getenv("PTS_TEST_POSTGRES_DSN")
     if not base:
         pytest.skip("PTS_TEST_POSTGRES_DSN is required for real PostgreSQL integration")
@@ -47,7 +48,7 @@ def db(monkeypatch):
         monkeypatch.setenv("PTS_POSTGRES_DSN", dsn)
         config = Config(ROOT / "alembic.ini")
         try:
-            command.upgrade(config, "head")
+            command.upgrade(config, getattr(request, "param", "head"))
             with psycopg.connect(dsn) as conn:
                 conn.execute(
                     "INSERT INTO resource_host_budgets VALUES "
@@ -313,3 +314,97 @@ def test_migration_upgrade_replay_preserves_durable_data(db):
     grant = store.reserve(request(rows=2, accounts=1))
     command.upgrade(Config(ROOT / "alembic.ini"), "head")
     assert PostgresLeaseStore(db).get(grant.key) == grant
+
+
+def test_runner_registration_is_persistent_and_bound_to_provisioned_nodes(db):
+    registration = RunnerRegistration(node_id="n1", node_name="runner-one", agent_version="1")
+    store = PostgresLeaseStore(db)
+    first = store.register_runner(registration)
+    assert first.runner_id == "n1"
+    assert (first.heartbeat_interval_seconds, first.lease_ttl_seconds) == (5, 15)
+    restarted = PostgresLeaseStore(db)
+    assert restarted.register_runner(registration) == first
+    updated = RunnerRegistration(node_id="n1", node_name="renamed", agent_version="2")
+    assert restarted.register_runner(updated) == first
+    assert query(db, "SELECT node_id, node_name, agent_version FROM runner_registrations") == [
+        ("n1", "renamed", "2")
+    ]
+    with pytest.raises(LeaseError, match="RUNNER_UNAVAILABLE"):
+        store.register_runner(
+            RunnerRegistration(node_id="unknown", node_name="unknown", agent_version="1")
+        )
+
+
+def register_runner(store, node="n1"):
+    return store.register_runner(
+        RunnerRegistration(node_id=node, node_name=node, agent_version="1")
+    ).runner_id
+
+
+@pytest.mark.parametrize("db", ["0001_postgres_leases"], indirect=True)
+def test_runner_reconcile_after_control_plane_restart_lists_only_owned_unclosed_leases(db):
+    store = PostgresLeaseStore(db)
+    owned = store.reserve(request(accounts=1, rows=2))
+    other = store.reserve(request("s2", node="n2"))
+    closed = store.reserve(request("s3"))
+    store.confirm_stopped(closed.key, closed.fencing_token)
+    command.upgrade(Config(ROOT / "alembic.ini"), "head")
+    with pytest.raises(LeaseError, match="RUNNER_NOT_REGISTERED"):
+        store.reconcile_runner("n1")
+
+    register_runner(store)
+    register_runner(store, "n2")
+    store.renew(owned.key, owned.fencing_token, revision=1, ttl_seconds=20)
+    query(
+        db,
+        "UPDATE resource_leases SET expires_at = clock_timestamp() - interval '10 seconds' "
+        "WHERE fencing_token = %s RETURNING fencing_token",
+        (owned.fencing_token,),
+    )
+    restarted = PostgresLeaseStore(db)
+    current = restarted.get(owned.key)
+    (pending,) = restarted.reconcile_runner("n1")
+    assert pending.model_dump() == {
+        "key": current.key.model_dump(),
+        "fencing_token": current.fencing_token,
+        "revision": 1,
+        "expires_at": current.expires_at,
+    }
+    assert restarted.reconcile_runner("n2")[0].key == other.key
+    assert restarted.get(owned.key).status == "active"
+    with pytest.raises(LeaseError, match="SHARD_BUSY"):
+        restarted.reserve(request(attempt=2))
+
+
+def test_runner_stop_confirmation_is_owned_and_idempotent_across_attempts(db):
+    store = PostgresLeaseStore(db)
+    first = store.reserve(request(accounts=1))
+
+    with pytest.raises(LeaseError, match="RUNNER_NOT_REGISTERED"):
+        store.confirm_runner_stopped("n1", first.key, first.fencing_token)
+    with pytest.raises(LeaseError, match="RUNNER_NOT_REGISTERED"):
+        store.confirm_runner_stopped(None, first.key, first.fencing_token)
+    register_runner(store)
+    register_runner(store, "n2")
+    with pytest.raises(LeaseError, match="RUNNER_LEASE_MISMATCH"):
+        store.confirm_runner_stopped("n2", first.key, first.fencing_token)
+    assert store.get(first.key) == first
+
+    barrier = Barrier(2)
+
+    def confirm(_):
+        barrier.wait(timeout=10)
+        return PostgresLeaseStore(db).confirm_runner_stopped("n1", first.key, first.fencing_token)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert [grant.status for grant in pool.map(confirm, range(2))] == ["stopped", "stopped"]
+    assert query(db, "SELECT status FROM account_leases") == [("quarantined",)]
+
+    second = store.reserve(request(attempt=2, node="n2"))
+    with pytest.raises(LeaseError, match="STALE_FENCE"):
+        store.confirm_runner_stopped("n2", second.key, first.fencing_token)
+    assert store.confirm_runner_stopped("n1", first.key, first.fencing_token).status == "stopped"
+    assert store.get(second.key) == second
+    assert query(db, "SELECT fencing_token FROM outbox_events WHERE event_type = 'closed'") == [
+        (first.fencing_token,)
+    ]

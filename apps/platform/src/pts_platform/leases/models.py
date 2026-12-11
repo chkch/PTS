@@ -69,6 +69,27 @@ class Renewal(Contract):
     ttl_seconds: TTL
 
 
+class RunnerRegistration(Contract):
+    node_id: Id
+    node_name: Annotated[
+        str, StringConstraints(strict=True, min_length=1, max_length=128, pattern=r"^[^\p{Cc}]+$")
+    ]
+    agent_version: Id
+
+
+class RegisteredRunner(Contract):
+    runner_id: Id
+    heartbeat_interval_seconds: Literal[5] = 5
+    lease_ttl_seconds: Literal[15] = 15
+
+
+class RunnerLease(Contract):
+    key: LeaseKey
+    fencing_token: BigPositive
+    revision: BigCount
+    expires_at: datetime
+
+
 class LeaseGrant(Contract):
     key: LeaseKey
     node_id: Id
