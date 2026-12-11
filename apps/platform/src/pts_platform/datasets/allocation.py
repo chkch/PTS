@@ -1,6 +1,7 @@
 """Pure interval planning and local consumption; never allocates a database lease."""
 
 from dataclasses import dataclass, field
+from random import Random
 
 from .models import (
     Allocation,
@@ -64,7 +65,7 @@ class RuntimeRow:
 
 
 class RowReader:
-    """One local sequential cursor; recreation is NOT a persisted recovery checkpoint."""
+    """Consume one allocated interval with a local cursor."""
 
     def __init__(
         self,
@@ -80,7 +81,14 @@ class RowReader:
         self._dataset = dataset
         self._allocation = allocation
         self._policy = policy or ReadPolicy()
-        self._cursor = allocation.start_row
+        interval = range(allocation.start_row, allocation.end_row)
+        self._indices: range | list[int] = interval
+        self._random = None
+        if self._policy.order == "random":
+            self._random = Random(self._policy.seed)
+            self._indices = list(interval)
+            self._random.shuffle(self._indices)
+        self._cursor = 0
         self._columns = tuple(column.name for column in dataset.metadata.columns)
 
     @property
@@ -92,11 +100,12 @@ class RowReader:
         return self._allocation.run_id
 
     def next_row(self) -> RuntimeRow:
-        if self._cursor == self._allocation.end_row:
-            if self._policy.exhaustion == "recycle":
-                self._cursor = self._allocation.start_row
-            else:
+        if self._cursor == len(self._indices):
+            if self._policy.exhaustion != "recycle":
                 raise DatasetExhausted(self._policy.exhaustion)
-        index = self._cursor
+            self._cursor = 0
+            if isinstance(self._indices, list):
+                self._random.shuffle(self._indices)
+        index = self._indices[self._cursor]
         self._cursor += 1
         return RuntimeRow(index, self._columns, self._dataset.rows[index])

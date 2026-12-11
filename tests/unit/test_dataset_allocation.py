@@ -131,3 +131,55 @@ def test_reader_rejects_wrong_version_or_out_of_bounds_range(change):
 def test_plan_invalid_counts_fail_schema(count):
     with pytest.raises(ValidationError):
         ShardDemand(shard_id="s1", row_count=count)
+
+
+@pytest.mark.parametrize("action", ["stop_chain", "stop_run"])
+def test_random_reader_replays_seed_and_consumes_each_allocated_row_once(action):
+    parsed = dataset()
+    allocation = plan(demands=demands(s1=4), start_row=2).allocations[0]
+
+    def consume(seed):
+        reader = RowReader(
+            parsed, allocation, ReadPolicy(order="random", seed=seed, exhaustion=action)
+        )
+        rows = [reader.next_row() for _ in range(4)]
+        assert sorted(row.row_index for row in rows) == [2, 3, 4, 5]
+        for row in rows:
+            account, quantity = parsed.rows[row.row_index]
+            assert row.as_variables() == {"account": account, "quantity": quantity}
+        with pytest.raises(ValueError, match="DATASET_EXHAUSTED") as error:
+            reader.next_row()
+        assert error.value.action == action
+        return [row.row_index for row in rows]
+
+    first = consume(42)
+    assert first != [2, 3, 4, 5]
+    assert first == consume(42)
+    assert first != consume(7)
+
+
+@pytest.mark.parametrize("seed", [None, 0])
+def test_random_recycle_consumes_full_permutations(seed):
+    allocation = plan(demands=demands(s1=4), start_row=1).allocations[0]
+    policy = ReadPolicy(mode="reusable", order="random", seed=seed, exhaustion="recycle")
+
+    def consume():
+        reader = RowReader(dataset(), allocation, policy)
+        return [[reader.next_row().row_index for _ in range(4)] for _ in range(3)]
+
+    cycles = consume()
+    assert all(sorted(cycle) == [1, 2, 3, 4] for cycle in cycles)
+    if seed is not None:
+        assert cycles == consume()
+        assert cycles[0] != cycles[1]
+
+
+def test_seed_requires_random_order():
+    with pytest.raises(ValidationError, match="DATASET_SEED_REQUIRES_RANDOM"):
+        ReadPolicy(seed=0)
+
+
+@pytest.mark.parametrize("seed", [True, "42", 4.2])
+def test_random_seed_is_a_strict_integer(seed):
+    with pytest.raises(ValidationError, match="int_type"):
+        ReadPolicy(order="random", seed=seed)
