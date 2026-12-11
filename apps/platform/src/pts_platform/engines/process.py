@@ -34,7 +34,14 @@ def _stop_group(process):
     process.wait(timeout=2)
 
 
-def run_process(command, workdir, timeout_seconds, cancel_event=None, max_output_bytes=65536):
+def run_process(
+    command,
+    workdir,
+    timeout_seconds,
+    cancel_event=None,
+    max_output_bytes=65536,
+    discard_output=False,
+):
     if (
         os.name != "posix"
         or type(timeout_seconds) not in {int, float}
@@ -42,6 +49,7 @@ def run_process(command, workdir, timeout_seconds, cancel_event=None, max_output
         or not 0 < timeout_seconds <= 30
         or type(max_output_bytes) is not int
         or not 0 < max_output_bytes <= 1048576
+        or type(discard_output) is not bool
     ):
         raise ValueError("PROCESS_CONFIGURATION_INVALID")
     workdir = Path(workdir)
@@ -88,7 +96,8 @@ def run_process(command, workdir, timeout_seconds, cancel_event=None, max_output
                         selector.unregister(key.fileobj)
                         continue
                     remaining = max_output_bytes - total
-                    key.data.write(chunk[:remaining])
+                    if not discard_output:
+                        key.data.write(chunk[:remaining])
                     total += min(len(chunk), remaining)
                     if len(chunk) > remaining:
                         status = "OUTPUT_LIMIT"
@@ -103,7 +112,8 @@ def run_process(command, workdir, timeout_seconds, cancel_event=None, max_output
                 if len(remainder) > max_output_bytes - total:
                     if status == "EXITED":
                         status = "OUTPUT_LIMIT"
-                outputs[name].write(remainder[: max_output_bytes - total])
+                if not discard_output:
+                    outputs[name].write(remainder[: max_output_bytes - total])
                 total += min(len(remainder), max_output_bytes - total)
                 stream.close()
         return ProcessResult(status, process.returncode, time.monotonic() - start)

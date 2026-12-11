@@ -1,0 +1,107 @@
+{
+  "profile": "cloud-loopback-fixture",
+  "platform": "Linux-x86_64",
+  "cases": [
+    {
+      "engine": "k6",
+      "case": "success",
+      "requests": 2,
+      "failed": 0,
+      "ground_truth": {
+        "received": 2,
+        "completed": 2,
+        "failed": 0
+      },
+      "verification": {
+        "received": 2,
+        "matched": 2,
+        "mismatched": 0
+      },
+      "artifacts_sha256": {
+        "script.js": "f130b2e62ec0413e830bbc4c22eba8f90a107a77f26230a32539a9298d3f5883",
+        "k6-config.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "manifest.json": "8ab9af8e48c8192975e87a21e5e18da4e61f8cb8227cde241b831e37dcc7100a",
+        "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "result.json": "8eb79f771a57fdd2ad48e75111bdab763023f93c72609d45c55bb43474ede82c"
+      }
+    },
+    {
+      "engine": "k6",
+      "case": "assertion_failure",
+      "requests": 2,
+      "failed": 2,
+      "ground_truth": {
+        "received": 2,
+        "completed": 2,
+        "failed": 0
+      },
+      "verification": {
+        "received": 2,
+        "matched": 2,
+        "mismatched": 0
+      },
+      "artifacts_sha256": {
+        "script.js": "41442a307043ee04ac59ed5f4e5963c76ad2b84dc5c720cfae36f7e51eead087",
+        "k6-config.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "manifest.json": "443d6fc85f59c812798d08f325225268ef146dcca7e22e10b19a9f2fe9f3f53f",
+        "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "result.json": "509d2bb383e5c9ca971841433c18b9c2468e28fbefbd51dd889f1882b24e8427"
+      }
+    },
+    {
+      "engine": "locust",
+      "case": "success",
+      "requests": 2,
+      "failed": 0,
+      "ground_truth": {
+        "received": 2,
+        "completed": 2,
+        "failed": 0
+      },
+      "verification": {
+        "received": 2,
+        "matched": 2,
+        "mismatched": 0
+      },
+      "artifacts_sha256": {
+        "locust.conf": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "manifest.json": "11fbb35df2fcc0ec7a93dd751b8b4ef79975a864010e03921c7ac9fc3ae872a6",
+        "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "result.json": "7cc4a97e505073e65082799f1d2532a99cf70a4a2771fabdb22a8c56021bb21d",
+        "locustfile.py": "17d7303d2285351c305ec9f04d1d93df4ea5a82ea092280421676c9355ac9e4c"
+      }
+    },
+    {
+      "engine": "locust",
+      "case": "assertion_failure",
+      "requests": 2,
+      "failed": 2,
+      "ground_truth": {
+        "received": 2,
+        "completed": 2,
+        "failed": 0
+      },
+      "verification": {
+        "received": 2,
+        "matched": 2,
+        "mismatched": 0
+      },
+      "artifacts_sha256": {
+        "locust.conf": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "manifest.json": "c4884a563b065ad24ed5b5c079ac99f36c92d126564ea1b87776a8defa86f3fd",
+        "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "result.json": "83033d9e6a6466ca47ad59acca214e19b32f63621161881af5c89ea7438ab952",
+        "locustfile.py": "9346714e60874a21a740a58793b0c3a08001bf8a592deebe283cb893e62b4d7b"
+      }
+    }
+  ],
+  "limitations": [
+    "finite single-user only",
+    "no capacity certification",
+    "no production secret or distributed execution"
+  ]
+}

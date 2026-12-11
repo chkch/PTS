@@ -3,6 +3,7 @@ package mockhttp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -75,5 +76,47 @@ func TestSlowHonorsCancellation(t *testing.T) {
 	case <-done:
 	case <-time.After(300 * time.Millisecond):
 		t.Fatal("request cancellation not honored")
+	}
+}
+
+func TestVerifyMatchesRequestContentWithoutEcho(t *testing.T) {
+	h := NewHandler()
+	req := httptest.NewRequest("POST", "/v1/verify/first?namespace=verify&account=private-row", strings.NewReader(`{"account":"private-row"}`))
+	req.Header.Set("Authorization", "Bearer private-token")
+	req.Header.Set("Content-Type", "application/json")
+	digest := requestDigest(req.Method, req.URL.RequestURI(), req.Header,
+		[]byte(`{"account":"private-row"}`))
+	registered := call(h, "POST", "/__admin/expect?namespace=verify", fmt.Sprintf(`{"digests":["%s"]}`, digest))
+	if registered.Code != 200 {
+		t.Fatalf("register %d", registered.Code)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 200 || strings.Contains(w.Body.String(), "private") {
+		t.Fatalf("wire mismatch or data echo: %d %s", w.Code, w.Body.String())
+	}
+	stats := call(h, "GET", "/__admin/verification?namespace=verify", "")
+	if !strings.Contains(stats.Body.String(), `"matched":1`) {
+		t.Fatal(stats.Body.String())
+	}
+	w = call(h, "POST", "/v1/verify/second?namespace=verify", "wrong")
+	if w.Code != 400 {
+		t.Fatalf("unexpected verify status %d", w.Code)
+	}
+}
+
+func TestVerifyRejectsInvalidFixtureSignatureEvenWhenDigestMatches(t *testing.T) {
+	h := NewHandler()
+	req := httptest.NewRequest("POST", "/v1/verify?namespace=signed", strings.NewReader(`{"n":1}`))
+	req.Header.Set("Authorization", "Bearer private")
+	req.Header.Set("X-Fixture-Signature", "incorrect")
+	digest := requestDigest(req.Method, req.URL.RequestURI(), req.Header, []byte(`{"n":1}`))
+	if w := call(h, "POST", "/__admin/expect?namespace=signed", fmt.Sprintf(`{"digests":["%s"]}`, digest)); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 400 || strings.Contains(w.Body.String(), "private") {
+		t.Fatal(w.Code, w.Body.String())
 	}
 }
