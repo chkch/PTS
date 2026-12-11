@@ -95,7 +95,20 @@ def compose_dataset(
     limits: DatasetLimits | None = None,
 ) -> ParsedDataset:
     """Materialize a bounded JSONL dataset with one result row per base row."""
-    limits = limits or DatasetLimits()
+    content, definition = _materialize_dataset(
+        base, inputs, dataset_id=dataset_id, version=version, limits=limits or DatasetLimits()
+    )
+    return parse_dataset(content, definition, limits)
+
+
+def _materialize_dataset(
+    base: ParsedDataset,
+    inputs: tuple[tuple[ParsedDataset, RowAlignment | KeyJoin], ...],
+    *,
+    dataset_id: str,
+    version: int,
+    limits: DatasetLimits,
+) -> tuple[bytes, DatasetDefinition]:
     project = base.metadata.ref.project_id
     if not inputs:
         raise DatasetError("DATASET_RELATION_REQUIRED")
@@ -149,4 +162,4 @@ def compose_dataset(
         content.extend(line)
         content.append(10)
 
-    return parse_dataset(bytes(content), definition, limits)
+    return bytes(content), definition
