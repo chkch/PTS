@@ -6,13 +6,13 @@
 - S005-A/B 已合并至 `main`。包含 Go Native Executor 的本地 TTL 与停流原型，以及固定延迟桶、批次键和保守水位契约。
 - S005-C 已合并至 `main`。PostgreSQL 原子预留宿主与节点额度、唯一数据行段和账户租约，并持久化 fencing、账户隔离状态与 Outbox 事件。[PR #7](https://github.com/chkch/PTS/pull/7)
 - S005-D 已合并至 `main`。Telemetry Ingest 接收 JSON/gzip 批次，ClickHouse 同步写入成功后返回 ACK，查询按逻辑批次键去重并检测同键异内容。[PR #8](https://github.com/chkch/PTS/pull/8)
-- S005-E 交付 Runner 指标上传与 SQLite 持久化队列。按批次数与正文大小限制积压，校验 ACK 后逐批清理，重启时保留原键补传。[S005-E 规格](../specs/005e-runner-spool/spec.md)
+- S005-E 交付 Runner 指标上传与 SQLite 持久化队列。按批次数与正文大小限制积压，校验 ACK 后逐批清理，重启时保留原键补传。[S005-E 规格](../specs/005e-runner-spool/spec.md) · [PR #9](https://github.com/chkch/PTS/pull/9)
 
 ## 验证结果
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
 - 合并前 GitHub CI 全部通过，PR #7 为 5 项，PR #8 为 6 项，覆盖 Linux/macOS Python、引擎冒烟回归以及相应数据库集成。[PR #7 检查](https://github.com/chkch/PTS/pull/7/checks) · [PR #8 检查](https://github.com/chkch/PTS/pull/8/checks)
-- S005-E 本地通过 367 项无数据库 Python 测试、9 项 ClickHouse 25.8.1.5101 集成测试，以及 Ruff 和 Python 构建。ClickHouse 验证覆盖写入后丢 ACK、重启补传和报表去重。
+- S005-E 本地通过 367 项无需外部数据库的 Python 测试、9 项 ClickHouse 25.8.1.5101 集成测试，以及 Ruff 和 Python 构建。ClickHouse 验证覆盖写入后丢 ACK、重启补传和报表去重。
 
 ## 待办
 
