@@ -424,6 +424,25 @@ class PostgresLeaseStore:
             )
             return tuple(_runner_lease(row) for row in rows)
 
+    def authorize_runner_telemetry(
+        self, runner_id: str, project_id: str, run_id: str, shards: set[tuple[str, int]]
+    ) -> None:
+        """Match all upload attempts against their original registered Runner."""
+        shard_ids, attempts = zip(*shards, strict=True)
+        with self._connect() as conn:
+            _require_registered(conn, runner_id)
+            owned = conn.execute(
+                """
+                SELECT count(*) AS owned FROM resource_leases l
+                JOIN unnest(%s::text[], %s::bigint[]) AS s(shard_id, attempt)
+                    ON (l.shard_id, l.attempt) = (s.shard_id, s.attempt)
+                WHERE l.node_id = %s AND l.project_id = %s AND l.run_id = %s
+                """,
+                (list(shard_ids), list(attempts), runner_id, project_id, run_id),
+            ).fetchone()
+            if owned["owned"] != len(shards):
+                raise LeaseError("RUNNER_TELEMETRY_LEASE_MISMATCH")
+
     def reserve(self, request: ReservationRequest) -> LeaseGrant:
         key = request.key
         if request.dataset and request.dataset.metadata.ref.project_id != key.project_id:

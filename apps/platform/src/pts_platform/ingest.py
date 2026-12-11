@@ -2,6 +2,7 @@
 
 import gzip
 import zlib
+from collections.abc import Callable
 from io import BytesIO
 from typing import Annotated
 
@@ -106,7 +107,12 @@ class TelemetryIngest:
         self._client.command(_CREATE)
 
     def accept(
-        self, scope: IngestScope, payload: bytes, *, encoding: str = "identity"
+        self,
+        scope: IngestScope,
+        payload: bytes,
+        *,
+        encoding: str = "identity",
+        authorize: Callable[[tuple[BatchKey, ...]], None] | None = None,
     ) -> tuple[BatchKey, ...]:
         unique: dict[BatchKey, str] = {}
         for batch in _decode(payload, encoding):
@@ -116,6 +122,9 @@ class TelemetryIngest:
             canonical = batch.model_dump_json()
             if unique.setdefault(key, canonical) != canonical:
                 raise IngestError("METRIC_BATCH_CONFLICT")
+        keys = tuple(unique)
+        if authorize is not None:
+            authorize(keys)
         rows = [
             (*[getattr(key, column) for column in _KEY_COLUMNS], canonical)
             for key, canonical in unique.items()
@@ -126,7 +135,7 @@ class TelemetryIngest:
             column_names=(*_KEY_COLUMNS, "payload"),
             settings={"async_insert": 0, "wait_end_of_query": 1},
         )
-        return tuple(unique)
+        return keys
 
     def report(
         self, scope: IngestScope, *, expected_producers: set[tuple[str, int]] | None = None

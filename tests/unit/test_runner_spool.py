@@ -186,3 +186,38 @@ def test_late_ack_preserves_new_local_record_and_other_batches(tmp_path):
 
     assert first.upload_once(delayed) == (key(),)
     assert first.upload_once(lambda *args, **kwargs: (key(), key(2))) == (key(), key(2))
+
+
+def test_timed_uploader_bounds_backoff_and_retries_same_batch(tmp_path, monkeypatch):
+    from threading import Event
+
+    import grpc
+    from pts_platform import telemetry_uploader
+
+    class Unavailable(grpc.RpcError):
+        def code(self):
+            return grpc.StatusCode.UNAVAILABLE
+
+    class RecordedStop(Event):
+        def wait(self, timeout=None):
+            delays.append(timeout)
+            if len(delays) == 5:
+                self.set()
+            return self.is_set()
+
+    spool = RunnerSpool(tmp_path / "runner.sqlite3")
+    spool.enqueue(batch())
+    delays = []
+    payloads = []
+
+    def attempt(scope, body, *, encoding):
+        payloads.append((scope, body, encoding))
+        if len(payloads) <= 4:
+            raise Unavailable()
+        return (key(),)
+
+    monkeypatch.setattr(telemetry_uploader.random, "uniform", lambda low, high: high)
+    telemetry_uploader.run_uploads(spool, attempt, RecordedStop(), interval=1, max_backoff=4)
+    assert delays == [1, 2, 4, 4, 1]
+    assert payloads == [payloads[0]] * 5
+    assert spool.upload_once(attempt) == ()
