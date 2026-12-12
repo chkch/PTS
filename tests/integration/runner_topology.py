@@ -10,6 +10,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from time import sleep, time
+from urllib.parse import quote, unquote
 
 
 def control_relay(bind, upstream, dropping, stopping=lambda: False):
@@ -33,8 +34,8 @@ def control_relay(bind, upstream, dropping, stopping=lambda: False):
 class Target(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/health":
-            node, attempt, token = self.path.removeprefix("/").split("/")
-            print(json.dumps([node, int(attempt), int(token), time()]), flush=True)
+            node, attempt, token, shard = self.path.removeprefix("/").split("/")
+            print(json.dumps([node, int(attempt), int(token), unquote(shard), time()]), flush=True)
         self.send_response(204)
         self.end_headers()
 
@@ -42,11 +43,12 @@ class Target(BaseHTTPRequestHandler):
         pass
 
 
-def workload(host, node, attempt, token):
+def workload(host, node, attempt, token, shard):
+    path = f"/{node}/{attempt}/{token}/{quote(shard, safe='')}"
     while True:
         connection = HTTPConnection(host, timeout=0.3)
         try:
-            connection.request("GET", f"/{node}/{attempt}/{token}")
+            connection.request("GET", path)
             connection.getresponse().read()
         except OSError:
             pass  # The target may still be starting.

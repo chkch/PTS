@@ -1481,7 +1481,7 @@ def test_native_container_deployment(db, container_deployment):
 @pytest.mark.parametrize("isolated_hosts", [False, True], ids=["routed", "isolated-hosts"])
 def test_native_routed_container_partition(db, container_deployment, isolated_hosts):
     import json
-    from contextlib import nullcontext
+    from contextlib import ExitStack, nullcontext
     from datetime import UTC, datetime
     from time import sleep, time
 
@@ -1491,9 +1491,9 @@ def test_native_routed_container_partition(db, container_deployment, isolated_ho
     store = deployment.store
     shard = "routed-partition"
 
-    def start(attempt, node):
-        reservation = request(shard, attempt=attempt, node=node, rows=1)
-        lease = store.reserve(reservation.model_copy(update={"ttl_seconds": 8}))
+    def start(attempt, node, *, shard_id=shard, ttl=8):
+        reservation = request(shard_id, attempt=attempt, node=node, rows=1)
+        lease = store.reserve(reservation.model_copy(update={"ttl_seconds": ttl}))
         while store.deliver_runner_command() != "empty":
             pass
         return lease
@@ -1501,10 +1501,30 @@ def test_native_routed_container_partition(db, container_deployment, isolated_ho
     def rows(target):
         return [json.loads(line) for line in docker("logs", target).splitlines()]
 
+    def identity(lease):
+        return [lease.node_id, lease.key.attempt, lease.fencing_token, lease.key.shard_id]
+
+    def assert_interleaved(target, outer, inner, *, after=0):
+        outer_identity, inner_identity = identity(outer), identity(inner)
+
+        def interleaved():
+            events = [row[:4] for row in rows(target) if row[4] > after]
+            positions = [index for index, event in enumerate(events) if event == outer_identity]
+            return (
+                len(positions) >= 2 and inner_identity in events[positions[0] + 1 : positions[-1]]
+            )
+
+        eventually(
+            f"Target did not observe overlapping traffic for {outer.key} and {inner.key}",
+            interleaved,
+        )
+
     def ready(container, runner, log, pids, target, lease):
         def acknowledged():
             assert runner.poll() is None, log.read_text()
-            return any(row[2] == lease.fencing_token for row in rows(target)) and query(
+            hits = [row for row in rows(target) if row[2] == lease.fencing_token]
+            assert all(row[:4] == identity(lease) for row in hits), hits
+            return bool(hits) and query(
                 db,
                 "SELECT c.acknowledged_at IS NOT NULL FROM runner_commands c "
                 "JOIN outbox_events e USING (event_id) "
@@ -1572,6 +1592,7 @@ def test_native_routed_container_partition(db, container_deployment, isolated_ho
         with (
             deployment.runner_container(network=edge, traffic=traffic) as primary,
             deployment.runner_container(node="n3", network=control, traffic=traffic) as standby,
+            ExitStack() as peer_workload,
         ):
             if isolated_hosts:
                 assert_isolated_hosts(
@@ -1587,6 +1608,21 @@ def test_native_routed_container_partition(db, container_deployment, isolated_ho
             route = "relay:50051"
             deployment.wait_gateway(primary, target=route)
             deployment.wait_gateway(standby, node="n3")
+            peer = None
+            if isolated_hosts:
+                peer = start(1, "n3", shard_id="parallel", ttl=25)
+                peer_runner, peer_log, peer_pids = peer_workload.enter_context(
+                    deployment.runner(
+                        "parallel",
+                        peer,
+                        target="gateway:50051",
+                        container=standby,
+                        work=deployment.standby_work,
+                        node="n3",
+                        workload_host="target:8080",
+                    )
+                )
+                ready(standby, peer_runner, peer_log, peer_pids, target, peer)
             first = start(1, "n1")
             with deployment.runner(
                 "routed",
@@ -1605,9 +1641,14 @@ def test_native_routed_container_partition(db, container_deployment, isolated_ho
                     assert deployment.probe_container(standby, node="n3") == "n3"
                     eventually(
                         "Target did not receive traffic during the control partition",
-                        lambda: any(row[3] > partition_started for row in rows(target)),
+                        lambda: any(
+                            row[:4] == identity(first) and row[4] > partition_started
+                            for row in rows(target)
+                        ),
                     )
                     reject_takeover(first, 2, "n3")
+                    if peer is not None:
+                        assert_interleaved(target, first, peer, after=partition_started)
                     if paused_runner is not None:
                         deadline = first.expires_at.timestamp()
                         stopped = float(
@@ -1652,6 +1693,14 @@ def test_native_routed_container_partition(db, container_deployment, isolated_ho
             assert close_events(first) == 1
             second = start(2, "n3")
             assert second.fencing_token > first.fencing_token
+            if peer is not None:
+                allocations = [lease.allocation for lease in (peer, first, second)]
+                assert all(allocation.dataset_ref == REF for allocation in allocations)
+                assert [(item.start_row, item.end_row) for item in allocations] == [
+                    (0, 1),
+                    (1, 2),
+                    (2, 3),
+                ]
             with deployment.runner(
                 "replacement",
                 second,
@@ -1662,6 +1711,13 @@ def test_native_routed_container_partition(db, container_deployment, isolated_ho
                 workload_host="target:8080",
             ) as (runner, log, pids):
                 ready(standby, runner, log, pids, target, second)
+                if peer is not None:
+                    assert_interleaved(target, second, peer)
+                    peer_runner.stdin.write("stop\n")
+                    peer_runner.stdin.flush()
+                    assert peer_runner.wait(timeout=5) == 0, peer_log.read_text()
+                    assert store.get(peer.key).status == "stopped"
+                    assert close_events(peer) == 1
                 docker("kill", standby)
                 assert runner.wait(timeout=5) != 0
                 stopped_at = time()
@@ -1689,17 +1745,10 @@ def test_native_routed_container_partition(db, container_deployment, isolated_ho
             assert close_events(second) == 0
 
         events = rows(target)
-        old_times = [
-            stamp
-            for node, attempt, token, stamp in events
-            if (node, attempt, token) == ("n1", 1, first.fencing_token)
-        ]
-        new_times = [
-            stamp
-            for node, attempt, token, stamp in events
-            if (node, attempt, token) == ("n3", 2, second.fencing_token)
-        ]
-        assert len(old_times) + len(new_times) == len(events)
+        old_times = [row[4] for row in events if row[:4] == identity(first)]
+        new_times = [row[4] for row in events if row[:4] == identity(second)]
+        peer_times = [row[4] for row in events if peer is not None and row[:4] == identity(peer)]
+        assert len(old_times) + len(new_times) + len(peer_times) == len(events)
         assert partition_started < max(old_times) <= first.expires_at.timestamp() + 0.5
         assert max(old_times) < min(new_times) <= max(new_times) <= stopped_at + 0.5
         last_request_ms = (max(old_times) - first.expires_at.timestamp()) * 1000
@@ -1709,3 +1758,8 @@ def test_native_routed_container_partition(db, container_deployment, isolated_ho
             f"last old-attempt request: {last_request_ms:.1f}ms "
             "relative to deadline"
         )
+        if peer is not None:
+            takeover_ms = (min(new_times) - max(old_times)) * 1000
+            print(
+                f"mixed-shard takeover gap: {takeover_ms:.1f}ms, peer requests: {len(peer_times)}"
+            )

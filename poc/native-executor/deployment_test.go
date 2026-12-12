@@ -23,7 +23,7 @@ func TestDeploymentRunnerProcess(t *testing.T) {
 	}
 	var config struct {
 		Target, ServerCA, Certificate, Key, Root, Supervisor, PIDs string
-		Node, WorkloadHost                                         string
+		Node, WorkloadHost, Shard                                  string
 		Token, Revision, Attempt                                   uint64
 		Deadline                                                   time.Time
 	}
@@ -77,7 +77,8 @@ func TestDeploymentRunnerProcess(t *testing.T) {
 	child := []string{"sleep", "30"}
 	if config.WorkloadHost != "" {
 		child = []string{"python", "/runner/runner_topology.py", "workload", config.WorkloadHost,
-			config.Node, strconv.FormatUint(config.Attempt, 10), strconv.FormatUint(config.Token, 10)}
+			config.Node, strconv.FormatUint(config.Attempt, 10), strconv.FormatUint(config.Token, 10),
+			config.Shard}
 	}
 	args := append([]string{"-c",
 		`trap '' TERM; pids=$1; shift; "$@" & p=$!; printf '%s %s' "$$" "$p" > "$pids"; wait "$p"`,
