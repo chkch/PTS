@@ -58,16 +58,17 @@ type Status struct {
 }
 
 type run struct {
-	mu        sync.Mutex
-	spec      Spec
-	status    Status
-	cmd       *exec.Cmd
-	watch     *supervisedProcess
-	dataset   *DatasetReader
-	input     *os.File
-	inputDone <-chan datasetDelivery
-	wake      chan struct{}
-	done      chan struct{}
+	mu         sync.Mutex
+	spec       Spec
+	status     Status
+	cmd        *exec.Cmd
+	watch      *supervisedProcess
+	dataset    *DatasetReader
+	input      *os.File
+	inputDone  <-chan datasetDelivery
+	cancelPlan context.CancelFunc
+	wake       chan struct{}
+	done       chan struct{}
 }
 
 type Executor struct {
@@ -351,6 +352,9 @@ func (e *Executor) RenewLease(id string, token, revision uint64, deadline time.T
 	if token != r.status.FencingToken || revision <= r.status.Revision {
 		return ErrStale
 	}
+	if r.cancelPlan != nil {
+		return ErrUnsupported
+	}
 	if r.status.State != Running || !time.Now().Before(r.status.LeaseDeadline) {
 		return ErrTerminal
 	}
@@ -393,7 +397,11 @@ func (e *Executor) Stop(ctx context.Context, id string, token uint64) error {
 		return nil
 	case Running:
 		r.status.State = Stopped
-		go r.terminate()
+		if r.cancelPlan != nil {
+			r.cancelPlan()
+		} else {
+			go r.terminate()
+		}
 	case Completed, Failed, Stopped, Expired:
 	default:
 		r.mu.Unlock()

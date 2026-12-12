@@ -91,6 +91,7 @@ def _runner_lease(row: DictRow) -> RunnerLease:
         fencing_token=row["fencing_token"],
         revision=row["revision"],
         expires_at=row["expires_at"],
+        stop_requested=row.get("stop_requested", False),
     )
 
 
@@ -128,7 +129,7 @@ def _grant(conn: Connection[DictRow], row: DictRow) -> LeaseGrant:
         )
     )
     return LeaseGrant(
-        **lease.model_dump(),
+        **lease.model_dump(exclude={"stop_requested"}),
         node_id=row["node_id"],
         status=row["status"],
         allocation=_allocation(lease.key, interval) if interval is not None else None,
@@ -840,7 +841,8 @@ class PostgresLeaseStore:
             _require_registered(conn, runner_id)
             rows = conn.execute(
                 """
-                SELECT project_id, run_id, shard_id, attempt, fencing_token, revision, expires_at
+                SELECT project_id, run_id, shard_id, attempt, fencing_token, revision,
+                       expires_at, stop_requested
                 FROM resource_leases
                 WHERE node_id = %s AND status = 'active' AND fencing_token > %s
                 ORDER BY fencing_token LIMIT %s

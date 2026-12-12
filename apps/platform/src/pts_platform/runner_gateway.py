@@ -75,6 +75,7 @@ def _open_lease(lease: RunnerLease) -> wire.OpenLease:
         key=wire.LeaseKey(**lease.key.model_dump()),
         fencing_token=lease.fencing_token,
         revision=lease.revision,
+        stop_requested=lease.stop_requested,
     )
     item.expires_at.FromDatetime(lease.expires_at)
     return item

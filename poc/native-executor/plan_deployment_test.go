@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/chkch/PTS/poc/native-executor/runnerpb"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -67,6 +68,48 @@ func TestFormalPlanDeploymentRunner(t *testing.T) {
 	registration := &runnerpb.RegisterRequest{NodeId: "n", NodeName: "n", AgentVersion: "test"}
 	targets := map[string][]netip.AddrPort{config.Origin: {netip.MustParseAddrPort(config.Endpoint)}}
 	called := false
+	loopback := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	switch config.Result {
+	case "lifecycle", "stop_pending", "workload_failure", "deadline", "disconnect", "restart":
+		preparer, err := NewPlanPreparer(config.Python)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = gateway.FollowPlanCommands(ctx, local, registration, targets,
+			func(ctx context.Context, command *runnerpb.RunnerCommand, target *TargetClient) error {
+				target.lookup = loopback
+				return local.runPreparedPlan(ctx, command, target, preparer)
+			})
+		if (config.Result == "deadline" && errors.Is(err, context.DeadlineExceeded)) ||
+			(config.Result == "disconnect" && grpcstatus.Code(err) == codes.Unavailable) {
+			if config.Result == "disconnect" {
+				ready, cancel := context.WithTimeout(ctx, 5*time.Second)
+				_, readyErr := gateway.client.Register(ready, registration, grpc.WaitForReady(true))
+				cancel()
+				if readyErr != nil {
+					t.Fatal(readyErr)
+				}
+				// A fresh session reconciles before receiving any replay.
+				err = gateway.FollowPreparedPlans(ctx, local, registration, targets, preparer)
+				if !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+				return
+			}
+			reconnect, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if err := gateway.Reconcile(reconnect, local, registration); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("formal workload session: %v", err)
+		}
+		return
+	}
 	err = gateway.FollowPlanCommands(ctx, local, registration, targets,
 		func(bounded context.Context, command *runnerpb.RunnerCommand, target *TargetClient) error {
 			called = true
@@ -76,9 +119,7 @@ func TestFormalPlanDeploymentRunner(t *testing.T) {
 				return errors.New("incorrect plan or allocated dataset")
 			}
 			// Supply a controlled DNS answer without altering the host resolver.
-			target.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
-				return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
-			}
+			target.lookup = loopback
 			if config.Result == "rendered" {
 				preparer, err := NewPlanPreparer(config.Python)
 				if err != nil {

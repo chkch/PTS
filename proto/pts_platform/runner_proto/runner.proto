@@ -39,6 +39,7 @@ message OpenLease {
   int64 fencing_token = 2;
   int64 revision = 3;
   google.protobuf.Timestamp expires_at = 4;
+  bool stop_requested = 5;
 }
 
 message ListOpenLeasesRequest {
