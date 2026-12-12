@@ -55,6 +55,24 @@ def workload(host, node, attempt, token):
         sleep(0.05)
 
 
+def observe_stop(runner, deadline, *workload_pids):
+    def state(pid):
+        with suppress(FileNotFoundError, ProcessLookupError):
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            return stat.rsplit(")", 1)[1].split()[0]
+        return None
+
+    deadline = float(deadline)
+    while time() <= deadline + 0.5:
+        states = [state(pid) for pid in workload_pids]
+        assert state(runner) == "T", "Go Runner is no longer paused"
+        if all(status in {None, "Z"} for status in states):
+            print(time())
+            return
+        sleep(0.005)
+    raise AssertionError("Workload was still running at the hard TTL observation limit")
+
+
 if __name__ == "__main__":
     mode, *args = sys.argv[1:]
     if mode == "relay":
@@ -67,5 +85,7 @@ if __name__ == "__main__":
             server.serve_forever()
     elif mode == "workload":
         workload(*args)
+    elif mode == "observe-stop":
+        observe_stop(*args)
     else:
         raise ValueError(f"unknown topology fixture: {mode}")

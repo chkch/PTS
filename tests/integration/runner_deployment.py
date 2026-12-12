@@ -319,18 +319,21 @@ class ContainerDeployment(Deployment):
             shutil.copy2(script, directory)
 
     @contextmanager
-    def routed_topology(self, fixture_image):
+    def routed_topology(self, fixture_image, *, isolated_hosts=False):
         with ExitStack() as cleanup:
             networks = []
-            for role in ("edge", "traffic"):
-                network = docker("network", "create", "--internal", f"pts-{role}-{uuid4().hex}")
+            roles = ("edge", "traffic", "control") if isolated_hosts else ("edge", "traffic")
+            for role in roles:
+                network = f"pts-{role}-{uuid4().hex}"
+                docker("network", "create", "--internal", network)
                 cleanup.callback(docker, "network", "rm", network)
                 networks.append(network)
-            edge, traffic = networks
+            edge, traffic, *isolated = networks
+            control = isolated[0] if isolated else self.network
             relay = cleanup.enter_context(
                 deployment_container(
                     "--network",
-                    self.network,
+                    control,
                     "--network",
                     f"name={edge},alias=relay",
                     fixture_image,
@@ -353,15 +356,17 @@ class ContainerDeployment(Deployment):
                     files=self.fixture,
                 )
             )
-            yield edge, traffic, relay, target
+            yield edge, traffic, control, relay, target
 
     @contextmanager
-    def gateway(self):
+    def gateway(self, *, control_network=None):
+        networks = ("--network", self.network)
+        if control_network:
+            networks += ("--network", f"name={control_network},alias=gateway")
+        else:
+            networks += ("--network-alias", "gateway")
         with deployment_container(
-            "--network",
-            self.network,
-            "--network-alias",
-            "gateway",
+            *networks,
             "-e",
             "PTS_POSTGRES_DSN",
             self.image,
@@ -446,6 +451,20 @@ with grpc.secure_channel(target, credentials, options) as channel:
             yield
         finally:
             docker("network", "connect", self.network, runner)
+
+    @staticmethod
+    @contextmanager
+    def paused_runner(container, log):
+        pid = next(
+            line.split()[2]
+            for line in log.read_text().splitlines()
+            if line.startswith("fixture runner-pid ")
+        )
+        docker("exec", container, "kill", "-STOP", pid)
+        try:
+            yield pid
+        finally:
+            docker("exec", container, "kill", "-CONT", pid)
 
     @staticmethod
     def workload_pids(container, pids):

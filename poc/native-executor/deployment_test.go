@@ -92,6 +92,7 @@ func TestDeploymentRunnerProcess(t *testing.T) {
 	if err := local.Start(id, config.Token); err != nil {
 		t.Fatal(err)
 	}
+	fmt.Printf("fixture runner-pid %d\n", os.Getpid())
 	gateway := connect()
 	defer gateway.Close()
 	go func() {
