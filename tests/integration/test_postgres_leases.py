@@ -821,8 +821,11 @@ def test_dataset_commands_filter_expiry_before_and_after_delivery(db):
         staged.fencing_token,
         closed.fencing_token,
     ]
+    _, pending_close = store.list_runner_commands("n1")
     query(db, expire_sql, (staged.fencing_token,))
     store.confirm_runner_stopped("n1", closed.key, closed.fencing_token)
+    with pytest.raises(LeaseError, match="RUNNER_COMMAND_STALE"):
+        store.ack_runner_command("n1", pending_close.command_id)
     assert store.list_runner_commands("n1") == ()
     assert store.deliver_runner_command() == "delivered"
     (closure,) = store.list_runner_commands("n1")
@@ -938,7 +941,8 @@ def test_runner_control_stream_replays_until_authenticated_ack(db, tmp_path, mon
     monkeypatch.setattr(runner_gateway, "MAX_CONTROL_STREAMS", 1)
     ca, root, pair = certificates(tmp_path)
     store = PostgresLeaseStore(db)
-    dataset = store.reserve(request("dataset", rows=1, read_policy=ReadPolicy()))
+    policy = ReadPolicy(mode="unique", exhaustion="stop_chain", order="random", seed=-(2**120))
+    dataset = store.reserve(request("dataset", rows=1, read_policy=policy))
     first = store.reserve(request())
     second = store.reserve(request("s2"))
     peer = store.reserve(request("s3", node="n2"))
@@ -958,6 +962,9 @@ def test_runner_control_stream_replays_until_authenticated_ack(db, tmp_path, mon
     )
     server.start()
     ready = wire.RunnerEvent(ready=Empty())
+    capable = wire.RunnerEvent(
+        ready=Empty(), capabilities=[wire.RUNNER_CAPABILITY_DATASET_INPUT_V1]
+    )
 
     def secure(node):
         return grpc.secure_channel(
@@ -977,8 +984,10 @@ def test_runner_control_stream_replays_until_authenticated_ack(db, tmp_path, mon
                     wire.RegisterRequest(node_id=node, node_name=node, agent_version="1"), timeout=3
                 )
 
-            peer_stream = b.Connect(iter((ready,)), timeout=5)
-            assert next(peer_stream).lease.fencing_token == peer.fencing_token
+            peer_stream = b.Connect(iter((capable,)), timeout=5)
+            peer_notice = next(peer_stream)
+            assert peer_notice.lease.fencing_token == peer.fencing_token
+            assert not peer_notice.HasField("dataset_input")
             assert list(peer_stream) == []
             dataset_cmd, first_cmd, second_cmd = store.list_runner_commands("n1")
             assert dataset_cmd.lease.fencing_token == dataset.fencing_token
@@ -987,7 +996,7 @@ def test_runner_control_stream_replays_until_authenticated_ack(db, tmp_path, mon
 
             def wrong():
                 yield ready
-                yield wire.RunnerEvent(ack_command_id=second_id)
+                yield wire.RunnerEvent(ack_command_id=dataset_cmd.command_id)
 
             stream = a.Connect(wrong(), timeout=5)
             original = next(stream)
@@ -1001,6 +1010,7 @@ def test_runner_control_stream_replays_until_authenticated_ack(db, tmp_path, mon
 
             stream = a.Connect(iter((ready,)), timeout=5)
             assert next(stream) == original
+            assert not original.HasField("dataset_input")
             assert list(stream) == []
             assert [item.command_id for item in store.list_runner_commands("n1")] == [
                 dataset_cmd.command_id,
@@ -1030,9 +1040,65 @@ def test_runner_control_stream_replays_until_authenticated_ack(db, tmp_path, mon
                     dataset_cmd.command_id,
                     second_id,
                 ]
+                awaiting_ack.set()
+                assert list(stream) == []
             finally:
                 stream.cancel()
                 awaiting_ack.set()
+            stream = a.Connect(iter((capable,)), timeout=5)
+            delivered = next(stream)
+            assert list(stream) == []
+            assert delivered.command_id == dataset_cmd.command_id
+            assert delivered.lease.fencing_token == dataset.fencing_token
+            assert delivered.dataset_input == wire.DatasetInput(
+                ref=wire.DatasetReference(**REF.model_dump()),
+                start_row=dataset.allocation.start_row,
+                end_row=dataset.allocation.end_row,
+                read_policy=wire.DatasetReadPolicy(
+                    mode="unique", exhaustion="stop_chain", order="random", seed=str(policy.seed)
+                ),
+            )
+
+            renewed = store.renew(dataset.key, dataset.fencing_token, revision=1, ttl_seconds=30)
+
+            def late_ack():
+                yield capable
+                expire.wait(5)
+                yield wire.RunnerEvent(ack_command_id=dataset_cmd.command_id)
+
+            expire = Event()
+            stream = a.Connect(late_ack(), timeout=5)
+            try:
+                replay = next(stream)
+                assert replay.command_id == delivered.command_id
+                assert replay.dataset_input == delivered.dataset_input
+                assert replay.lease.revision == 1
+                assert replay.lease.expires_at.ToDatetime(tzinfo=renewed.expires_at.tzinfo) == (
+                    renewed.expires_at
+                )
+                query(
+                    db,
+                    "UPDATE resource_leases SET expires_at = clock_timestamp() "
+                    "WHERE fencing_token = %s RETURNING fencing_token",
+                    (dataset.fencing_token,),
+                )
+                expire.set()
+                with pytest.raises(grpc.RpcError) as exc:
+                    next(stream)
+                assert exc.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+                assert exc.value.details() == "RUNNER_COMMAND_STALE"
+                assert query(
+                    db,
+                    "SELECT acknowledged_at FROM runner_commands WHERE event_id = %s",
+                    (dataset_cmd.command_id,),
+                ) == [(None,)]
+            finally:
+                stream.cancel()
+                expire.set()
+            stream = a.Connect(iter((capable,)), timeout=5)
+            assert next(stream).command_id == second_id
+            assert list(stream) == []
+
     finally:
         server.stop(0).wait()
 
@@ -1153,6 +1219,63 @@ def test_telemetry_gateway_authorizes_and_replays_through_storage_faults(db, tmp
                 )
         finally:
             server.stop(0).wait()
+
+
+def test_native_runner_receives_dataset_and_acks_replay(db, tmp_path):
+    import json
+
+    from runner_deployment import Deployment, eventually
+
+    go = os.getenv("PTS_TEST_GO")
+    if not go:
+        pytest.skip("PTS_TEST_GO is required for the native deployment regression")
+    store = PostgresLeaseStore(db)
+    deployment = Deployment(go, ROOT / "poc/native-executor", tmp_path, store)
+    seed = 2**120
+    grant = store.reserve(
+        request("dataset", rows=2, read_policy=ReadPolicy(order="random", seed=seed)).model_copy(
+            update={"ttl_seconds": 20}
+        )
+    )
+    assert store.deliver_runner_command() == "delivered"
+
+    with deployment.gateway(), deployment.runner("dataset", dataset=True) as (runner, log, _):
+
+        def acknowledged():
+            assert runner.poll() is None, log.read_text(encoding="utf-8")
+            return query(
+                db, "SELECT event_id FROM runner_commands WHERE acknowledged_at IS NOT NULL"
+            )
+
+        [(command_id,)] = eventually("Go Runner did not ACK the dataset replay", acknowledged)
+        commands = [
+            json.loads(line.removeprefix("dataset command "))
+            for line in log.read_text(encoding="utf-8").splitlines()
+            if line.startswith("dataset command ")
+        ]
+        assert len(commands) == 2
+        assert commands[0] == commands[1]
+        command = commands[0]
+        assert command["commandId"] == str(command_id)
+        assert command["lease"]["fencingToken"] == str(grant.fencing_token)
+        assert command["lease"]["key"]["shardId"] == grant.key.shard_id
+        assert command["datasetInput"] == {
+            "ref": {
+                "projectId": REF.project_id,
+                "datasetId": REF.dataset_id,
+                "version": str(REF.version),
+                "contentSha256": REF.content_sha256,
+                "schemaSha256": REF.schema_sha256,
+            },
+            "endRow": str(grant.allocation.end_row),
+            "readPolicy": {
+                "mode": "unique",
+                "exhaustion": "stop_run",
+                "order": "random",
+                "seed": str(seed),
+            },
+        }
+        assert store.get(grant.key).status == "active"
 
 
 def test_native_deployment_stops_and_reconciles(db, tmp_path):

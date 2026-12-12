@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 
 	"github.com/chkch/PTS/poc/native-executor/runnerpb"
 	"google.golang.org/grpc"
@@ -120,6 +121,26 @@ func (g *RunnerGateway) confirmKnownStop(
 func (g *RunnerGateway) FollowCommands(
 	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
 ) error {
+	return g.followCommands(ctx, local, registration, nil)
+}
+
+// FollowDatasetCommands also receives P04 reservations. The handler must honor
+// its lease-bounded context and handle replay of the same command ID and fence.
+// Returning nil acknowledges receipt. A handler error ends the current stream.
+func (g *RunnerGateway) FollowDatasetCommands(
+	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
+	handle func(context.Context, *runnerpb.RunnerCommand) error,
+) error {
+	if handle == nil {
+		return ErrInvalid
+	}
+	return g.followCommands(ctx, local, registration, handle)
+}
+
+func (g *RunnerGateway) followCommands(
+	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
+	handle func(context.Context, *runnerpb.RunnerCommand) error,
+) error {
 	if err := g.Reconcile(ctx, local, registration); err != nil {
 		return err
 	}
@@ -129,9 +150,11 @@ func (g *RunnerGateway) FollowCommands(
 	if err != nil {
 		return fmt.Errorf("open Runner control stream: %w", err)
 	}
-	if err := stream.Send(&runnerpb.RunnerEvent{
-		Event: &runnerpb.RunnerEvent_Ready{Ready: &emptypb.Empty{}},
-	}); err != nil {
+	ready := &runnerpb.RunnerEvent{Event: &runnerpb.RunnerEvent_Ready{Ready: &emptypb.Empty{}}}
+	if handle != nil {
+		ready.Capabilities = []runnerpb.RunnerCapability{runnerpb.RunnerCapability_RUNNER_CAPABILITY_DATASET_INPUT_V1}
+	}
+	if err := stream.Send(ready); err != nil {
 		return fmt.Errorf("open Runner control session: %w", err)
 	}
 
@@ -143,13 +166,23 @@ func (g *RunnerGateway) FollowCommands(
 		if err != nil {
 			return fmt.Errorf("receive Runner command: %w", err)
 		}
-		if err := g.applyCommand(session, local, command); err != nil {
-			return fmt.Errorf("apply Runner command %d: %w", command.GetCommandId(), err)
+		id := command.GetCommandId()
+		commandLease := command.GetLease()
+		if id <= 0 || commandLease.GetKey() == nil || commandLease.GetFencingToken() <= 0 {
+			return errors.New("invalid Runner command")
+		}
+		if command.GetDatasetInput() != nil {
+			err = handleDatasetCommand(session, command, handle)
+		} else {
+			err = g.applyCommand(session, local, command)
+		}
+		if err != nil {
+			return fmt.Errorf("apply Runner command %d: %w", id, err)
 		}
 		if err := stream.Send(&runnerpb.RunnerEvent{
-			Event: &runnerpb.RunnerEvent_AckCommandId{AckCommandId: command.GetCommandId()},
+			Event: &runnerpb.RunnerEvent_AckCommandId{AckCommandId: id},
 		}); err != nil {
-			return fmt.Errorf("acknowledge Runner command %d: %w", command.GetCommandId(), err)
+			return fmt.Errorf("acknowledge Runner command %d: %w", id, err)
 		}
 	}
 }
@@ -158,9 +191,6 @@ func (g *RunnerGateway) applyCommand(
 	ctx context.Context, local *Executor, command *runnerpb.RunnerCommand,
 ) error {
 	lease := command.GetLease()
-	if command.GetCommandId() <= 0 || lease.GetKey() == nil || lease.GetFencingToken() <= 0 {
-		return errors.New("invalid Runner command")
-	}
 	switch command.GetNoticeType() {
 	case runnerpb.LeaseNoticeType_LEASE_NOTICE_TYPE_RESERVED:
 		return g.confirmKnownStop(ctx, local, lease)
@@ -173,4 +203,47 @@ func (g *RunnerGateway) applyCommand(
 	default:
 		return errors.New("unknown Runner command type")
 	}
+}
+
+var (
+	datasetDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	datasetSeed   = regexp.MustCompile(`^(0|-?[1-9][0-9]*)$`)
+)
+
+func handleDatasetCommand(
+	ctx context.Context, command *runnerpb.RunnerCommand,
+	handle func(context.Context, *runnerpb.RunnerCommand) error,
+) error {
+	if handle == nil {
+		return errors.New("dataset command requires an advertised handler")
+	}
+	lease := command.GetLease()
+	key := lease.GetKey()
+	deadline := lease.GetExpiresAt()
+	input := command.GetDatasetInput()
+	ref := input.GetRef()
+	if command.GetNoticeType() != runnerpb.LeaseNoticeType_LEASE_NOTICE_TYPE_RESERVED ||
+		key.GetProjectId() == "" || key.GetRunId() == "" || key.GetShardId() == "" ||
+		key.GetAttempt() <= 0 || lease.GetRevision() < 0 || deadline.CheckValid() != nil ||
+		ref.GetProjectId() != key.GetProjectId() || ref.GetDatasetId() == "" || ref.GetVersion() <= 0 ||
+		!datasetDigest.MatchString(ref.GetContentSha256()) || !datasetDigest.MatchString(ref.GetSchemaSha256()) ||
+		input.GetStartRow() < 0 || input.GetEndRow() <= input.GetStartRow() {
+		return errors.New("invalid dataset reservation")
+	}
+	policy := input.GetReadPolicy()
+	if policy.GetMode() != "unique" ||
+		(policy.GetExhaustion() != "stop_run" && policy.GetExhaustion() != "stop_chain") ||
+		(policy.GetOrder() != "sequential" && policy.GetOrder() != "random") ||
+		(policy.Seed != nil && (policy.GetOrder() != "random" || !datasetSeed.MatchString(policy.GetSeed()))) {
+		return errors.New("invalid dataset read policy")
+	}
+	bounded, cancel := context.WithDeadline(ctx, deadline.AsTime())
+	defer cancel()
+	if err := bounded.Err(); err != nil {
+		return err
+	}
+	if err := handle(bounded, command); err != nil {
+		return err
+	}
+	return bounded.Err()
 }
