@@ -73,6 +73,8 @@
 
 - B01 / P04 交付正式 Runner 工作负载生命周期。Runner 执行固定计划时保留逐连接授权，在等待 ACK 期间按租约停流标志取消工作，并对账完成、耗尽和故障。重启沿用原执行目录，旧 fencing token 的领取记录阻止再次发流。[生命周期规格](../specs/b01-p04-formal-runner-lifecycle/spec.md)
 
+- P15 / P16 交付跨主机脱敏证据清单和离线预检入口，覆盖部署版本、独立主机与拓扑、授权目标、正常停流与硬截止、重连对账和旧 token 隔离。指定部署的齐全清单进入人工复核，单机模拟留作对照。[跨主机脱敏清单与离线预检](../specs/p15-p16-offline-evidence/spec.md)
+
 ## 验证结果
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
@@ -148,6 +150,8 @@
 
 - B01 / P04 在 Linux AMD64 回环 Mock 上叠加 Runner 暂停与 mTLS Gateway 断线，使用 PostgreSQL 17.12 和 Go `FollowPreparedPlans` 验证。原回归调用方在先收到租约截止错误时未重连。修正回归入口后，Mock 在截止后 500 毫秒内收到 EOF，专属进程组停止。Gateway 离线时旧租约仍打开、无 ACK，同分片后继 attempt 被拒。新会话对账只关闭一次且无耗尽结果，Mock 只收到首行。后继 token 递增，旧连接授权和用旧 token 确认后继停流均被拒。隔离副本将监督截止推迟 2 秒后，回归按预期在 EOF 断言处失败。[正式工作负载规格](../specs/b01-p04-formal-runner-lifecycle/spec.md)
 
+- P15 / P16 从命令行执行 26 项预检契约。实现前因入口缺失失败，实现后全部通过，覆盖各必填字段、单机模拟、主机代号相同、畸形或重复字段及错误输出脱敏。默认 Python 回归 489 项通过、108 项缺少数据库配置的集成用例跳过。Ruff 和 Python 构建通过。
+
 ## 待办
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
@@ -156,4 +160,4 @@
 
 ## 下一轮入口
 
-从最新 `main` 确认正式 HTTP 叠加故障回归已合并。指定非生产部署可用后，在独立 Runner 和 Gateway 主机复测并采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 整栈验收。[验收追踪](V1.2-traceability.md)
+指定非生产部署及授权目标确认后，在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据。按清单填写脱敏代号，用 `python3 scripts/runner-evidence-preflight.py <清单.json>` 预检，再复核证据并推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 整栈验收。[跨主机脱敏清单与离线预检](../specs/p15-p16-offline-evidence/spec.md) · [验收追踪](V1.2-traceability.md)
