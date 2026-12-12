@@ -116,8 +116,11 @@ class Deployment:
                 {
                     "Target": target or f"127.0.0.1:{self.port if port is None else port}",
                     "ServerCA": str(runtime / "gateway-ca.pem"),
-                    "Certificate": str(runtime / "issued.pem"),
-                    "Key": str(runtime / "runner.key") if container else str(runtime / "n1.key"),
+                    "Certificate": str(
+                        runtime
+                        / ("issued.pem" if container or node == "n1" else f"issued-{node}.pem")
+                    ),
+                    "Key": str(runtime / ("runner.key" if container else f"{node}.key")),
                     "Node": node,
                     "WorkloadHost": workload_host,
                     "Dataset": dataset,

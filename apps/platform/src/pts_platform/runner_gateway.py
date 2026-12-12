@@ -33,10 +33,20 @@ _LEASE_STATUS = {
     "RUNNER_NOT_REGISTERED": grpc.StatusCode.FAILED_PRECONDITION,
     "RUNNER_LEASE_MISMATCH": grpc.StatusCode.PERMISSION_DENIED,
     "STALE_FENCE": grpc.StatusCode.FAILED_PRECONDITION,
+    "DATASET_EXHAUSTION_MISMATCH": grpc.StatusCode.FAILED_PRECONDITION,
     "RUNNER_COMMAND_NOT_FOUND": grpc.StatusCode.NOT_FOUND,
     "RUNNER_COMMAND_STALE": grpc.StatusCode.FAILED_PRECONDITION,
 }
-_NOTICE = {"reserved": wire.LEASE_NOTICE_TYPE_RESERVED, "closed": wire.LEASE_NOTICE_TYPE_CLOSED}
+_NOTICE = {
+    "reserved": wire.LEASE_NOTICE_TYPE_RESERVED,
+    "closed": wire.LEASE_NOTICE_TYPE_CLOSED,
+    "stop_requested": wire.LEASE_NOTICE_TYPE_STOP_REQUESTED,
+}
+_EXHAUSTION = {
+    wire.DATASET_EXHAUSTION_UNSPECIFIED: None,
+    wire.DATASET_EXHAUSTION_STOP_RUN: "stop_run",
+    wire.DATASET_EXHAUSTION_STOP_CHAIN: "stop_chain",
+}
 
 
 @contextmanager
@@ -96,7 +106,11 @@ class _Gateway(rpc.RunnerGatewayServicer):
 
     def ConfirmStopped(self, request, context):
         node = self._identities.require_node(context)
-        if not request.HasField("key") or request.fencing_token <= 0:
+        if (
+            not request.HasField("key")
+            or request.fencing_token <= 0
+            or request.dataset_exhaustion not in _EXHAUSTION
+        ):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "INVALID_STOP_CONFIRMATION")
         with _ledger_errors(context):
             key = LeaseKey(
@@ -105,7 +119,9 @@ class _Gateway(rpc.RunnerGatewayServicer):
                 shard_id=request.key.shard_id,
                 attempt=request.key.attempt,
             )
-            self._store.confirm_runner_stopped(node, key, request.fencing_token)
+            self._store.confirm_runner_stopped(
+                node, key, request.fencing_token, exhaustion=_EXHAUSTION[request.dataset_exhaustion]
+            )
         return Empty()
 
     def Connect(self, request_iterator, context):
@@ -117,13 +133,17 @@ class _Gateway(rpc.RunnerGatewayServicer):
             if ready is None or not ready.HasField("ready"):
                 context.abort(grpc.StatusCode.INVALID_ARGUMENT, "RUNNER_CONTROL_READY_REQUIRED")
             dataset_capable = wire.RUNNER_CAPABILITY_DATASET_INPUT_V1 in ready.capabilities
+            stop_capable = wire.RUNNER_CAPABILITY_STOP_REQUEST_V1 in ready.capabilities
             done = Event()
             if not context.add_callback(done.set):
                 return
             with _ledger_errors(context):
                 while not done.is_set():
                     commands = self._store.list_runner_commands(
-                        node, limit=1, include_dataset_commands=dataset_capable
+                        node,
+                        limit=1,
+                        include_dataset_commands=dataset_capable,
+                        include_stop_requests=stop_capable,
                     )
                     if not commands:
                         done.wait(CONTROL_POLL_SECONDS)

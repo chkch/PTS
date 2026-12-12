@@ -10,7 +10,8 @@ import (
 var ErrLeaseUnconfirmed = errors.New("LEASE_STOP_UNCONFIRMED")
 
 type LeaseStopConfirmation struct {
-	FencingToken uint64 `json:"fencing_token"`
+	FencingToken      uint64 `json:"fencing_token"`
+	DatasetExhaustion string `json:"dataset_exhaustion,omitempty"`
 }
 
 func leaseRunID(token uint64) string {
@@ -57,10 +58,11 @@ func (e *Executor) ConfirmLeaseStopped(
 	switch status.State {
 	case Completed, Failed, Stopped, Expired:
 		// The state may become terminal before the process group is cleaned up.
-		if _, err := e.Wait(ctx, id); err != nil {
+		final, err := e.Wait(ctx, id)
+		if err != nil {
 			return LeaseStopConfirmation{}, err
 		}
-		return LeaseStopConfirmation{FencingToken: token}, nil
+		return LeaseStopConfirmation{FencingToken: token, DatasetExhaustion: final.DatasetExhaustion}, nil
 	default:
 		return LeaseStopConfirmation{}, ErrLeaseUnconfirmed
 	}

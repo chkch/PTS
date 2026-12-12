@@ -23,11 +23,61 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type DatasetExhaustion int32
+
+const (
+	DatasetExhaustion_DATASET_EXHAUSTION_UNSPECIFIED DatasetExhaustion = 0
+	DatasetExhaustion_DATASET_EXHAUSTION_STOP_RUN    DatasetExhaustion = 1
+	DatasetExhaustion_DATASET_EXHAUSTION_STOP_CHAIN  DatasetExhaustion = 2
+)
+
+// Enum value maps for DatasetExhaustion.
+var (
+	DatasetExhaustion_name = map[int32]string{
+		0: "DATASET_EXHAUSTION_UNSPECIFIED",
+		1: "DATASET_EXHAUSTION_STOP_RUN",
+		2: "DATASET_EXHAUSTION_STOP_CHAIN",
+	}
+	DatasetExhaustion_value = map[string]int32{
+		"DATASET_EXHAUSTION_UNSPECIFIED": 0,
+		"DATASET_EXHAUSTION_STOP_RUN":    1,
+		"DATASET_EXHAUSTION_STOP_CHAIN":  2,
+	}
+)
+
+func (x DatasetExhaustion) Enum() *DatasetExhaustion {
+	p := new(DatasetExhaustion)
+	*p = x
+	return p
+}
+
+func (x DatasetExhaustion) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DatasetExhaustion) Descriptor() protoreflect.EnumDescriptor {
+	return file_pts_platform_runner_proto_runner_proto_enumTypes[0].Descriptor()
+}
+
+func (DatasetExhaustion) Type() protoreflect.EnumType {
+	return &file_pts_platform_runner_proto_runner_proto_enumTypes[0]
+}
+
+func (x DatasetExhaustion) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DatasetExhaustion.Descriptor instead.
+func (DatasetExhaustion) EnumDescriptor() ([]byte, []int) {
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{0}
+}
+
 type RunnerCapability int32
 
 const (
 	RunnerCapability_RUNNER_CAPABILITY_UNSPECIFIED      RunnerCapability = 0
 	RunnerCapability_RUNNER_CAPABILITY_DATASET_INPUT_V1 RunnerCapability = 1
+	RunnerCapability_RUNNER_CAPABILITY_STOP_REQUEST_V1  RunnerCapability = 2
 )
 
 // Enum value maps for RunnerCapability.
@@ -35,10 +85,12 @@ var (
 	RunnerCapability_name = map[int32]string{
 		0: "RUNNER_CAPABILITY_UNSPECIFIED",
 		1: "RUNNER_CAPABILITY_DATASET_INPUT_V1",
+		2: "RUNNER_CAPABILITY_STOP_REQUEST_V1",
 	}
 	RunnerCapability_value = map[string]int32{
 		"RUNNER_CAPABILITY_UNSPECIFIED":      0,
 		"RUNNER_CAPABILITY_DATASET_INPUT_V1": 1,
+		"RUNNER_CAPABILITY_STOP_REQUEST_V1":  2,
 	}
 )
 
@@ -53,11 +105,11 @@ func (x RunnerCapability) String() string {
 }
 
 func (RunnerCapability) Descriptor() protoreflect.EnumDescriptor {
-	return file_pts_platform_runner_proto_runner_proto_enumTypes[0].Descriptor()
+	return file_pts_platform_runner_proto_runner_proto_enumTypes[1].Descriptor()
 }
 
 func (RunnerCapability) Type() protoreflect.EnumType {
-	return &file_pts_platform_runner_proto_runner_proto_enumTypes[0]
+	return &file_pts_platform_runner_proto_runner_proto_enumTypes[1]
 }
 
 func (x RunnerCapability) Number() protoreflect.EnumNumber {
@@ -66,15 +118,16 @@ func (x RunnerCapability) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RunnerCapability.Descriptor instead.
 func (RunnerCapability) EnumDescriptor() ([]byte, []int) {
-	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{0}
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{1}
 }
 
 type LeaseNoticeType int32
 
 const (
-	LeaseNoticeType_LEASE_NOTICE_TYPE_UNSPECIFIED LeaseNoticeType = 0
-	LeaseNoticeType_LEASE_NOTICE_TYPE_RESERVED    LeaseNoticeType = 1
-	LeaseNoticeType_LEASE_NOTICE_TYPE_CLOSED      LeaseNoticeType = 2
+	LeaseNoticeType_LEASE_NOTICE_TYPE_UNSPECIFIED    LeaseNoticeType = 0
+	LeaseNoticeType_LEASE_NOTICE_TYPE_RESERVED       LeaseNoticeType = 1
+	LeaseNoticeType_LEASE_NOTICE_TYPE_CLOSED         LeaseNoticeType = 2
+	LeaseNoticeType_LEASE_NOTICE_TYPE_STOP_REQUESTED LeaseNoticeType = 3
 )
 
 // Enum value maps for LeaseNoticeType.
@@ -83,11 +136,13 @@ var (
 		0: "LEASE_NOTICE_TYPE_UNSPECIFIED",
 		1: "LEASE_NOTICE_TYPE_RESERVED",
 		2: "LEASE_NOTICE_TYPE_CLOSED",
+		3: "LEASE_NOTICE_TYPE_STOP_REQUESTED",
 	}
 	LeaseNoticeType_value = map[string]int32{
-		"LEASE_NOTICE_TYPE_UNSPECIFIED": 0,
-		"LEASE_NOTICE_TYPE_RESERVED":    1,
-		"LEASE_NOTICE_TYPE_CLOSED":      2,
+		"LEASE_NOTICE_TYPE_UNSPECIFIED":    0,
+		"LEASE_NOTICE_TYPE_RESERVED":       1,
+		"LEASE_NOTICE_TYPE_CLOSED":         2,
+		"LEASE_NOTICE_TYPE_STOP_REQUESTED": 3,
 	}
 )
 
@@ -102,11 +157,11 @@ func (x LeaseNoticeType) String() string {
 }
 
 func (LeaseNoticeType) Descriptor() protoreflect.EnumDescriptor {
-	return file_pts_platform_runner_proto_runner_proto_enumTypes[1].Descriptor()
+	return file_pts_platform_runner_proto_runner_proto_enumTypes[2].Descriptor()
 }
 
 func (LeaseNoticeType) Type() protoreflect.EnumType {
-	return &file_pts_platform_runner_proto_runner_proto_enumTypes[1]
+	return &file_pts_platform_runner_proto_runner_proto_enumTypes[2]
 }
 
 func (x LeaseNoticeType) Number() protoreflect.EnumNumber {
@@ -115,7 +170,7 @@ func (x LeaseNoticeType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use LeaseNoticeType.Descriptor instead.
 func (LeaseNoticeType) EnumDescriptor() ([]byte, []int) {
-	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{1}
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{2}
 }
 
 type RegisterRequest struct {
@@ -471,11 +526,12 @@ func (x *ListOpenLeasesResponse) GetNextAfterFencingToken() int64 {
 }
 
 type ConfirmStoppedRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Key           *LeaseKey              `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
-	FencingToken  int64                  `protobuf:"varint,2,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Key               *LeaseKey              `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	FencingToken      int64                  `protobuf:"varint,2,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
+	DatasetExhaustion DatasetExhaustion      `protobuf:"varint,3,opt,name=dataset_exhaustion,json=datasetExhaustion,proto3,enum=performance.runner.v1.DatasetExhaustion" json:"dataset_exhaustion,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *ConfirmStoppedRequest) Reset() {
@@ -520,6 +576,13 @@ func (x *ConfirmStoppedRequest) GetFencingToken() int64 {
 		return x.FencingToken
 	}
 	return 0
+}
+
+func (x *ConfirmStoppedRequest) GetDatasetExhaustion() DatasetExhaustion {
+	if x != nil {
+		return x.DatasetExhaustion
+	}
+	return DatasetExhaustion_DATASET_EXHAUSTION_UNSPECIFIED
 }
 
 type RunnerEvent struct {
@@ -923,10 +986,11 @@ const file_pts_platform_runner_proto_runner_proto_rawDesc = "" +
 	"\x13after_fencing_token\x18\x01 \x01(\x03R\x11afterFencingToken\"\x8b\x01\n" +
 	"\x16ListOpenLeasesResponse\x128\n" +
 	"\x06leases\x18\x01 \x03(\v2 .performance.runner.v1.OpenLeaseR\x06leases\x127\n" +
-	"\x18next_after_fencing_token\x18\x02 \x01(\x03R\x15nextAfterFencingToken\"o\n" +
+	"\x18next_after_fencing_token\x18\x02 \x01(\x03R\x15nextAfterFencingToken\"\xc8\x01\n" +
 	"\x15ConfirmStoppedRequest\x121\n" +
 	"\x03key\x18\x01 \x01(\v2\x1f.performance.runner.v1.LeaseKeyR\x03key\x12#\n" +
-	"\rfencing_token\x18\x02 \x01(\x03R\ffencingToken\"\xbb\x01\n" +
+	"\rfencing_token\x18\x02 \x01(\x03R\ffencingToken\x12W\n" +
+	"\x12dataset_exhaustion\x18\x03 \x01(\x0e2(.performance.runner.v1.DatasetExhaustionR\x11datasetExhaustion\"\xbb\x01\n" +
 	"\vRunnerEvent\x12.\n" +
 	"\x05ready\x18\x01 \x01(\v2\x16.google.protobuf.EmptyH\x00R\x05ready\x12&\n" +
 	"\x0eack_command_id\x18\x02 \x01(\x03H\x00R\fackCommandId\x12K\n" +
@@ -960,14 +1024,20 @@ const file_pts_platform_runner_proto_runner_proto_rawDesc = "" +
 	"\vnotice_type\x18\x02 \x01(\x0e2&.performance.runner.v1.LeaseNoticeTypeR\n" +
 	"noticeType\x126\n" +
 	"\x05lease\x18\x03 \x01(\v2 .performance.runner.v1.OpenLeaseR\x05lease\x12H\n" +
-	"\rdataset_input\x18\x04 \x01(\v2#.performance.runner.v1.DatasetInputR\fdatasetInput*]\n" +
+	"\rdataset_input\x18\x04 \x01(\v2#.performance.runner.v1.DatasetInputR\fdatasetInput*{\n" +
+	"\x11DatasetExhaustion\x12\"\n" +
+	"\x1eDATASET_EXHAUSTION_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bDATASET_EXHAUSTION_STOP_RUN\x10\x01\x12!\n" +
+	"\x1dDATASET_EXHAUSTION_STOP_CHAIN\x10\x02*\x84\x01\n" +
 	"\x10RunnerCapability\x12!\n" +
 	"\x1dRUNNER_CAPABILITY_UNSPECIFIED\x10\x00\x12&\n" +
-	"\"RUNNER_CAPABILITY_DATASET_INPUT_V1\x10\x01*r\n" +
+	"\"RUNNER_CAPABILITY_DATASET_INPUT_V1\x10\x01\x12%\n" +
+	"!RUNNER_CAPABILITY_STOP_REQUEST_V1\x10\x02*\x98\x01\n" +
 	"\x0fLeaseNoticeType\x12!\n" +
 	"\x1dLEASE_NOTICE_TYPE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aLEASE_NOTICE_TYPE_RESERVED\x10\x01\x12\x1c\n" +
-	"\x18LEASE_NOTICE_TYPE_CLOSED\x10\x022\x8c\x03\n" +
+	"\x18LEASE_NOTICE_TYPE_CLOSED\x10\x02\x12$\n" +
+	" LEASE_NOTICE_TYPE_STOP_REQUESTED\x10\x032\x8c\x03\n" +
 	"\rRunnerGateway\x12[\n" +
 	"\bRegister\x12&.performance.runner.v1.RegisterRequest\x1a'.performance.runner.v1.RegisterResponse\x12m\n" +
 	"\x0eListOpenLeases\x12,.performance.runner.v1.ListOpenLeasesRequest\x1a-.performance.runner.v1.ListOpenLeasesResponse\x12V\n" +
@@ -986,51 +1056,53 @@ func file_pts_platform_runner_proto_runner_proto_rawDescGZIP() []byte {
 	return file_pts_platform_runner_proto_runner_proto_rawDescData
 }
 
-var file_pts_platform_runner_proto_runner_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_pts_platform_runner_proto_runner_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
 var file_pts_platform_runner_proto_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_pts_platform_runner_proto_runner_proto_goTypes = []any{
-	(RunnerCapability)(0),          // 0: performance.runner.v1.RunnerCapability
-	(LeaseNoticeType)(0),           // 1: performance.runner.v1.LeaseNoticeType
-	(*RegisterRequest)(nil),        // 2: performance.runner.v1.RegisterRequest
-	(*RegisterResponse)(nil),       // 3: performance.runner.v1.RegisterResponse
-	(*LeaseKey)(nil),               // 4: performance.runner.v1.LeaseKey
-	(*OpenLease)(nil),              // 5: performance.runner.v1.OpenLease
-	(*ListOpenLeasesRequest)(nil),  // 6: performance.runner.v1.ListOpenLeasesRequest
-	(*ListOpenLeasesResponse)(nil), // 7: performance.runner.v1.ListOpenLeasesResponse
-	(*ConfirmStoppedRequest)(nil),  // 8: performance.runner.v1.ConfirmStoppedRequest
-	(*RunnerEvent)(nil),            // 9: performance.runner.v1.RunnerEvent
-	(*DatasetReference)(nil),       // 10: performance.runner.v1.DatasetReference
-	(*DatasetReadPolicy)(nil),      // 11: performance.runner.v1.DatasetReadPolicy
-	(*DatasetInput)(nil),           // 12: performance.runner.v1.DatasetInput
-	(*RunnerCommand)(nil),          // 13: performance.runner.v1.RunnerCommand
-	(*timestamppb.Timestamp)(nil),  // 14: google.protobuf.Timestamp
-	(*emptypb.Empty)(nil),          // 15: google.protobuf.Empty
+	(DatasetExhaustion)(0),         // 0: performance.runner.v1.DatasetExhaustion
+	(RunnerCapability)(0),          // 1: performance.runner.v1.RunnerCapability
+	(LeaseNoticeType)(0),           // 2: performance.runner.v1.LeaseNoticeType
+	(*RegisterRequest)(nil),        // 3: performance.runner.v1.RegisterRequest
+	(*RegisterResponse)(nil),       // 4: performance.runner.v1.RegisterResponse
+	(*LeaseKey)(nil),               // 5: performance.runner.v1.LeaseKey
+	(*OpenLease)(nil),              // 6: performance.runner.v1.OpenLease
+	(*ListOpenLeasesRequest)(nil),  // 7: performance.runner.v1.ListOpenLeasesRequest
+	(*ListOpenLeasesResponse)(nil), // 8: performance.runner.v1.ListOpenLeasesResponse
+	(*ConfirmStoppedRequest)(nil),  // 9: performance.runner.v1.ConfirmStoppedRequest
+	(*RunnerEvent)(nil),            // 10: performance.runner.v1.RunnerEvent
+	(*DatasetReference)(nil),       // 11: performance.runner.v1.DatasetReference
+	(*DatasetReadPolicy)(nil),      // 12: performance.runner.v1.DatasetReadPolicy
+	(*DatasetInput)(nil),           // 13: performance.runner.v1.DatasetInput
+	(*RunnerCommand)(nil),          // 14: performance.runner.v1.RunnerCommand
+	(*timestamppb.Timestamp)(nil),  // 15: google.protobuf.Timestamp
+	(*emptypb.Empty)(nil),          // 16: google.protobuf.Empty
 }
 var file_pts_platform_runner_proto_runner_proto_depIdxs = []int32{
-	4,  // 0: performance.runner.v1.OpenLease.key:type_name -> performance.runner.v1.LeaseKey
-	14, // 1: performance.runner.v1.OpenLease.expires_at:type_name -> google.protobuf.Timestamp
-	5,  // 2: performance.runner.v1.ListOpenLeasesResponse.leases:type_name -> performance.runner.v1.OpenLease
-	4,  // 3: performance.runner.v1.ConfirmStoppedRequest.key:type_name -> performance.runner.v1.LeaseKey
-	15, // 4: performance.runner.v1.RunnerEvent.ready:type_name -> google.protobuf.Empty
-	0,  // 5: performance.runner.v1.RunnerEvent.capabilities:type_name -> performance.runner.v1.RunnerCapability
-	10, // 6: performance.runner.v1.DatasetInput.ref:type_name -> performance.runner.v1.DatasetReference
-	11, // 7: performance.runner.v1.DatasetInput.read_policy:type_name -> performance.runner.v1.DatasetReadPolicy
-	1,  // 8: performance.runner.v1.RunnerCommand.notice_type:type_name -> performance.runner.v1.LeaseNoticeType
-	5,  // 9: performance.runner.v1.RunnerCommand.lease:type_name -> performance.runner.v1.OpenLease
-	12, // 10: performance.runner.v1.RunnerCommand.dataset_input:type_name -> performance.runner.v1.DatasetInput
-	2,  // 11: performance.runner.v1.RunnerGateway.Register:input_type -> performance.runner.v1.RegisterRequest
-	6,  // 12: performance.runner.v1.RunnerGateway.ListOpenLeases:input_type -> performance.runner.v1.ListOpenLeasesRequest
-	8,  // 13: performance.runner.v1.RunnerGateway.ConfirmStopped:input_type -> performance.runner.v1.ConfirmStoppedRequest
-	9,  // 14: performance.runner.v1.RunnerGateway.Connect:input_type -> performance.runner.v1.RunnerEvent
-	3,  // 15: performance.runner.v1.RunnerGateway.Register:output_type -> performance.runner.v1.RegisterResponse
-	7,  // 16: performance.runner.v1.RunnerGateway.ListOpenLeases:output_type -> performance.runner.v1.ListOpenLeasesResponse
-	15, // 17: performance.runner.v1.RunnerGateway.ConfirmStopped:output_type -> google.protobuf.Empty
-	13, // 18: performance.runner.v1.RunnerGateway.Connect:output_type -> performance.runner.v1.RunnerCommand
-	15, // [15:19] is the sub-list for method output_type
-	11, // [11:15] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	5,  // 0: performance.runner.v1.OpenLease.key:type_name -> performance.runner.v1.LeaseKey
+	15, // 1: performance.runner.v1.OpenLease.expires_at:type_name -> google.protobuf.Timestamp
+	6,  // 2: performance.runner.v1.ListOpenLeasesResponse.leases:type_name -> performance.runner.v1.OpenLease
+	5,  // 3: performance.runner.v1.ConfirmStoppedRequest.key:type_name -> performance.runner.v1.LeaseKey
+	0,  // 4: performance.runner.v1.ConfirmStoppedRequest.dataset_exhaustion:type_name -> performance.runner.v1.DatasetExhaustion
+	16, // 5: performance.runner.v1.RunnerEvent.ready:type_name -> google.protobuf.Empty
+	1,  // 6: performance.runner.v1.RunnerEvent.capabilities:type_name -> performance.runner.v1.RunnerCapability
+	11, // 7: performance.runner.v1.DatasetInput.ref:type_name -> performance.runner.v1.DatasetReference
+	12, // 8: performance.runner.v1.DatasetInput.read_policy:type_name -> performance.runner.v1.DatasetReadPolicy
+	2,  // 9: performance.runner.v1.RunnerCommand.notice_type:type_name -> performance.runner.v1.LeaseNoticeType
+	6,  // 10: performance.runner.v1.RunnerCommand.lease:type_name -> performance.runner.v1.OpenLease
+	13, // 11: performance.runner.v1.RunnerCommand.dataset_input:type_name -> performance.runner.v1.DatasetInput
+	3,  // 12: performance.runner.v1.RunnerGateway.Register:input_type -> performance.runner.v1.RegisterRequest
+	7,  // 13: performance.runner.v1.RunnerGateway.ListOpenLeases:input_type -> performance.runner.v1.ListOpenLeasesRequest
+	9,  // 14: performance.runner.v1.RunnerGateway.ConfirmStopped:input_type -> performance.runner.v1.ConfirmStoppedRequest
+	10, // 15: performance.runner.v1.RunnerGateway.Connect:input_type -> performance.runner.v1.RunnerEvent
+	4,  // 16: performance.runner.v1.RunnerGateway.Register:output_type -> performance.runner.v1.RegisterResponse
+	8,  // 17: performance.runner.v1.RunnerGateway.ListOpenLeases:output_type -> performance.runner.v1.ListOpenLeasesResponse
+	16, // 18: performance.runner.v1.RunnerGateway.ConfirmStopped:output_type -> google.protobuf.Empty
+	14, // 19: performance.runner.v1.RunnerGateway.Connect:output_type -> performance.runner.v1.RunnerCommand
+	16, // [16:20] is the sub-list for method output_type
+	12, // [12:16] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_pts_platform_runner_proto_runner_proto_init() }
@@ -1048,7 +1120,7 @@ func file_pts_platform_runner_proto_runner_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pts_platform_runner_proto_runner_proto_rawDesc), len(file_pts_platform_runner_proto_runner_proto_rawDesc)),
-			NumEnums:      2,
+			NumEnums:      3,
 			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,

@@ -96,10 +96,12 @@ def request(
     rows=0,
     accounts=0,
     read_policy=None,
+    chain_id=None,
 ):
     return ReservationRequest(
         key=LeaseKey(project_id=project, run_id=run, shard_id=shard, attempt=attempt),
         node_id=node,
+        chain_id=chain_id,
         resources=Resources(cpu_millicores=cpu, memory_bytes=1),
         ttl_seconds=15,
         dataset=DatasetDemand(metadata=METADATA, rows=rows, read_policy=read_policy)
@@ -107,6 +109,47 @@ def request(
         else None,
         accounts=AccountDemand(pool_id="pool", count=accounts) if accounts else None,
     )
+
+
+def legacy_reservation(db, reservation, *, closed=False):
+    """Seed pre-0007 records without running the current scheduler on an old schema."""
+    key = reservation.key
+    scope = (key.project_id, key.run_id, key.shard_id)
+    with psycopg.connect(db) as conn:
+        conn.execute("INSERT INTO lease_shards VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", scope)
+        (fence,) = conn.execute(
+            """
+            INSERT INTO resource_leases (
+                project_id, run_id, shard_id, attempt, request_digest, host_id, node_id,
+                cpu_millicores, memory_bytes, file_descriptors, connections, bandwidth_mbps,
+                ttl_seconds, expires_at
+            )
+            SELECT %s, %s, %s, %s, %s, host_id, node_id, 1, 1, 0, 0, 0, 15,
+                   clock_timestamp() + interval '15 seconds'
+            FROM runner_nodes WHERE node_id = %s RETURNING fencing_token
+            """,
+            (
+                *scope,
+                key.attempt,
+                sha256(reservation.model_dump_json().encode()).hexdigest(),
+                reservation.node_id,
+            ),
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO outbox_events (fencing_token, event_type) VALUES (%s, 'reserved')",
+            (fence,),
+        )
+        if closed:
+            conn.execute(
+                "UPDATE resource_leases SET status = 'stopped', closed_at = clock_timestamp() "
+                "WHERE fencing_token = %s",
+                (fence,),
+            )
+            conn.execute(
+                "INSERT INTO outbox_events (fencing_token, event_type) VALUES (%s, 'closed')",
+                (fence,),
+            )
+    return PostgresLeaseStore(db).get(key)
 
 
 def race(dsn, *requests):
@@ -367,10 +410,9 @@ def register_runner(store, node="n1"):
 @pytest.mark.parametrize("db", ["0001_postgres_leases"], indirect=True)
 def test_runner_reconcile_after_control_plane_restart_lists_only_owned_unclosed_leases(db):
     store = PostgresLeaseStore(db)
-    owned = store.reserve(request(accounts=1, rows=2))
-    other = store.reserve(request("s2", node="n2"))
-    closed = store.reserve(request("s3"))
-    store.confirm_stopped(closed.key, closed.fencing_token)
+    owned = legacy_reservation(db, request())
+    other = legacy_reservation(db, request("s2", node="n2"))
+    legacy_reservation(db, request("s3"), closed=True)
     command.upgrade(Config(ROOT / "alembic.ini"), "head")
     with pytest.raises(LeaseError, match="RUNNER_NOT_REGISTERED"):
         store.reconcile_runner("n1")
@@ -436,7 +478,7 @@ def test_runner_stop_confirmation_is_owned_and_idempotent_across_attempts(db):
 @pytest.mark.parametrize("db", ["0002_runner_registration"], indirect=True)
 def test_outbox_delivers_events_from_existing_ledger(db):
     store = PostgresLeaseStore(db)
-    lease = store.reserve(request())
+    lease = legacy_reservation(db, request())
     config = Config(ROOT / "alembic.ini")
     command.upgrade(config, "head")
     seen = []
@@ -843,15 +885,23 @@ def test_dataset_input_migration_keeps_old_command_and_ack_identity(db):
     register_runner(store)
     # A policy-bearing reservation from the previous release stored only the request digest.
     demand = request(rows=2, read_policy=ReadPolicy(order="random", seed=1))
-    legacy = demand.model_copy(update={"dataset": DatasetDemand(metadata=METADATA, rows=2)})
-    legacy_grant = store.reserve(legacy)
+    seeded = legacy_reservation(db, demand)
     with psycopg.connect(db) as conn:
         conn.execute(
-            "UPDATE resource_leases SET request_digest = %s WHERE fencing_token = %s",
-            (sha256(demand.model_dump_json().encode()).hexdigest(), legacy_grant.fencing_token),
+            """
+            INSERT INTO dataset_allocations VALUES (%s, 'p', 'd', 1, %s, %s, 10, 0, 2)
+            """,
+            (seeded.fencing_token, REF.content_sha256, REF.schema_sha256),
         )
-    assert store.deliver_runner_command() == "delivered"
-    ((event_id,),) = query(db, "SELECT event_id FROM runner_commands")
+        conn.execute("UPDATE dataset_versions SET next_row = 2")
+        (event_id,) = conn.execute(
+            "UPDATE outbox_events SET completed_at = clock_timestamp(), outcome = 'delivered' "
+            "RETURNING event_id"
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO runner_commands (event_id, node_id) VALUES (%s, 'n1')", (event_id,)
+        )
+    legacy_grant = store.get(demand.key)
     command.upgrade(Config(ROOT / "alembic.ini"), "head")
     assert store.reserve(demand) == legacy_grant
     (notice,) = store.list_runner_commands("n1", include_dataset_commands=False)
@@ -860,6 +910,142 @@ def test_dataset_input_migration_keeps_old_command_and_ack_identity(db):
     assert notice.dataset_input is None
     store.ack_runner_command("n1", event_id)
     assert store.list_runner_commands("n1") == ()
+
+
+@pytest.mark.parametrize("action", ["stop_run", "stop_chain"])
+def test_dataset_exhaustion_closes_and_stops_only_its_scope(db, action):
+    store = PostgresLeaseStore(db)
+    store.register_runner(RunnerRegistration(node_id="n1", node_name="one", agent_version="v1"))
+    store.register_runner(RunnerRegistration(node_id="n2", node_name="two", agent_version="v1"))
+    policy = ReadPolicy(exhaustion=action)
+    source = store.reserve(request(rows=1, accounts=1, read_policy=policy, chain_id="chain"))
+    sibling = store.reserve(request("s2", node="n2", chain_id="chain"))
+    next_run = store.reserve(request(run="next", node="n2", chain_id="chain"))
+    other = store.reserve(request(project="other", node="n3", chain_id="chain"))
+    for _ in range(4):
+        assert store.deliver_runner_command() == "delivered"
+
+    with pytest.raises(LeaseError, match="RUNNER_LEASE_MISMATCH"):
+        store.confirm_runner_stopped("n2", source.key, source.fencing_token, exhaustion=action)
+    with pytest.raises(LeaseError, match="STALE_FENCE"):
+        store.confirm_runner_stopped("n1", source.key, source.fencing_token + 1, exhaustion=action)
+    with pytest.raises(LeaseError, match="DATASET_EXHAUSTION_MISMATCH"):
+        wrong = "stop_run" if action == "stop_chain" else "stop_chain"
+        store.confirm_runner_stopped("n1", source.key, source.fencing_token, exhaustion=wrong)
+    assert store.get(source.key).status == "active"
+
+    for _ in range(2):
+        result = store.confirm_runner_stopped(
+            "n1", source.key, source.fencing_token, exhaustion=action
+        )
+        assert result.status == "stopped"
+    assert query(db, "SELECT status FROM account_leases") == [("quarantined",)]
+    assert store.get(sibling.key).status == "active"
+    assert store.get(other.key).status == "active"
+    with pytest.raises(LeaseError, match="SCOPE_STOPPED"):
+        store.reserve(request("future", chain_id="chain"))
+    with pytest.raises(LeaseError, match="SCOPE_STOPPED"):
+        store.renew(sibling.key, sibling.fencing_token, revision=1, ttl_seconds=15)
+
+    if action == "stop_chain":
+        with pytest.raises(LeaseError, match="SCOPE_STOPPED"):
+            store.reserve(request(run="future", chain_id="chain"))
+        expected = {sibling.fencing_token, next_run.fencing_token}
+    else:
+        store.renew(next_run.key, next_run.fencing_token, revision=1, ttl_seconds=15)
+        expected = {sibling.fencing_token}
+    while store.deliver_runner_command() != "empty":
+        pass
+    commands = store.list_runner_commands("n2")
+    assert {
+        cmd.lease.fencing_token for cmd in commands if cmd.event_type == "stop_requested"
+    } == expected
+    assert (
+        not {
+            cmd.lease.fencing_token
+            for cmd in store.list_runner_commands("n2", include_stop_requests=False)
+        }
+        & expected
+    )
+    store.confirm_runner_stopped("n2", sibling.key, sibling.fencing_token)
+    assert store.get(sibling.key).status == "stopped"
+    assert query(db, "SELECT count(*) FROM outbox_events WHERE event_type = 'closed'") == [(2,)]
+
+
+def test_exhaustion_cannot_change_scope_after_reclaim_or_change_run_membership(db):
+    store = PostgresLeaseStore(db)
+    store.register_runner(RunnerRegistration(node_id="n1", node_name="one", agent_version="v1"))
+    policy = ReadPolicy(exhaustion="stop_chain")
+    source = store.reserve(request(rows=1, accounts=1, read_policy=policy, chain_id="chain"))
+    with pytest.raises(LeaseError, match="CHAIN_MEMBERSHIP_CONFLICT"):
+        store.reserve(request("s2", chain_id="different"))
+    assert not store.reap_next_dataset_lease()
+    assert store.get(source.key).status == "active"
+    with psycopg.connect(db) as conn:
+        conn.execute("UPDATE resource_leases SET expires_at = clock_timestamp() - interval '6 sec'")
+    assert store.reap_next_dataset_lease()
+    assert not store.reap_next_dataset_lease()
+    assert store.get(source.key).status == "expired"
+    assert query(db, "SELECT status FROM account_leases") == [("quarantined",)]
+    store.confirm_runner_stopped("n1", source.key, source.fencing_token, exhaustion="stop_chain")
+    assert store.reserve(request(attempt=2, chain_id="chain")).status == "active"
+
+
+def test_chain_stop_serializes_with_new_run_and_rolls_back_as_one_transaction(db):
+    store = PostgresLeaseStore(db)
+    register_runner(store)
+    source = store.reserve(
+        request(read_policy=ReadPolicy(exhaustion="stop_chain"), rows=1, accounts=1, chain_id="c")
+    )
+    sibling = store.reserve(request(run="sibling", node="n3", chain_id="c"))
+    with psycopg.connect(db) as conn:
+        conn.execute("""
+            ALTER TABLE outbox_events
+            ADD CONSTRAINT reject_stop_request CHECK (event_type <> 'stop_requested')
+        """)
+    with pytest.raises(psycopg.errors.CheckViolation, match="reject_stop_request"):
+        store.confirm_runner_stopped(
+            "n1", source.key, source.fencing_token, exhaustion="stop_chain"
+        )
+    assert store.get(source.key).status == "active"
+    assert query(db, "SELECT status FROM account_leases") == [("held",)]
+    assert query(db, "SELECT event_type FROM outbox_events ORDER BY event_id") == [
+        ("reserved",),
+        ("reserved",),
+    ]
+    store.renew(sibling.key, sibling.fencing_token, revision=1, ttl_seconds=20)
+    with psycopg.connect(db) as conn:
+        conn.execute("ALTER TABLE outbox_events DROP CONSTRAINT reject_stop_request")
+
+    ready = Barrier(2)
+    candidate = request(run="candidate", node="n3", chain_id="c")
+
+    def reserve():
+        ready.wait(timeout=5)
+        try:
+            return store.reserve(candidate)
+        except LeaseError as error:
+            assert error.code == "SCOPE_STOPPED"
+            return None
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        submitted = pool.submit(reserve)
+        ready.wait(timeout=5)
+        store.confirm_runner_stopped(
+            "n1", source.key, source.fencing_token, exhaustion="stop_chain"
+        )
+        placed = submitted.result(timeout=5)
+    fences = {sibling.fencing_token}
+    if placed is not None:
+        fences.add(placed.fencing_token)
+    assert {
+        fence
+        for (fence,) in query(
+            db, "SELECT fencing_token FROM outbox_events WHERE event_type = 'stop_requested'"
+        )
+    } == fences
+    with pytest.raises(LeaseError, match="SCOPE_STOPPED"):
+        store.reserve(candidate)
 
 
 def test_runner_commands_drop_stale_reservations_but_keep_original_close(db):
@@ -911,20 +1097,20 @@ def test_runner_commands_drop_stale_reservations_but_keep_original_close(db):
 def test_runner_command_migration_backfills_only_applicable_deliveries(db):
     store = PostgresLeaseStore(db)
     store.register_runner(RunnerRegistration(node_id="n1", node_name="runner", agent_version="1"))
-    stale = store.reserve(request())
-    fresh = store.reserve(request("s2"))
-    assert store.deliver_next_event(lambda *_: None) == "delivered"
-    assert store.deliver_next_event(lambda *_: None) == "delivered"
-    store.confirm_stopped(stale.key, stale.fencing_token)
-    assert store.deliver_next_event(lambda *_: None) == "delivered"
-    pending = store.reserve(request(attempt=2))
+    stale = legacy_reservation(db, request(), closed=True)
+    fresh = legacy_reservation(db, request("s2"))
+    with psycopg.connect(db) as conn:
+        conn.execute(
+            "UPDATE outbox_events SET completed_at = clock_timestamp(), outcome = 'delivered'"
+        )
+    pending = legacy_reservation(db, request(attempt=2))
     command.upgrade(Config(ROOT / "alembic.ini"), "head")
 
     before = store.list_runner_commands("n1")
-    assert [(item.event_type, item.lease.fencing_token) for item in before] == [
+    assert {(item.event_type, item.lease.fencing_token) for item in before} == {
         ("reserved", fresh.fencing_token),
         ("closed", stale.fencing_token),
-    ]
+    }
     assert store.deliver_runner_command() == "delivered"
     assert store.list_runner_commands("n1")[-1].lease.fencing_token == pending.fencing_token
 
@@ -1313,10 +1499,11 @@ def test_native_runner_receives_dataset_and_acks_replay(db, tmp_path, monkeypatc
         assert store.get(grant.key).status == "active"
 
 
-@pytest.mark.parametrize("scenario", ["replay", "expiry", "restart"])
+@pytest.mark.parametrize("scenario", ["replay", "reconnect", "expiry", "restart"])
 def test_native_dataset_workload_consumes_allocated_rows(db, tmp_path, monkeypatch, scenario):
     import json
     import sys
+    from contextlib import ExitStack
     from datetime import UTC, datetime
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from queue import Queue
@@ -1324,13 +1511,17 @@ def test_native_dataset_workload_consumes_allocated_rows(db, tmp_path, monkeypat
     from threading import Event, Thread
     from time import sleep
 
-    from runner_deployment import Deployment, eventually, process_active
+    from pts_platform.runner_command_worker import run_worker
+    from runner_deployment import Deployment, active_workload, eventually, process_active
 
     go = os.getenv("PTS_TEST_GO")
     if not go:
         pytest.skip("PTS_TEST_GO is required for the native deployment regression")
     store = PostgresLeaseStore(db)
     deployment = Deployment(go, ROOT / "poc/native-executor", tmp_path, store)
+    if scenario == "replay":
+        deployment.nodes.update(deployment.issue("n2", "issued-n2.pem"))
+    action = "stop_run" if scenario == "reconnect" else "stop_chain"
     monkeypatch.setenv("PTS_TEST_DATASET_PYTHON", sys.executable)
     monkeypatch.setenv("PTS_RUNNER_DATASET_DSN", db)
     # A trusted workload calls a real HTTP target for each row and stops at the
@@ -1348,7 +1539,7 @@ columns = json.loads(next(sys.stdin))["columns"]
 for line in sys.stdin:
     record = json.loads(line)
     if "exhaustion" in record:
-        assert record["exhaustion"] == "stop_chain"
+        assert record["exhaustion"] in ("stop_run", "stop_chain")
         sys.exit(0)
     data = dict(zip(columns, record["values"], strict=True), index=record["index"])
     request = Request(sys.argv[1], json.dumps(data).encode(), method="POST")
@@ -1364,15 +1555,15 @@ sys.exit(1)
     )
     metadata = versions.upload("p", definition, b"account\nold-0\nold-1\nold-2\nold-3\n")
     versions.upload("p", definition.model_copy(update={"version": 2}), b"account\nnew\n")
-    reservation = request("dataset-workload")
-    demand = DatasetDemand(
-        metadata=metadata, rows=2, read_policy=ReadPolicy(exhaustion="stop_chain")
-    )
-    store.reserve(
-        request("prior", node="n2").model_copy(
+    reservation = request("dataset-workload", chain_id="chain", accounts=1)
+    demand = DatasetDemand(metadata=metadata, rows=2, read_policy=ReadPolicy(exhaustion=action))
+    prior = store.reserve(
+        request("prior", node="n2", run="prior-run").model_copy(
             update={"dataset": demand.model_copy(update={"rows": 1})}
         )
     )
+    assert store.deliver_runner_command() == "delivered"
+    store.confirm_stopped(prior.key, prior.fencing_token)
     assert store.deliver_runner_command() == "delivered"
 
     traffic = Queue()
@@ -1390,7 +1581,11 @@ sys.exit(1)
         def log_message(self, *args):
             pass
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Target) as server, deployment.gateway():
+    with (
+        ThreadingHTTPServer(("127.0.0.1", 0), Target) as server,
+        deployment.gateway(),
+        ExitStack() as resources,
+    ):
         server_thread = Thread(target=server.serve_forever)
         server_thread.start()
         try:
@@ -1401,6 +1596,15 @@ sys.exit(1)
             )
             assert grant.allocation.start_row == 1
             assert store.deliver_runner_command() == "delivered"
+            if scenario == "replay":
+                sibling = store.reserve(request(run="sibling", node="n2", chain_id="chain"))
+                sibling_runner, sibling_log, sibling_pids = resources.enter_context(
+                    deployment.runner("sibling", sibling, node="n2")
+                )
+                workload_pids = eventually(
+                    "sibling workload did not start", lambda: active_workload(sibling_pids)
+                )[:2]
+                assert store.deliver_runner_command() == "delivered"
             target = f"http://127.0.0.1:{server.server_port}"
             fence = grant.fencing_token
             pid_file = tmp_path / "dataset-workload" / f"lease-{fence}" / "workload.pid"
@@ -1425,7 +1629,8 @@ sys.exit(1)
                     return query(
                         db,
                         "SELECT c.acknowledged_at IS NOT NULL FROM runner_commands c "
-                        "JOIN outbox_events e USING (event_id) WHERE e.fencing_token = %s",
+                        "JOIN outbox_events e USING (event_id) "
+                        "WHERE e.fencing_token = %s AND e.event_type = 'reserved'",
                         (fence,),
                     ) == [(True,)]
 
@@ -1439,12 +1644,34 @@ sys.exit(1)
                 else:
                     if scenario == "replay":
                         store.renew(grant.key, fence, revision=1, ttl_seconds=24)
-                    runner.stdin.write("resume\n" if scenario == "replay" else "wait\n")
+                    mode = {"replay": "resume", "reconnect": "reconnect", "expiry": "wait"}[
+                        scenario
+                    ]
+                    runner.stdin.write(f"{mode}\n")
                     runner.stdin.flush()
-                    if scenario == "replay":
-                        eventually("replayed workload did not ACK", acknowledged)
+                    if scenario in ("replay", "reconnect"):
+                        if scenario == "replay":
+                            eventually("replayed workload did not ACK", acknowledged)
                         release.set()
                         assert traffic.get(timeout=5) == {"index": 2, "account": "old-2"}
+                        if scenario == "replay":
+                            eventually(
+                                "connected Runner did not report completion",
+                                lambda: store.get(grant.key).status == "stopped",
+                            )
+                            assert store.get(sibling.key).status == "active"
+                            while store.deliver_runner_command() != "empty":
+                                pass
+                            eventually(
+                                "sibling Runner did not confirm scope stop",
+                                lambda: store.get(sibling.key).status == "stopped",
+                            )
+                            assert all(not process_active(pid) for pid in workload_pids)
+                            sibling_runner.stdin.write("reconcile\n")
+                            sibling_runner.stdin.flush()
+                            assert sibling_runner.wait(timeout=5) == 0, sibling_log.read_text()
+                            runner.stdin.write("finish\n")
+                            runner.stdin.flush()
                     else:
                         runner.send_signal(SIGSTOP)
                         try:
@@ -1456,9 +1683,19 @@ sys.exit(1)
                         finally:
                             runner.send_signal(SIGCONT)
                     assert runner.wait(timeout=12) == 0, output()
-                    expected = "COMPLETED stop_chain" if scenario == "replay" else "EXPIRED"
+                    expected = "EXPIRED" if scenario == "expiry" else f"COMPLETED {action}"
                     assert f"dataset finished {expected}" in output()
                     assert not process_active(pid)
+                    if scenario != "expiry":
+                        assert store.get(grant.key).status == "stopped"
+                        assert query(
+                            db,
+                            "SELECT dataset_exhaustion FROM resource_leases "
+                            "WHERE fencing_token = %s",
+                            (fence,),
+                        ) == [(action,)]
+                        with pytest.raises(LeaseError, match="SCOPE_STOPPED"):
+                            store.reserve(request("blocked", chain_id="chain"))
             if scenario == "restart":
                 with deployment.runner("dataset-workload", dataset=True, workload_host=target) as (
                     restarted,
@@ -1470,6 +1707,34 @@ sys.exit(1)
                     assert int(pid_file.read_text(encoding="ascii")) == pid
                 assert not acknowledged()
                 assert store.get(grant.key).status == "active"
+                assert not store.reap_next_dataset_lease()
+                with pytest.raises(LeaseError, match="SHARD_BUSY"):
+                    store.reserve(
+                        reservation.model_copy(
+                            update={"key": reservation.key.model_copy(update={"attempt": 2})}
+                        )
+                    )
+                # Advance the ledger past the reclaim buffer only after verifying quarantine.
+                with psycopg.connect(db) as conn:
+                    conn.execute(
+                        "UPDATE resource_leases "
+                        "SET expires_at = clock_timestamp() - interval '6 sec' "
+                        "WHERE fencing_token = %s",
+                        (fence,),
+                    )
+                stopped = Event()
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    worker = pool.submit(run_worker, store, stopped, poll_interval=0.01)
+                    try:
+                        eventually(
+                            "worker did not reclaim the old fenced lease",
+                            lambda: store.get(grant.key).status == "expired",
+                        )
+                    finally:
+                        stopped.set()
+                    worker.result(timeout=5)
+                assert query(db, "SELECT status FROM account_leases") == [("quarantined",)]
+                assert store.reserve(request("next-shard", chain_id="chain")).status == "active"
             assert traffic.empty()
         finally:
             release.set()

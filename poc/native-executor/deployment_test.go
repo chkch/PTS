@@ -248,7 +248,8 @@ func testDeploymentDatasetWorkload(
 	if !input.Scan() {
 		t.Fatal("expected a dataset test control command")
 	}
-	switch input.Text() {
+	mode := input.Text()
+	switch mode {
 	case "resume":
 		session, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -278,7 +279,7 @@ func testDeploymentDatasetWorkload(
 				t.Errorf("follow dataset replay: %v", err)
 			}
 		}()
-	case "wait":
+	case "wait", "reconnect":
 	default:
 		t.Fatalf("unknown dataset test control command %q", input.Text())
 	}
@@ -287,4 +288,14 @@ func testDeploymentDatasetWorkload(
 		t.Fatal(err)
 	}
 	fmt.Printf("dataset finished %s %s\n", status.State, status.DatasetExhaustion)
+	switch mode {
+	case "resume":
+		if !input.Scan() || input.Text() != "finish" {
+			t.Fatal("expected completion acknowledgment from the deployment test")
+		}
+	case "reconnect":
+		if err := gateway.Reconcile(ctx, local, registration); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

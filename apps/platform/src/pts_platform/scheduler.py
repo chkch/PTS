@@ -18,6 +18,7 @@ from pts_platform.leases import (
     ReservationRequest,
     Resources,
 )
+from pts_platform.leases.models import Id
 
 
 class RunnerDatasetInput(Contract):
@@ -64,6 +65,7 @@ def prepare_dataset_shard(
     ttl_seconds: int,
     rows: int,
     accounts: AccountDemand | None = None,
+    chain_id: Id | None = None,
 ) -> RunnerDatasetInput:
     """Prepare a placement using a project already authorized by the control plane."""
     if authorized_project != key.project_id or authorized_project != config.dataset_ref.project_id:
@@ -79,6 +81,7 @@ def prepare_dataset_shard(
             ttl_seconds=ttl_seconds,
             dataset=DatasetDemand(metadata=metadata, rows=rows, read_policy=config.read_policy),
             accounts=accounts,
+            chain_id=chain_id,
         )
     )
     return RunnerDatasetInput(lease=lease, read_policy=config.read_policy)

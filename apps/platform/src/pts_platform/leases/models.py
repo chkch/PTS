@@ -16,6 +16,8 @@ BigPositive = Annotated[StrictInt, Field(gt=0, le=MAX_BIGINT)]
 BigCount = Annotated[StrictInt, Field(ge=0, le=MAX_BIGINT)]
 TTL = Annotated[StrictInt, Field(ge=1, le=60)]
 LeaseStatus = Literal["active", "stopped", "expired"]
+LeaseEvent = Literal["reserved", "closed", "stop_requested"]
+DatasetExhaustion = Literal["stop_run", "stop_chain"]
 
 
 class LeaseError(ValueError):
@@ -66,6 +68,7 @@ class ReservationRequest(Contract):
     ttl_seconds: TTL
     dataset: DatasetDemand | None = None
     accounts: AccountDemand | None = None
+    chain_id: Id | None = Field(default=None, exclude_if=lambda chain_id: chain_id is None)
 
 
 class Renewal(Contract):
@@ -107,7 +110,7 @@ class LeaseGrant(Contract):
 
 class OutboxEvent(Contract):
     event_id: BigPositive
-    event_type: Literal["reserved", "closed"]
+    event_type: LeaseEvent
     lease: LeaseGrant
 
 
@@ -118,7 +121,7 @@ class RunnerCommandDatasetInput(Contract):
 
 class RunnerCommand(Contract):
     command_id: BigPositive
-    event_type: Literal["reserved", "closed"]
+    event_type: LeaseEvent
     lease: RunnerLease
     dataset_input: RunnerCommandDatasetInput | None = Field(
         default=None, exclude_if=lambda dataset_input: dataset_input is None
