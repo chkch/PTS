@@ -72,7 +72,7 @@ func TestFormalPlanDeploymentRunner(t *testing.T) {
 		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 	}
 	switch config.Result {
-	case "lifecycle", "stop_pending", "workload_failure", "deadline", "disconnect", "restart":
+	case "paused_deadline", "lifecycle", "stop_pending", "workload_failure", "deadline", "disconnect", "restart":
 		preparer, err := NewPlanPreparer(config.Python)
 		if err != nil {
 			t.Fatal(err)
@@ -82,7 +82,7 @@ func TestFormalPlanDeploymentRunner(t *testing.T) {
 				target.lookup = loopback
 				return local.runPreparedPlan(ctx, command, target, preparer)
 			})
-		if (config.Result == "deadline" && errors.Is(err, context.DeadlineExceeded)) ||
+		if ((config.Result == "deadline" || config.Result == "paused_deadline") && errors.Is(err, context.DeadlineExceeded)) ||
 			(config.Result == "disconnect" && grpcstatus.Code(err) == codes.Unavailable) {
 			if config.Result == "disconnect" {
 				ready, cancel := context.WithTimeout(ctx, 5*time.Second)

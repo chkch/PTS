@@ -4,8 +4,10 @@ import asyncio
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -1165,6 +1167,7 @@ def formal_runner_binary(tmp_path_factory):
         "stop_pending",
         "workload_failure",
         "deadline",
+        "paused_deadline",
         "disconnect",
         "restart",
     ],
@@ -1184,7 +1187,7 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
 
     hits = []
     socket_closed = Event()
-    stalled = result in {"stop_pending", "deadline", "disconnect", "restart"}
+    stalled = result in {"stop_pending", "deadline", "paused_deadline", "disconnect", "restart"}
     managed = stalled or result in {"lifecycle", "workload_failure"}
     rendered = managed or result == "rendered"
 
@@ -1262,12 +1265,16 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                 b"account\nnew-alpha\nnew-bravo\n",
             )
         lease = reserve_formal(scheduler_db, store, submission).lease
-        if result == "deadline":
+        if result in {"deadline", "paused_deadline"}:
             with psycopg.connect(scheduler_db) as db:
-                db.execute(
-                    "UPDATE resource_leases SET expires_at = clock_timestamp() + interval '4 sec' "
-                    "WHERE fencing_token = %s",
-                    (lease.fencing_token,),
+                deadline = (
+                    db.execute(
+                        "UPDATE resource_leases SET expires_at = clock_timestamp() + interval '4 sec' "
+                        "WHERE fencing_token = %s RETURNING expires_at",
+                        (lease.fencing_token,),
+                    )
+                    .fetchone()[0]
+                    .timestamp()
                 )
         assert store.deliver_runner_command() == "delivered"
         if rendered:
@@ -1371,6 +1378,18 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                     if stalled:
                         eventually("in-flight HTTP request", lambda: bool(hits), timeout=8)
                         assert store.list_staged_plan_commands("n")
+                    if result == "paused_deadline":
+                        runner.send_signal(signal.SIGSTOP)
+                        try:
+                            stopped = os.waitid(os.P_PID, runner.pid, os.WSTOPPED)
+                            assert stopped.si_status == signal.SIGSTOP
+                            assert time.time() < deadline
+                            assert socket_closed.wait(max(0, deadline + 0.5 - time.time())), (
+                                "Mock connection remained open beyond TTL with Runner paused"
+                            )
+                            assert not receipt_recorded()
+                        finally:
+                            runner.send_signal(signal.SIGCONT)
                     if result == "stop_pending":
                         with psycopg.connect(scheduler_db) as db:
                             db.execute(
@@ -1415,7 +1434,7 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                                 (lease.fencing_token,),
                             ).fetchone() == (("stop_chain" if result == "lifecycle" else None),)
                     if result != "restart":
-                        if result not in {"deadline", "disconnect"}:
+                        if result not in {"deadline", "paused_deadline", "disconnect"}:
                             eventually("formal command ACK", acked, timeout=10)
                         output, _ = runner.communicate(input="\n", timeout=8)
                         assert runner.returncode == 0, output
@@ -1451,6 +1470,7 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
             "stop_pending": ["authorized"],
             "workload_failure": ["authorized"],
             "deadline": ["authorized"],
+            "paused_deadline": ["authorized"],
             "disconnect": ["authorized"],
             "restart": ["authorized"],
         }
