@@ -10,14 +10,14 @@ from starlette.requests import ClientDisconnect
 
 from .models import DatasetDefinition, DatasetLimits, DatasetMetadata
 from .parser import DatasetError
-from .storage import DatasetVersionStore
+from .storage import DatasetStore
 
 _FORMATS = {"text/csv": "csv", "application/x-ndjson": "jsonl"}
 _MAX_SCHEMA_BYTES = 32 * 1024
 
 
 def dataset_upload_router(
-    store: DatasetVersionStore,
+    store: DatasetStore,
     authorize_write: Callable[..., str | None | Awaitable[str | None]],
     *,
     limits: DatasetLimits | None = None,

@@ -12,3 +12,5 @@
 - 本机可运行 `uv run --locked --with 'uvicorn<1' uvicorn pts_platform.control_plane:app_from_environment --factory`。部署入口使用 TLS，SQLite 由单个控制面部署持有。
 - 调用 `PUT /api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version}` 上传参数文件，将响应的 `ref` 原样作为配置请求的 `dataset_ref`。两个请求均携带 `Authorization: Bearer <token>`。配置可使用默认顺序读取，或通过 `read_policy` 指定随机顺序与种子。
 - 执行准备侧解析 `DatasetExecutionConfig` 后，传入可信项目 ID 与分配区间打开 Reader。配置端点只解析和验证固定引用，分片预留及执行授权仍由调度流程负责。
+
+跨副本部署可使用 [PostgreSQL 共享版本存储](../003b-dataset-replica-storage/spec.md)。

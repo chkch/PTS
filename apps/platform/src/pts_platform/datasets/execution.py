@@ -2,7 +2,7 @@
 
 from .allocation import RowReader
 from .models import Allocation, Contract, DatasetRef, ReadPolicy
-from .storage import DatasetVersionStore
+from .storage import DatasetStore
 
 
 class DatasetExecutionConfig(Contract):
@@ -10,7 +10,7 @@ class DatasetExecutionConfig(Contract):
     read_policy: ReadPolicy = ReadPolicy()
 
     def open_reader(
-        self, store: DatasetVersionStore, project_id: str, allocation: Allocation
+        self, store: DatasetStore, project_id: str, allocation: Allocation
     ) -> RowReader:
         dataset = store.read(project_id, self.dataset_ref)
         return RowReader(dataset, allocation, self.read_policy)
