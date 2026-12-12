@@ -146,6 +146,8 @@
 
 - B01 / P04 正式 HTTP 硬截止在 PostgreSQL 17.12、mTLS Gateway、Go Runner 和回环 Mock 上完成红绿回归。原实现暂停时，截止后 500 毫秒连接仍打开。独立监督启用后，Runner 保持暂停，Mock 在截止后 8 毫秒收到 EOF，专属进程组停止，租约保留且无 ACK。恢复后对账关闭租约，Mock 只收到首行。[正式工作负载规格](../specs/b01-p04-formal-runner-lifecycle/spec.md)
 
+- B01 / P04 在 Linux AMD64 回环 Mock 上叠加 Runner 暂停与 mTLS Gateway 断线，使用 PostgreSQL 17.12 和 Go `FollowPreparedPlans` 验证。原回归调用方在先收到租约截止错误时未重连。修正回归入口后，Mock 在截止后 500 毫秒内收到 EOF，专属进程组停止。Gateway 离线时旧租约仍打开、无 ACK，同分片后继 attempt 被拒。新会话对账只关闭一次且无耗尽结果，Mock 只收到首行。后继 token 递增，旧连接授权和用旧 token 确认后继停流均被拒。隔离副本将监督截止推迟 2 秒后，回归按预期在 EOF 断言处失败。[正式工作负载规格](../specs/b01-p04-formal-runner-lifecycle/spec.md)
+
 ## 待办
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
@@ -154,4 +156,4 @@
 
 ## 下一轮入口
 
-从最新 `main` 开始，验证正式 HTTP 批次在 Runner 暂停与 Gateway 断线叠加时的硬截止、重连对账和旧 fencing token 隔离。指定部署可用时，使用独立 Runner 和 Gateway 主机采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)
+从最新 `main` 确认正式 HTTP 叠加故障回归已合并。指定非生产部署可用后，在独立 Runner 和 Gateway 主机复测并采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 整栈验收。[验收追踪](V1.2-traceability.md)

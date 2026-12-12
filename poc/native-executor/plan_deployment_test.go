@@ -73,29 +73,33 @@ func TestFormalPlanDeploymentRunner(t *testing.T) {
 		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 	}
 	switch config.Result {
-	case "paused_deadline", "lifecycle", "stop_pending", "workload_failure", "deadline", "disconnect", "restart":
+	case "paused_deadline", "paused_disconnect", "lifecycle", "stop_pending", "workload_failure", "deadline", "disconnect", "restart":
 		preparer, err := NewPlanPreparer(config.Python)
 		if err != nil {
 			t.Fatal(err)
 		}
 		gateway.lookup = loopback
 		err = gateway.FollowPreparedPlans(ctx, local, registration, targets, preparer)
-		if ((config.Result == "deadline" || config.Result == "paused_deadline") && errors.Is(err, context.DeadlineExceeded)) ||
-			(config.Result == "disconnect" && grpcstatus.Code(err) == codes.Unavailable) {
-			if config.Result == "disconnect" {
-				ready, cancel := context.WithTimeout(ctx, 5*time.Second)
-				_, readyErr := gateway.client.Register(ready, registration, grpc.WaitForReady(true))
-				cancel()
-				if readyErr != nil {
-					t.Fatal(readyErr)
-				}
-				// A fresh session reconciles before receiving any replay.
-				err = gateway.FollowPreparedPlans(ctx, local, registration, targets, preparer)
-				if !errors.Is(err, context.Canceled) {
+		expired := errors.Is(err, context.DeadlineExceeded)
+		gatewayLost := grpcstatus.Code(err) == codes.Unavailable
+		switch {
+		case config.Result == "disconnect" && gatewayLost,
+			config.Result == "paused_disconnect" && (gatewayLost || expired):
+			if config.Result == "paused_disconnect" {
+				// Keep Gateway offline until the original session has returned.
+				if err := os.WriteFile(configPath+".session-ended", nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				return
 			}
+			ready, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, readyErr := gateway.client.Register(ready, registration, grpc.WaitForReady(true))
+			cancel()
+			if readyErr != nil {
+				t.Fatal(readyErr)
+			}
+			// A fresh session reconciles before receiving any replay.
+			err = gateway.FollowPreparedPlans(ctx, local, registration, targets, preparer)
+		case (config.Result == "deadline" || config.Result == "paused_deadline") && expired:
 			reconnect, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			if err := gateway.Reconcile(reconnect, local, registration); err != nil {
