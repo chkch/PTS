@@ -414,15 +414,40 @@ class PostgresLeaseStore:
             raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
         with self._connect() as conn:
             _require_registered(conn, runner_id)
+            # Serialize the first dataset ACK with renewals, stops and command staging.
+            dataset_lease = conn.execute(
+                """
+                SELECT l.status, l.expires_at
+                FROM runner_commands c
+                JOIN outbox_events e ON e.event_id = c.event_id
+                JOIN resource_leases l
+                    ON l.fencing_token = e.fencing_token AND l.node_id = c.node_id
+                JOIN dataset_allocations d
+                    ON d.fencing_token = l.fencing_token AND d.read_policy IS NOT NULL
+                WHERE c.event_id = %s AND c.node_id = %s AND e.event_type = 'reserved'
+                FOR UPDATE OF l
+                """,
+                (command_id, runner_id),
+            ).fetchone()
+            active_deadline = (
+                dataset_lease["expires_at"]
+                if dataset_lease and dataset_lease["status"] == "active"
+                else None
+            )
             row = conn.execute(
                 """
                 UPDATE runner_commands
                 SET acknowledged_at = coalesce(acknowledged_at, clock_timestamp())
-                WHERE event_id = %s AND node_id = %s RETURNING event_id
+                WHERE event_id = %s AND node_id = %s
+                  AND (%s OR acknowledged_at IS NOT NULL
+                       OR (NOT superseded AND %s > clock_timestamp()))
+                RETURNING event_id
                 """,
-                (command_id, runner_id),
+                (command_id, runner_id, dataset_lease is None, active_deadline),
             ).fetchone()
             if row is None:
+                if dataset_lease is not None:
+                    raise LeaseError("RUNNER_COMMAND_STALE")
                 raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
 
     def register_runner(self, registration: RunnerRegistration) -> RegisteredRunner:

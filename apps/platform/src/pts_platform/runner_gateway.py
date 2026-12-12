@@ -34,6 +34,7 @@ _LEASE_STATUS = {
     "RUNNER_LEASE_MISMATCH": grpc.StatusCode.PERMISSION_DENIED,
     "STALE_FENCE": grpc.StatusCode.FAILED_PRECONDITION,
     "RUNNER_COMMAND_NOT_FOUND": grpc.StatusCode.NOT_FOUND,
+    "RUNNER_COMMAND_STALE": grpc.StatusCode.FAILED_PRECONDITION,
 }
 _NOTICE = {"reserved": wire.LEASE_NOTICE_TYPE_RESERVED, "closed": wire.LEASE_NOTICE_TYPE_CLOSED}
 
@@ -115,23 +116,42 @@ class _Gateway(rpc.RunnerGatewayServicer):
             ready = next(request_iterator, None)
             if ready is None or not ready.HasField("ready"):
                 context.abort(grpc.StatusCode.INVALID_ARGUMENT, "RUNNER_CONTROL_READY_REQUIRED")
+            dataset_capable = wire.RUNNER_CAPABILITY_DATASET_INPUT_V1 in ready.capabilities
             done = Event()
             if not context.add_callback(done.set):
                 return
             with _ledger_errors(context):
                 while not done.is_set():
                     commands = self._store.list_runner_commands(
-                        node, limit=1, include_dataset_commands=False
+                        node, limit=1, include_dataset_commands=dataset_capable
                     )
                     if not commands:
                         done.wait(CONTROL_POLL_SECONDS)
                         continue
                     command = commands[0]
-                    yield wire.RunnerCommand(
+                    message = wire.RunnerCommand(
                         command_id=command.command_id,
                         notice_type=_NOTICE[command.event_type],
                         lease=_open_lease(command.lease),
                     )
+                    if command.dataset_input is not None:
+                        allocation = command.dataset_input.allocation
+                        policy = command.dataset_input.read_policy
+                        message.dataset_input.CopyFrom(
+                            wire.DatasetInput(
+                                ref=wire.DatasetReference(**allocation.dataset_ref.model_dump()),
+                                start_row=allocation.start_row,
+                                end_row=allocation.end_row,
+                                read_policy=wire.DatasetReadPolicy(
+                                    mode=policy.mode,
+                                    exhaustion=policy.exhaustion,
+                                    order=policy.order,
+                                ),
+                            )
+                        )
+                        if policy.seed is not None:
+                            message.dataset_input.read_policy.seed = str(policy.seed)
+                    yield message
                     receipt = next(request_iterator, None)
                     if receipt is None:
                         return

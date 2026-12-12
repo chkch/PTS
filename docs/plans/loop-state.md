@@ -49,6 +49,8 @@
 
 - S005-X 交付云端混合分片调度回归，并接入 PostgreSQL CI。覆盖不同分片并行、同分片对账后接管、固定数据集行段隔离和容器强杀后的旧租约隔离。[混合分片规格](../specs/005x-mixed-shard-scheduling/spec.md)
 
+- P04 交付 Runner mTLS 参数命令投递。Go Runner 按控制流声明能力，接收固定版本、行段和读取策略，重连可重放未确认命令。旧 Runner 继续接收普通预留和关闭通知。[投递规格](../specs/p04-runner-command-delivery/spec.md)
+
 ## 验证结果
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
@@ -96,12 +98,14 @@
 
 - S005-X 在 Linux AMD64 rootless Docker 中先验证新增断言失败，再通过混合分片回归。分区期间不同分片并行，恢复后同分片按旧停流、新接管的顺序发流。云端 Python 480 项通过，12 项 ClickHouse 用例跳过。Go 竞态测试、Ruff 和 Python 构建通过。[验证记录](../specs/005x-mixed-shard-scheduling/tasks.md)
 
+- P04 mTLS 契约先因缺少能力声明和 Go 接收入口失败，随后验证固定版本和大整数种子、节点隔离、未确认命令重放、续租信息和迟到 ACK 拒绝。云端含独立容器拓扑的 Python 回归 481 项通过，12 项 ClickHouse 用例跳过。Go 竞态测试、Ruff 和 Python 构建通过。[验证记录](../specs/p04-runner-command-delivery/spec.md#验证)
+
 ## 待办
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
-- P04 仍需接入 Runner mTLS 传输、Go Native 执行和整栈验证。部署迁移后先更新 Gateway，再启用新的参数调度写入。B01 仍需补齐成员管理、审计与正式执行授权。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。
+- P04 仍需接入 Go Native 固定版本取行、执行准备和整栈验证。部署迁移后先更新 Gateway，再为有参数处理函数的 Runner 启用能力和参数调度。B01 仍需补齐成员管理、审计与正式执行授权。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
 
-从最新 `main` 开始，接入 P04 持久输入的 Runner mTLS 能力协商和命令投递，覆盖 Go Runner 接收、断线重放、过期拒绝和旧 Runner 兼容。指定部署可用时，使用 S005-S 监督模式在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障和混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)
+从最新 `main` 开始，把 P04 参数命令接入 Go Native 执行准备。按固定引用读取版本，核对内容和结构摘要，只在分配区间取行，并验证种子复现、耗尽策略、重放幂等和到期拒绝。指定部署可用时，使用 S005-S 监督模式在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障和混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)

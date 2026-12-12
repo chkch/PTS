@@ -106,6 +106,7 @@ class Deployment:
         work=None,
         node="n1",
         workload_host="",
+        dataset=False,
     ):
         work = work or self.work
         config, log, pids = (work / f"{name}.{suffix}" for suffix in ("json", "log", "pids"))
@@ -119,6 +120,7 @@ class Deployment:
                     "Key": str(runtime / "runner.key") if container else str(runtime / "n1.key"),
                     "Node": node,
                     "WorkloadHost": workload_host,
+                    "Dataset": dataset,
                     "Root": str(runtime / name),
                     "Supervisor": str(runtime / "lease-supervisor"),
                     "PIDs": str(runtime / pids.name),

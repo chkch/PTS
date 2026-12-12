@@ -2,6 +2,7 @@ package nativeexecutor
 
 import (
 	"context"
+	"errors"
 	"net"
 	"reflect"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/emptypb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type reconciliationServer struct {
@@ -210,5 +212,32 @@ func TestControlStreamAppliesOnlyOriginalFenceAndAcknowledgesReplay(t *testing.T
 	current, err := local.Status(leaseRunID(9))
 	if err != nil || current.State != Running {
 		t.Fatalf("new lease = %+v, %v", current, err)
+	}
+}
+
+func TestDatasetCommandPastDeadlineNeverReachesHandler(t *testing.T) {
+	const digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	command := &runnerpb.RunnerCommand{
+		CommandId: 1, NoticeType: runnerpb.LeaseNoticeType_LEASE_NOTICE_TYPE_RESERVED,
+		Lease: &runnerpb.OpenLease{
+			Key:          &runnerpb.LeaseKey{ProjectId: "p", RunId: "r", ShardId: "s", Attempt: 1},
+			FencingToken: 1, ExpiresAt: timestamppb.New(time.Now().Add(-time.Second)),
+		},
+		DatasetInput: &runnerpb.DatasetInput{
+			Ref: &runnerpb.DatasetReference{
+				ProjectId: "p", DatasetId: "d", Version: 1, ContentSha256: digest, SchemaSha256: digest,
+			},
+			EndRow: 1,
+			ReadPolicy: &runnerpb.DatasetReadPolicy{
+				Mode: "unique", Exhaustion: "stop_run", Order: "sequential",
+			},
+		},
+	}
+	err := handleDatasetCommand(context.Background(), command, func(context.Context, *runnerpb.RunnerCommand) error {
+		t.Fatal("expired command reached the handler")
+		return nil
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expired command: %v", err)
 	}
 }

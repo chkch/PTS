@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/chkch/PTS/poc/native-executor/runnerpb"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // TestDeploymentRunnerProcess runs in its own process under the PostgreSQL deployment test.
@@ -26,6 +28,7 @@ func TestDeploymentRunnerProcess(t *testing.T) {
 		Node, WorkloadHost, Shard                                  string
 		Token, Revision, Attempt                                   uint64
 		Deadline                                                   time.Time
+		Dataset                                                    bool
 	}
 	data, err := os.ReadFile(configPath)
 	if err != nil {
@@ -68,6 +71,35 @@ func TestDeploymentRunnerProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 		fmt.Println("reconciled")
+	}
+	if config.Dataset {
+		gateway := connect()
+		defer gateway.Close()
+		retry := errors.New("disconnect before ACK")
+		attempts := 0
+		handle := func(ctx context.Context, command *runnerpb.RunnerCommand) error {
+			deadline, ok := ctx.Deadline()
+			if !ok || !deadline.Equal(command.GetLease().GetExpiresAt().AsTime()) {
+				return errors.New("handler context does not match lease deadline")
+			}
+			encoded, err := protojson.Marshal(command)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("dataset command %s\n", encoded)
+			attempts++
+			if attempts == 1 {
+				return retry
+			}
+			return nil
+		}
+		if err := gateway.FollowDatasetCommands(ctx, local, registration, handle); !errors.Is(err, retry) {
+			t.Fatalf("expected disconnect before ACK: %v", err)
+		}
+		if err := gateway.FollowDatasetCommands(ctx, local, registration, handle); err != nil {
+			t.Fatal(err)
+		}
+		return
 	}
 	if config.Token == 0 {
 		reconcile()
