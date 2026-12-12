@@ -4,13 +4,14 @@ import hashlib
 import os
 import re
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field, TypeAdapter
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
+from starlette.responses import JSONResponse
 
 from pts_platform.datasets.execution import DatasetExecutionConfig
 from pts_platform.datasets.models import ID, Contract, DatasetLimits, Digest
@@ -22,10 +23,21 @@ from pts_platform.datasets.storage import (
 )
 from pts_platform.datasets.upload import dataset_upload_router
 from pts_platform.http_spec.models import strict_json
+from pts_platform.project_membership import (
+    ManagedRole,
+    MemberGrant,
+    MemberPage,
+    MemberRoleChange,
+    MembershipAuditPage,
+    PostgresProjectMembership,
+    ProjectMembershipUnavailable,
+    ProjectRole,
+)
 
 _BEARER = HTTPBearer(auto_error=False)
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _MAX_CONFIG_BYTES = 8 * 1024
+_MAX_ROLE_BYTES = 1024
 _CONFIG_ERRORS = {
     "PERMISSION_DENIED": 403,
     "DATASET_VERSION_NOT_FOUND": 404,
@@ -39,13 +51,10 @@ class ProjectWriter(Contract):
     projects: Annotated[tuple[ID, ...], Field(min_length=1)]
 
 
-ProjectRole = Literal["editor", "operator", "viewer"]
-
-
 class ProjectMember(Contract):
     member_id: ID
     token_sha256: Digest = Field(repr=False)
-    project_roles: Annotated[dict[ID, ProjectRole], Field(min_length=1)]
+    project_roles: dict[ID, ProjectRole]
 
 
 def create_control_plane(
@@ -54,51 +63,148 @@ def create_control_plane(
     *,
     limits: DatasetLimits | None = None,
     members: tuple[ProjectMember, ...] = (),
+    membership: PostgresProjectMembership | None = None,
 ) -> FastAPI:
     """Mount parameter endpoints with operator-provisioned project roles."""
-    roles_by_token: dict[str, dict[str, ProjectRole]] = {
-        writer.token_sha256: dict.fromkeys(writer.projects, "editor") for writer in writers
+    managed_projects = {
+        project
+        for member in members
+        for project, role in member.project_roles.items()
+        if role == "admin"
     }
-    roles_by_token.update((member.token_sha256, member.project_roles.copy()) for member in members)
-    if len(roles_by_token) != len(writers) + len(members):
+    if membership is None and (managed_projects or any(not m.project_roles for m in members)):
+        raise ValueError("configure PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN for managed membership")
+    principals: dict[str, ProjectMember | ProjectWriter] = {
+        writer.token_sha256: writer for writer in writers
+    }
+    principals.update((member.token_sha256, member.model_copy(deep=True)) for member in members)
+    if len(principals) != len(writers) + len(members):
         raise ValueError("duplicate project credential")
-    if len({member.member_id for member in members}) != len(members):
+    members_by_id = {
+        principal.member_id: principal
+        for principal in principals.values()
+        if isinstance(principal, ProjectMember)
+    }
+    if len(members_by_id) != len(members):
         raise ValueError("duplicate project member ID")
 
     async def authenticate(
         request: Request,
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_BEARER)],
-    ) -> dict[str, ProjectRole]:
-        roles = None
+    ) -> ProjectMember | ProjectWriter:
+        principal = None
         if (
             credentials is not None
             and len(request.headers.getlist("authorization")) == 1
             and _TOKEN.fullmatch(credentials.credentials)
         ):
             digest = hashlib.sha256(credentials.credentials.encode("ascii")).hexdigest()
-            roles = roles_by_token.get(digest)
-        if roles is None:
+            principal = principals.get(digest)
+        if principal is None:
             raise HTTPException(
                 401,
                 detail={"code": "AUTHENTICATION_REQUIRED"},
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        return roles
+        return principal
+
+    Authenticated = Annotated[ProjectMember | ProjectWriter, Depends(authenticate)]
 
     def require_role(*allowed_roles: ProjectRole):
-        async def authorize(
-            project_id: str, roles: Annotated[dict[str, ProjectRole], Depends(authenticate)]
-        ) -> str:
-            if roles.get(project_id) not in allowed_roles:
+        async def authorize(project_id: str, principal: Authenticated) -> str:
+            if isinstance(principal, ProjectWriter):
+                role = "editor" if project_id in principal.projects else None
+            else:
+                role = principal.project_roles.get(project_id)
+                if membership is not None and role != "admin":
+                    role = await run_in_threadpool(
+                        membership.role, project_id, principal.member_id, role
+                    )
+            if role not in allowed_roles:
                 raise HTTPException(403, detail={"code": "PERMISSION_DENIED"})
             return project_id
 
         return authorize
 
-    authorize_upload = require_role("editor")
-    authorize_config = require_role("editor", "operator")
+    authorize_upload = require_role("editor", "admin")
+    authorize_config = require_role("editor", "operator", "admin")
 
     app = FastAPI(title="PTS Control Plane")
+    if membership is not None:
+
+        async def require_admin(project_id: str, principal: Authenticated) -> ProjectMember:
+            if (
+                not isinstance(principal, ProjectMember)
+                or principal.project_roles.get(project_id) != "admin"
+            ):
+                raise HTTPException(403, detail={"code": "PERMISSION_DENIED"})
+            return principal
+
+        @app.exception_handler(ProjectMembershipUnavailable)
+        async def membership_unavailable(
+            _request: Request, _exc: ProjectMembershipUnavailable
+        ) -> JSONResponse:
+            return JSONResponse(
+                {"detail": {"code": "PROJECT_MEMBERSHIP_UNAVAILABLE"}}, status_code=503
+            )
+
+        def current_file_role(project_id: str, member_id: str) -> ManagedRole | None:
+            member = members_by_id.get(member_id)
+            if member is None:
+                raise HTTPException(404, detail={"code": "PROJECT_MEMBER_NOT_FOUND"})
+            role = member.project_roles.get(project_id)
+            if role == "admin":
+                raise HTTPException(409, detail={"code": "PROJECT_ADMIN_MANAGED_BY_OPERATOR"})
+            return role
+
+        Admin = Annotated[ProjectMember, Depends(require_admin)]
+        members_path = "/api/v1/projects/{project_id}/members"
+
+        @app.get(members_path)
+        async def list_members(
+            project_id: str, _admin: Admin, after: Annotated[ID | None, Query()] = None
+        ) -> MemberPage:
+            catalog = {
+                member_id: member.project_roles.get(project_id)
+                for member_id, member in members_by_id.items()
+            }
+            return await run_in_threadpool(membership.members, project_id, catalog, after or "")
+
+        @app.put(
+            f"{members_path}/{{member_id}}",
+            openapi_extra={
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": MemberRoleChange.model_json_schema()}
+                    },
+                }
+            },
+        )
+        async def set_member(
+            project_id: str, member_id: ID, admin: Admin, request: Request
+        ) -> MemberGrant:
+            fallback = current_file_role(project_id, member_id)
+            change = await _read_role_change(request)
+            await run_in_threadpool(
+                membership.change, project_id, admin.member_id, member_id, fallback, change.role
+            )
+            return MemberGrant(member_id=member_id, role=change.role)
+
+        @app.delete(f"{members_path}/{{member_id}}", status_code=204)
+        async def revoke_member(project_id: str, member_id: ID, admin: Admin) -> Response:
+            fallback = current_file_role(project_id, member_id)
+            await run_in_threadpool(
+                membership.change, project_id, admin.member_id, member_id, fallback, None
+            )
+            return Response(status_code=204)
+
+        @app.get("/api/v1/projects/{project_id}/audit-logs")
+        async def list_audit(
+            project_id: str, _admin: Admin, after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0
+        ) -> MembershipAuditPage:
+            return await run_in_threadpool(membership.audit, project_id, after)
+
     app.include_router(
         dataset_upload_router(store, authorize_upload, limits=limits), prefix="/api/v1"
     )
@@ -152,6 +258,24 @@ def create_control_plane(
     return app
 
 
+async def _read_role_change(request: Request) -> MemberRoleChange:
+    content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    encoding = request.headers.get("content-encoding", "identity").strip().lower()
+    if content_type != "application/json" or encoding != "identity":
+        raise HTTPException(415, detail={"code": "PROJECT_MEMBER_FORMAT_UNSUPPORTED"})
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > _MAX_ROLE_BYTES:
+                raise HTTPException(413, detail={"code": "PROJECT_MEMBER_LIMIT_EXCEEDED"})
+            body.extend(chunk)
+        return MemberRoleChange.model_validate(strict_json(body.decode("utf-8")))
+    except ClientDisconnect:
+        raise HTTPException(400, detail={"code": "PROJECT_MEMBER_REQUEST_INTERRUPTED"}) from None
+    except (ValueError, RecursionError):
+        raise HTTPException(422, detail={"code": "PROJECT_MEMBER_ROLE_INVALID"}) from None
+
+
 def app_from_environment() -> FastAPI:
     """ASGI factory using operator-owned grants and a configured dataset store."""
     writers_file = os.getenv("PTS_PROJECT_WRITERS_FILE")
@@ -177,4 +301,6 @@ def app_from_environment() -> FastAPI:
         store = PostgresDatasetVersionStore(postgres_dsn)
     else:
         store = DatasetVersionStore(Path(sqlite_path))
-    return create_control_plane(store, writers, members=members)
+    membership_dsn = os.getenv("PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN")
+    membership = PostgresProjectMembership(membership_dsn) if membership_dsn else None
+    return create_control_plane(store, writers, members=members, membership=membership)
