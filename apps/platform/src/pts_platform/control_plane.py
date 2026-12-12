@@ -4,7 +4,7 @@ import hashlib
 import os
 import re
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -39,43 +39,68 @@ class ProjectWriter(Contract):
     projects: Annotated[tuple[ID, ...], Field(min_length=1)]
 
 
+ProjectRole = Literal["editor", "operator", "viewer"]
+
+
+class ProjectMember(Contract):
+    member_id: ID
+    token_sha256: Digest = Field(repr=False)
+    project_roles: Annotated[dict[ID, ProjectRole], Field(min_length=1)]
+
+
 def create_control_plane(
     store: DatasetStore,
     writers: tuple[ProjectWriter, ...],
     *,
     limits: DatasetLimits | None = None,
+    members: tuple[ProjectMember, ...] = (),
 ) -> FastAPI:
-    """Mount parameter endpoints with operator-provisioned project write grants."""
-    projects_by_token = {writer.token_sha256: frozenset(writer.projects) for writer in writers}
-    if len(projects_by_token) != len(writers):
-        raise ValueError("duplicate service account credential")
+    """Mount parameter endpoints with operator-provisioned project roles."""
+    roles_by_token: dict[str, dict[str, ProjectRole]] = {
+        writer.token_sha256: dict.fromkeys(writer.projects, "editor") for writer in writers
+    }
+    roles_by_token.update((member.token_sha256, member.project_roles.copy()) for member in members)
+    if len(roles_by_token) != len(writers) + len(members):
+        raise ValueError("duplicate project credential")
+    if len({member.member_id for member in members}) != len(members):
+        raise ValueError("duplicate project member ID")
 
-    async def authorize_write(
-        project_id: str,
+    async def authenticate(
         request: Request,
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_BEARER)],
-    ) -> str:
-        projects = None
+    ) -> dict[str, ProjectRole]:
+        roles = None
         if (
             credentials is not None
             and len(request.headers.getlist("authorization")) == 1
             and _TOKEN.fullmatch(credentials.credentials)
         ):
             digest = hashlib.sha256(credentials.credentials.encode("ascii")).hexdigest()
-            projects = projects_by_token.get(digest)
-        if projects is None:
+            roles = roles_by_token.get(digest)
+        if roles is None:
             raise HTTPException(
                 401,
                 detail={"code": "AUTHENTICATION_REQUIRED"},
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        if project_id not in projects:
-            raise HTTPException(403, detail={"code": "PERMISSION_DENIED"})
-        return project_id
+        return roles
+
+    def require_role(*allowed_roles: ProjectRole):
+        async def authorize(
+            project_id: str, roles: Annotated[dict[str, ProjectRole], Depends(authenticate)]
+        ) -> str:
+            if roles.get(project_id) not in allowed_roles:
+                raise HTTPException(403, detail={"code": "PERMISSION_DENIED"})
+            return project_id
+
+        return authorize
+
+    authorize_upload = require_role("editor")
+    authorize_config = require_role("editor", "operator")
 
     app = FastAPI(title="PTS Control Plane")
     app.include_router(
-        dataset_upload_router(store, authorize_write, limits=limits), prefix="/api/v1"
+        dataset_upload_router(store, authorize_upload, limits=limits), prefix="/api/v1"
     )
 
     @app.post(
@@ -93,7 +118,7 @@ def create_control_plane(
     )
     async def execution_config(
         request: Request,
-        authorized_project: Annotated[str, Depends(authorize_write)],
+        authorized_project: Annotated[str, Depends(authorize_config)],
     ) -> DatasetExecutionConfig:
         content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
         if content_type != "application/json":
@@ -128,9 +153,21 @@ def create_control_plane(
 
 
 def app_from_environment() -> FastAPI:
-    """ASGI factory using an operator-owned grant file and a configured dataset store."""
-    grants = Path(os.environ["PTS_PROJECT_WRITERS_FILE"]).read_bytes()
-    writers = TypeAdapter(tuple[ProjectWriter, ...]).validate_json(grants)
+    """ASGI factory using operator-owned grants and a configured dataset store."""
+    writers_file = os.getenv("PTS_PROJECT_WRITERS_FILE")
+    members_file = os.getenv("PTS_PROJECT_MEMBERS_FILE")
+    if not (writers_file or members_file):
+        raise ValueError("configure PTS_PROJECT_WRITERS_FILE or PTS_PROJECT_MEMBERS_FILE")
+    writers = ()
+    if writers_file:
+        writers = TypeAdapter(tuple[ProjectWriter, ...]).validate_json(
+            Path(writers_file).read_bytes()
+        )
+    members = ()
+    if members_file:
+        members = TypeAdapter(tuple[ProjectMember, ...]).validate_python(
+            strict_json(Path(members_file).read_text(encoding="utf-8"))
+        )
     sqlite_path = os.getenv("PTS_DATASET_DB", "")
     postgres_dsn = os.getenv("PTS_DATASET_POSTGRES_DSN", "")
     if bool(sqlite_path) == bool(postgres_dsn):
@@ -140,4 +177,4 @@ def app_from_environment() -> FastAPI:
         store = PostgresDatasetVersionStore(postgres_dsn)
     else:
         store = DatasetVersionStore(Path(sqlite_path))
-    return create_control_plane(store, writers)
+    return create_control_plane(store, writers, members=members)

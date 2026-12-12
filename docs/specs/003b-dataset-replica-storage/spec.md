@@ -9,5 +9,5 @@
 ## 部署
 
 1. 将 `PTS_POSTGRES_DSN` 指向目标数据库及 schema，用迁移账号执行 `uv run --locked alembic upgrade head`。如共用租约账本数据库，迁移沿用该账本的现有 Alembic 历史。
-2. 各控制面副本使用相同的 `PTS_DATASET_POSTGRES_DSN` 目标和一致的 `PTS_PROJECT_WRITERS_FILE` 授权内容，清除 `PTS_DATASET_DB`。控制面数据库账号需要目标 schema 的 USAGE，以及 `parameter_dataset_versions` 表的 SELECT 和 INSERT 权限。
+2. 各控制面副本使用相同的 `PTS_DATASET_POSTGRES_DSN` 目标和一致的 [B01 项目成员或服务账号配置](../b01-p04-project-rbac/spec.md)，清除 `PTS_DATASET_DB`。控制面数据库账号需要目标 schema 的 USAGE，以及 `parameter_dataset_versions` 表的 SELECT 和 INSERT 权限。
 3. 沿用[控制面启动与调用方式](../003b-dataset-execution-config/spec.md#启动与调用)。先通过一个副本上传文件，再用另一个副本生成固定版本执行配置。
