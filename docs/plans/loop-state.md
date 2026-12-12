@@ -57,6 +57,8 @@
 
 - P04 将 Native 参数耗尽接入调度与停流对账。`stop_run` 停止本 run 的各分片，`stop_chain` 停止同一项目内本次链执行的各 run。其他租约在证实停流或超过 TTL 加回收缓冲后关闭，账户进入既有隔离流程。[耗尽对账规格](../specs/p04-native-exhaustion-reconciliation/spec.md)
 
+- B01 交付项目成员列表、角色授予与撤销，以及项目审计分页。管理员管理已登记身份的项目权限。普通成员的 P04 授权跨副本读取 PostgreSQL 中的角色变更，历史撤销记录在移除项目管理员后仍有效。[成员管理与审计规格](../specs/b01-project-membership-audit/spec.md)
+
 ## 验证结果
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
@@ -112,12 +114,14 @@
 
 - P04 调度契约先因缺少链成员入口失败，随后通过 PostgreSQL 定向验证。四项 Native 部署回归通过，覆盖在线耗尽上报、跨节点停流、断线补报、硬 TTL 和进程重启隔离后的安全回收。Go 竞态测试、Ruff 和 Python 构建通过。
 
+- B01 成员管理契约先因缺少管理角色和身份登记入口失败。实现后 PostgreSQL 17.12 与控制面定向回归 31 项通过，覆盖项目隔离、跨副本即时撤权、重复请求、并发审计、事务回滚、分页和撤权记录持久化。Ruff 和 Python 构建通过。
+
 ## 待办
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
-- P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。B01 仍需补齐成员管理、审计与正式执行授权。
+- P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。B01 仍需补齐正式执行授权和目标审批。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
 
-从最新 `main` 开始，推进 B01 的项目成员管理与审计，落实正式执行授权后再开放 P04 参数执行。指定部署可用时，使用 S005-S 监督模式在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障和混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)
+从最新 `main` 开始，推进 B01 正式执行授权，验证执行角色、项目环境和目标审批，再开放 P04 参数执行。指定部署可用时，使用 S005-S 监督模式在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障和混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)

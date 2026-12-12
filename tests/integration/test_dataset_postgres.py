@@ -339,3 +339,225 @@ async def test_preparation_validates_store_and_rolls_back_failed_reservation(
         prepare_shard(scheduler_db, config)
     with psycopg.connect(scheduler_db) as db:
         assert db.execute("SELECT count(*) FROM resource_leases").fetchone() == (0,)
+
+
+ADMIN_TOKEN = "C" * 43
+MEMBERS = f"{PROJECT}/members"
+AUDIT = f"{PROJECT}/audit-logs"
+
+
+def bearer(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+async def managed_replicas(dataset_dsn, monkeypatch):
+    catalog = Path(os.environ["PTS_PROJECT_MEMBERS_FILE"])
+    entries = json.loads(catalog.read_text())
+    entries.extend(
+        {
+            "member_id": member_id,
+            "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+            "project_roles": roles,
+        }
+        for member_id, token, roles in (
+            ("admin", ADMIN_TOKEN, {"p1": "admin"}),
+            ("other-admin", "D" * 43, {"p2": "admin"}),
+            ("new", "E" * 43, {}),
+        )
+    )
+    catalog.write_text(json.dumps(entries))
+    monkeypatch.setenv("PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN", dataset_dsn)
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app_from_environment()), base_url="http://first"
+        ) as first,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app_from_environment()), base_url="http://second"
+        ) as second,
+    ):
+        yield first, second
+
+
+@pytest.mark.anyio
+async def test_membership_changes_apply_across_replicas(managed_replicas):
+    first, second = managed_replicas
+    admin = bearer(ADMIN_TOKEN)
+    new = bearer("E" * 43)
+    url = f"{UPLOAD}/1"
+    assert (
+        await second.put(url, headers={**CSV, **new}, content=b"account\na\n")
+    ).status_code == 403
+    assert (await first.get(MEMBERS, headers=admin)).json() == {
+        "items": [{"member_id": "admin", "role": "admin"}, {"member_id": "qa", "role": "operator"}],
+        "next_after": None,
+    }
+    assert (await first.put(f"{MEMBERS}/new", headers=admin, json={"role": "editor"})).json() == {
+        "member_id": "new",
+        "role": "editor",
+    }
+    uploaded = await second.put(url, headers={**CSV, **new}, content=b"account\na\n")
+    assert uploaded.status_code == 200
+    config = {"dataset_ref": uploaded.json()["ref"]}
+    assert (await second.post(CONFIG, headers=OPERATOR_AUTH, json=config)).status_code == 200
+    for _ in range(2):
+        assert (await first.delete(f"{MEMBERS}/qa", headers=admin)).status_code == 204
+    assert (await second.post(CONFIG, headers=OPERATOR_AUTH, json=config)).status_code == 403
+    assert (await second.post(CONFIG, headers=AUTH, json=config)).status_code == 200
+    assert (
+        await first.put(f"{MEMBERS}/new", headers=admin, json={"role": "editor"})
+    ).status_code == 200
+    response = await second.get(AUDIT, headers=admin)
+    assert response.status_code == 200
+    events = response.json()["items"]
+    assert [
+        (
+            e["project_id"],
+            e["actor_member_id"],
+            e["target_member_id"],
+            e["before_role"],
+            e["after_role"],
+        )
+        for e in events
+    ] == [("p1", "admin", "new", None, "editor"), ("p1", "admin", "qa", "operator", None)]
+    assert all(e["occurred_at"] for e in events)
+    assert "token" not in response.text
+    assert (await second.get(AUDIT.replace("/p1/", "/p2/"), headers=bearer("D" * 43))).json() == {
+        "items": [],
+        "next_after": None,
+    }
+    assert (await second.get(AUDIT, headers=admin, params={"after": events[0]["event_id"]})).json()[
+        "items"
+    ] == events[1:]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_from_environment()), base_url="http://restart"
+    ) as restarted:
+        assert (await restarted.post(CONFIG, headers=OPERATOR_AUTH, json=config)).status_code == 403
+        assert (await restarted.get(AUDIT, headers=admin)).json() == response.json()
+
+
+@pytest.mark.anyio
+async def test_membership_authorizes_before_body_and_restricts_admins(managed_replicas):
+    first, _ = managed_replicas
+    admin = bearer(ADMIN_TOKEN)
+    admin_url = f"{MEMBERS}/admin"
+
+    async def unread_body():
+        pytest.fail("denied request consumed the body")
+        yield b""
+
+    for headers, status in (({}, 401), (AUTH, 403), (OPERATOR_AUTH, 403), (bearer("D" * 43), 403)):
+        response = await first.put(f"{MEMBERS}/new", headers=headers, content=unread_body())
+        assert response.status_code == status
+        assert (await first.get(MEMBERS, headers=headers)).status_code == status
+        assert (await first.get(AUDIT, headers=headers)).status_code == status
+    assert (await first.put(admin_url, headers=admin, json={"role": "viewer"})).status_code == 409
+    assert (await first.delete(admin_url, headers=admin)).status_code == 409
+    assert (
+        await first.put(f"{MEMBERS}/absent", headers=admin, json={"role": "editor"})
+    ).status_code == 404
+    assert (
+        await first.put(f"{MEMBERS}/new", headers=admin, json={"role": "admin"})
+    ).status_code == 422
+    response = await first.put(
+        f"{MEMBERS}/new",
+        headers={**admin, "Content-Type": "application/json"},
+        content=b'{"role":"viewer","role":"editor"}',
+    )
+    assert response.json() == {"detail": {"code": "PROJECT_MEMBER_ROLE_INVALID"}}
+    assert (await first.get(AUDIT, headers=admin)).json()["items"] == []
+
+
+@pytest.mark.anyio
+async def test_membership_serializes_changes_and_rolls_back_with_audit(
+    managed_replicas, dataset_dsn
+):
+    first, second = managed_replicas
+    admin = bearer(ADMIN_TOKEN)
+    target = f"{MEMBERS}/qa"
+    responses = await asyncio.gather(
+        *(
+            client.put(target, headers=admin, json={"role": role})
+            for client, role in ((first, "viewer"), (second, "editor"))
+        )
+    )
+    assert all(response.status_code == 200 for response in responses)
+    events = (await first.get(AUDIT, headers=admin)).json()["items"]
+    assert [event["before_role"] for event in events] == ["operator", events[0]["after_role"]]
+    assert {event["after_role"] for event in events} == {"viewer", "editor"}
+    assert (await first.get(MEMBERS, headers=admin, params={"after": "admin"})).json()["items"] == [
+        {"member_id": "qa", "role": events[-1]["after_role"]}
+    ]
+
+    with psycopg.connect(dataset_dsn) as db:
+        db.execute(
+            "ALTER TABLE project_membership_audit ADD CHECK (after_role IS NOT NULL) NOT VALID"
+        )
+    denied = await second.delete(target, headers=admin)
+    assert denied.status_code == 503
+    assert (await first.get(AUDIT, headers=admin)).json()["items"] == events
+    assert (await second.get(MEMBERS, headers=admin)).json()["items"][-1]["role"] == events[-1][
+        "after_role"
+    ]
+
+    with psycopg.connect(dataset_dsn) as db:
+        db.execute("ALTER TABLE project_member_roles RENAME TO unavailable")
+    unavailable = await second.post(CONFIG, headers=OPERATOR_AUTH, json={})
+    assert unavailable.status_code == 503
+    assert unavailable.json() == {"detail": {"code": "PROJECT_MEMBERSHIP_UNAVAILABLE"}}
+
+
+@pytest.mark.anyio
+async def test_revocation_survives_removing_last_admin(managed_replicas):
+    first, _ = managed_replicas
+    uploaded = await first.put(f"{UPLOAD}/1", headers=CSV, content=b"account\na\n")
+    config = {"dataset_ref": uploaded.json()["ref"]}
+    assert (await first.post(CONFIG, headers=OPERATOR_AUTH, json=config)).status_code == 200
+    assert (await first.delete(f"{MEMBERS}/qa", headers=bearer(ADMIN_TOKEN))).status_code == 204
+
+    catalog = Path(os.environ["PTS_PROJECT_MEMBERS_FILE"])
+    entries = json.loads(catalog.read_text())
+    catalog.write_text(json.dumps([entry for entry in entries if entry["member_id"] != "admin"]))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_from_environment()), base_url="http://updated"
+    ) as updated:
+        assert (await updated.post(CONFIG, headers=OPERATOR_AUTH, json=config)).status_code == 403
+        assert (await updated.get(MEMBERS, headers=bearer(ADMIN_TOKEN))).status_code == 401
+        assert (await updated.post(CONFIG, headers=AUTH, json=config)).status_code == 200
+
+
+@pytest.mark.anyio
+async def test_membership_paginates_both_lists(managed_replicas, dataset_dsn):
+    catalog = Path(os.environ["PTS_PROJECT_MEMBERS_FILE"])
+    entries = json.loads(catalog.read_text())
+    entries.extend(
+        {
+            "member_id": f"m{i:03d}",
+            "token_sha256": hashlib.sha256(f"member {i}".encode()).hexdigest(),
+            "project_roles": {"p1": "viewer"},
+        }
+        for i in range(101)
+    )
+    catalog.write_text(json.dumps(entries))
+    with psycopg.connect(dataset_dsn) as db:
+        db.execute("""
+            INSERT INTO project_membership_audit
+                (project_id, actor_member_id, target_member_id, after_role)
+            SELECT 'p1', 'admin', lpad(i::text, 3, '0'), 'viewer'
+            FROM generate_series(0, 100) AS i
+        """)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_from_environment()), base_url="http://pages"
+    ) as client:
+        for path, key, total in ((MEMBERS, "member_id", 103), (AUDIT, "event_id", 101)):
+            headers = bearer(ADMIN_TOKEN)
+            first = (await client.get(path, headers=headers)).json()
+            assert len(first["items"]) == 100
+            assert first["next_after"] == first["items"][-1][key]
+            second = (
+                await client.get(path, headers=headers, params={"after": first["next_after"]})
+            ).json()
+            assert second["next_after"] is None
+            keys = [item[key] for item in first["items"] + second["items"]]
+            assert len(keys) == total
+            assert keys == sorted(set(keys))
