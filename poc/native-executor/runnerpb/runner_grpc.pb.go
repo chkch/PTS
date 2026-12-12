@@ -20,10 +20,11 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	RunnerGateway_Register_FullMethodName       = "/performance.runner.v1.RunnerGateway/Register"
-	RunnerGateway_ListOpenLeases_FullMethodName = "/performance.runner.v1.RunnerGateway/ListOpenLeases"
-	RunnerGateway_ConfirmStopped_FullMethodName = "/performance.runner.v1.RunnerGateway/ConfirmStopped"
-	RunnerGateway_Connect_FullMethodName        = "/performance.runner.v1.RunnerGateway/Connect"
+	RunnerGateway_Register_FullMethodName            = "/performance.runner.v1.RunnerGateway/Register"
+	RunnerGateway_ListOpenLeases_FullMethodName      = "/performance.runner.v1.RunnerGateway/ListOpenLeases"
+	RunnerGateway_ConfirmStopped_FullMethodName      = "/performance.runner.v1.RunnerGateway/ConfirmStopped"
+	RunnerGateway_AuthorizeConnection_FullMethodName = "/performance.runner.v1.RunnerGateway/AuthorizeConnection"
+	RunnerGateway_Connect_FullMethodName             = "/performance.runner.v1.RunnerGateway/Connect"
 )
 
 // RunnerGatewayClient is the client API for RunnerGateway service.
@@ -33,6 +34,7 @@ type RunnerGatewayClient interface {
 	Register(ctx context.Context, in *RegisterRequest, opts ...grpc.CallOption) (*RegisterResponse, error)
 	ListOpenLeases(ctx context.Context, in *ListOpenLeasesRequest, opts ...grpc.CallOption) (*ListOpenLeasesResponse, error)
 	ConfirmStopped(ctx context.Context, in *ConfirmStoppedRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	AuthorizeConnection(ctx context.Context, in *AuthorizeConnectionRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RunnerEvent, RunnerCommand], error)
 }
 
@@ -74,6 +76,16 @@ func (c *runnerGatewayClient) ConfirmStopped(ctx context.Context, in *ConfirmSto
 	return out, nil
 }
 
+func (c *runnerGatewayClient) AuthorizeConnection(ctx context.Context, in *AuthorizeConnectionRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, RunnerGateway_AuthorizeConnection_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *runnerGatewayClient) Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RunnerEvent, RunnerCommand], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &RunnerGateway_ServiceDesc.Streams[0], RunnerGateway_Connect_FullMethodName, cOpts...)
@@ -94,6 +106,7 @@ type RunnerGatewayServer interface {
 	Register(context.Context, *RegisterRequest) (*RegisterResponse, error)
 	ListOpenLeases(context.Context, *ListOpenLeasesRequest) (*ListOpenLeasesResponse, error)
 	ConfirmStopped(context.Context, *ConfirmStoppedRequest) (*emptypb.Empty, error)
+	AuthorizeConnection(context.Context, *AuthorizeConnectionRequest) (*emptypb.Empty, error)
 	Connect(grpc.BidiStreamingServer[RunnerEvent, RunnerCommand]) error
 	mustEmbedUnimplementedRunnerGatewayServer()
 }
@@ -113,6 +126,9 @@ func (UnimplementedRunnerGatewayServer) ListOpenLeases(context.Context, *ListOpe
 }
 func (UnimplementedRunnerGatewayServer) ConfirmStopped(context.Context, *ConfirmStoppedRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method ConfirmStopped not implemented")
+}
+func (UnimplementedRunnerGatewayServer) AuthorizeConnection(context.Context, *AuthorizeConnectionRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method AuthorizeConnection not implemented")
 }
 func (UnimplementedRunnerGatewayServer) Connect(grpc.BidiStreamingServer[RunnerEvent, RunnerCommand]) error {
 	return status.Error(codes.Unimplemented, "method Connect not implemented")
@@ -192,6 +208,24 @@ func _RunnerGateway_ConfirmStopped_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RunnerGateway_AuthorizeConnection_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AuthorizeConnectionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RunnerGatewayServer).AuthorizeConnection(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RunnerGateway_AuthorizeConnection_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RunnerGatewayServer).AuthorizeConnection(ctx, req.(*AuthorizeConnectionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _RunnerGateway_Connect_Handler(srv interface{}, stream grpc.ServerStream) error {
 	return srv.(RunnerGatewayServer).Connect(&grpc.GenericServerStream[RunnerEvent, RunnerCommand]{ServerStream: stream})
 }
@@ -217,6 +251,10 @@ var RunnerGateway_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ConfirmStopped",
 			Handler:    _RunnerGateway_ConfirmStopped_Handler,
+		},
+		{
+			MethodName: "AuthorizeConnection",
+			Handler:    _RunnerGateway_AuthorizeConnection_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

@@ -50,6 +50,11 @@ class RunnerGatewayStub:
                 request_serializer=pts__platform_dot_runner__proto_dot_runner__pb2.ConfirmStoppedRequest.SerializeToString,
                 response_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
                 _registered_method=True)
+        self.AuthorizeConnection = channel.unary_unary(
+                '/performance.runner.v1.RunnerGateway/AuthorizeConnection',
+                request_serializer=pts__platform_dot_runner__proto_dot_runner__pb2.AuthorizeConnectionRequest.SerializeToString,
+                response_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+                _registered_method=True)
         self.Connect = channel.stream_stream(
                 '/performance.runner.v1.RunnerGateway/Connect',
                 request_serializer=pts__platform_dot_runner__proto_dot_runner__pb2.RunnerEvent.SerializeToString,
@@ -78,6 +83,12 @@ class RunnerGatewayServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def AuthorizeConnection(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def Connect(self, request_iterator, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -100,6 +111,11 @@ def add_RunnerGatewayServicer_to_server(servicer, server):
             'ConfirmStopped': grpc.unary_unary_rpc_method_handler(
                     servicer.ConfirmStopped,
                     request_deserializer=pts__platform_dot_runner__proto_dot_runner__pb2.ConfirmStoppedRequest.FromString,
+                    response_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+            ),
+            'AuthorizeConnection': grpc.unary_unary_rpc_method_handler(
+                    servicer.AuthorizeConnection,
+                    request_deserializer=pts__platform_dot_runner__proto_dot_runner__pb2.AuthorizeConnectionRequest.FromString,
                     response_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
             ),
             'Connect': grpc.stream_stream_rpc_method_handler(
@@ -188,6 +204,33 @@ class RunnerGateway:
             target,
             '/performance.runner.v1.RunnerGateway/ConfirmStopped',
             pts__platform_dot_runner__proto_dot_runner__pb2.ConfirmStoppedRequest.SerializeToString,
+            google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def AuthorizeConnection(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/performance.runner.v1.RunnerGateway/AuthorizeConnection',
+            pts__platform_dot_runner__proto_dot_runner__pb2.AuthorizeConnectionRequest.SerializeToString,
             google_dot_protobuf_dot_empty__pb2.Empty.FromString,
             options,
             channel_credentials,

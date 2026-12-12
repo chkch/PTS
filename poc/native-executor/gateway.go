@@ -134,7 +134,7 @@ func (g *RunnerGateway) confirmKnownStop(
 func (g *RunnerGateway) FollowCommands(
 	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
 ) error {
-	return g.followCommands(ctx, local, registration, nil)
+	return g.followCommands(ctx, local, registration, nil, nil)
 }
 
 // FollowDatasetCommands also receives P04 reservations. The handler must honor
@@ -147,12 +147,13 @@ func (g *RunnerGateway) FollowDatasetCommands(
 	if handle == nil {
 		return ErrInvalid
 	}
-	return g.followCommands(ctx, local, registration, handle)
+	return g.followCommands(ctx, local, registration, handle, nil)
 }
 
 func (g *RunnerGateway) followCommands(
 	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
 	handle func(context.Context, *runnerpb.RunnerCommand) error,
+	handlePlan func(context.Context, *runnerpb.RunnerCommand) error,
 ) error {
 	if err := g.Reconcile(ctx, local, registration); err != nil {
 		return err
@@ -167,6 +168,9 @@ func (g *RunnerGateway) followCommands(
 	ready.Capabilities = []runnerpb.RunnerCapability{runnerpb.RunnerCapability_RUNNER_CAPABILITY_STOP_REQUEST_V1}
 	if handle != nil {
 		ready.Capabilities = append(ready.Capabilities, runnerpb.RunnerCapability_RUNNER_CAPABILITY_DATASET_INPUT_V1)
+	}
+	if handlePlan != nil {
+		ready.Capabilities = append(ready.Capabilities, runnerpb.RunnerCapability_RUNNER_CAPABILITY_FORMAL_PLAN_V1)
 	}
 	if err := stream.Send(ready); err != nil {
 		return fmt.Errorf("open Runner control session: %w", err)
@@ -202,7 +206,12 @@ func (g *RunnerGateway) followCommands(
 		if id <= 0 || commandLease.GetKey() == nil || commandLease.GetFencingToken() <= 0 {
 			return errors.New("invalid Runner command")
 		}
-		if command.GetDatasetInput() != nil {
+		if command.GetFormalPlan() != nil {
+			if handlePlan == nil {
+				return errors.New("formal command requires an advertised handler")
+			}
+			err = handleDatasetCommand(session, command, handlePlan)
+		} else if command.GetDatasetInput() != nil {
 			err = handleDatasetCommand(session, command, handle)
 		} else {
 			err = g.applyCommand(session, local, command)

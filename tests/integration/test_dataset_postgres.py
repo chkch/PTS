@@ -795,7 +795,7 @@ async def test_plan_admission_rechecks_role_after_body_and_requires_audit(
         assert result.status_code == 503
 
 
-def formal_submission(dsn):
+def formal_submission(dsn, *, url="https://Shop.example:443/v1"):
     store = PostgresDatasetVersionStore(dsn)
     metadata = store.upload(
         "p1",
@@ -809,7 +809,10 @@ def formal_submission(dsn):
         b"account\na\nb\n",
     )
     submission = DatasetExecutionAdmission.model_validate(
-        {"environment": "SIT", "plan": admission_plan(metadata.ref.model_dump(mode="json"))}
+        {
+            "environment": "SIT",
+            "plan": admission_plan(metadata.ref.model_dump(mode="json"), url=url),
+        }
     )
     approval = ExecutionApproval(
         project_id="p1", **submission.plan.authorization("p1", "SIT").model_dump()
@@ -1096,3 +1099,194 @@ def test_formal_connect_recheck_after_staging(scheduler_db, change):
                 "plan": "execution_plan_invalid",
             }[change]
         )
+
+
+def test_formal_transport_ack_is_separate_from_legacy_ack(scheduler_db):
+    store = PostgresLeaseStore(scheduler_db, execution_members=lambda: {"qa": {"p1": "operator"}})
+    submission, approval = formal_submission(scheduler_db)
+    PostgresProjectMembership(scheduler_db).replace_execution_approvals("p1", (approval,))
+    lease = reserve_formal(scheduler_db, store, submission).lease
+    store.register_runner(RunnerRegistration(node_id="n", node_name="n", agent_version="dev"))
+    assert store.deliver_runner_command() == "delivered"
+    (command,) = store.list_staged_plan_commands("n")
+    assert store.list_runner_commands("n") == ()
+    with pytest.raises(LeaseError, match="RUNNER_COMMAND_NOT_FOUND"):
+        store.ack_runner_command("n", command.command_id)
+    store.ack_runner_command("n", command.command_id, formal=True)
+    store.ack_runner_command("n", command.command_id, formal=True)
+    assert store.list_staged_plan_commands("n") == ()
+    with pytest.raises(LeaseError, match="RUNNER_COMMAND_NOT_FOUND"):
+        store.recheck_staged_plan_command("n", command.command_id, lease.fencing_token)
+
+
+@pytest.fixture(scope="module")
+def formal_runner_binary(tmp_path_factory):
+    go = os.getenv("PTS_TEST_GO")
+    if not go:
+        pytest.skip("PTS_TEST_GO is required for the formal mTLS deployment test")
+    binary = tmp_path_factory.mktemp("formal-runner") / "runner.test"
+    subprocess.run(
+        [go, "test", "-c", "-o", str(binary), "."],
+        cwd=ROOT / "poc/native-executor",
+        check=True,
+        timeout=120,
+    )
+    return binary
+
+
+@pytest.mark.parametrize(
+    "result", ["allowed", "revoked", "endpoint", "redirect", "revoked_between"]
+)
+def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_binary, result):
+    import ssl
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    import grpc
+    from google.protobuf.empty_pb2 import Empty
+    from pts_platform.runner_gateway import create_server
+    from pts_platform.runner_proto import runner_pb2 as wire
+    from pts_platform.runner_proto.runner_pb2_grpc import RunnerGatewayStub
+    from runner_deployment import eventually
+    from runner_tls import certificates
+
+    hits = []
+
+    class Target(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            if result == "revoked_between":
+                membership.replace_execution_approvals("p1", ())
+            if result == "redirect" and self.path == "/orders":
+                self.send_response(302)
+                self.send_header("Location", "/followed")
+            else:
+                self.send_response(204)
+            self.end_headers()
+
+    target = ThreadingHTTPServer(("127.0.0.1", 0), Target)
+    thread = Thread(target=target.serve_forever, daemon=True)
+    thread.start()
+    ca, root, pairs = certificates(tmp_path)
+    catalog = {"qa": {"p1": "operator"}}
+    store = PostgresLeaseStore(scheduler_db, execution_members=lambda: catalog)
+    membership = PostgresProjectMembership(scheduler_db)
+    server, port = create_server(
+        PostgresLeaseStore(scheduler_db, execution_members=lambda: catalog),
+        "127.0.0.1:0",
+        server_key=pairs["server"][0],
+        server_chain=pairs["server"][1],
+        runner_ca=ca,
+        certificate_nodes={
+            hashlib.sha256(ssl.PEM_cert_to_DER_cert(pairs[cert][1].decode())).hexdigest(): node
+            for cert, node in (("n1", "n"), ("n2", "peer"))
+        },
+        formal_enabled=True,
+    )
+    server.start()
+
+    def stub_channel(cert):
+        return grpc.secure_channel(
+            f"localhost:{port}", grpc.ssl_channel_credentials(root, *pairs[cert])
+        )
+
+    try:
+        origin = f"http://shop.example:{target.server_port}"
+        submission, approval = formal_submission(scheduler_db, url=origin)
+        membership.replace_execution_approvals("p1", (approval,))
+        lease = reserve_formal(scheduler_db, store, submission).lease
+        assert store.deliver_runner_command() == "delivered"
+        with psycopg.connect(scheduler_db) as db:
+            db.execute("INSERT INTO runner_nodes VALUES ('peer', 'h', 10, 10, 10, 10, 10, 2)")
+        with stub_channel("n1") as connection, stub_channel("n2") as peer_connection:
+            stub = RunnerGatewayStub(connection)
+            peer = RunnerGatewayStub(peer_connection)
+            for client, node in [(stub, "n"), (peer, "peer")]:
+                client.Register(
+                    wire.RegisterRequest(node_id=node, node_name=node, agent_version="1")
+                )
+            (command,) = store.list_staged_plan_commands("n")
+            rpc_request = wire.AuthorizeConnectionRequest(
+                command_id=command.command_id,
+                fencing_token=lease.fencing_token,
+                plan_sha256=approval.plan_sha256,
+            )
+            if result == "allowed":
+                legacy = stub.Connect(iter([wire.RunnerEvent(ready=Empty())]), timeout=0.3)
+                with pytest.raises(grpc.RpcError) as exc:
+                    next(legacy)
+                assert exc.value.code() == grpc.StatusCode.DEADLINE_EXCEEDED
+                for client, token in ((peer, lease.fencing_token), (stub, lease.fencing_token + 1)):
+                    invalid = wire.AuthorizeConnectionRequest()
+                    invalid.CopyFrom(rpc_request)
+                    invalid.fencing_token = token
+                    with pytest.raises(grpc.RpcError) as exc:
+                        client.AuthorizeConnection(invalid, timeout=3)
+                    assert exc.value.code() == grpc.StatusCode.NOT_FOUND
+                invalid.CopyFrom(rpc_request)
+                invalid.plan_sha256 = "0" * 64
+                with pytest.raises(grpc.RpcError) as exc:
+                    stub.AuthorizeConnection(invalid, timeout=3)
+                assert exc.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+            if result == "revoked":
+                membership.replace_execution_approvals("p1", ())
+
+            config = tmp_path / "formal.json"
+            allowed_ip = "127.0.0.2" if result == "endpoint" else "127.0.0.1"
+            config.write_text(
+                json.dumps(
+                    {
+                        "Gateway": f"127.0.0.1:{port}",
+                        "ServerCA": str(tmp_path / "gateway-ca.pem"),
+                        "Certificate": str(tmp_path / "n1.pem"),
+                        "Key": str(tmp_path / "n1.key"),
+                        "Root": str(tmp_path / "work"),
+                        "Origin": origin,
+                        "Endpoint": f"{allowed_ip}:{target.server_port}",
+                        "Result": result,
+                    }
+                )
+            )
+            with subprocess.Popen(
+                [str(formal_runner_binary), "-test.run=^TestFormalPlanDeploymentRunner$"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                env={**os.environ, "PTS_TEST_FORMAL_PLAN_RUNNER": str(config)},
+            ) as runner:
+
+                def acked():
+                    if runner.poll() is not None:
+                        pytest.fail(runner.communicate()[0])
+                    return not store.list_staged_plan_commands("n")
+
+                try:
+                    eventually("formal command ACK", acked, timeout=10)
+                    output, _ = runner.communicate(input="\n", timeout=8)
+                    assert runner.returncode == 0, output
+                finally:
+                    if runner.poll() is None:
+                        runner.kill()
+
+            with pytest.raises(grpc.RpcError) as exc:
+                stub.AuthorizeConnection(rpc_request, timeout=3)
+            assert exc.value.code() == grpc.StatusCode.NOT_FOUND
+        assert hits == (["/orders"] if result in {"allowed", "redirect", "revoked_between"} else [])
+        decisions = {
+            "allowed": ["execution_plan_invalid", "authorized"],
+            "revoked": ["execution_not_approved"],
+            "endpoint": [],
+            "redirect": ["authorized"],
+            "revoked_between": ["authorized", "execution_not_approved"],
+        }
+        assert [
+            event.decision
+            for event in membership.execution_audit("p1", 0).items
+            if event.phase == "connection"
+        ] == decisions[result]
+    finally:
+        target.shutdown()
+        target.server_close()
+        thread.join(timeout=2)
+        server.stop(0).wait(timeout=3)

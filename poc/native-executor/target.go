@@ -3,6 +3,7 @@ package nativeexecutor
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -19,6 +20,7 @@ type TargetClient struct {
 	allowed   map[netip.AddrPort]struct{}
 	lookup    func(context.Context, string, string) ([]netip.Addr, error)
 	authorize func(context.Context) error
+	scope     context.Context
 }
 
 var (
@@ -82,6 +84,41 @@ func (c *TargetClient) Do(req *http.Request) (*http.Response, error) {
 		}
 		return nil, errTargetDenied
 	}
+	if c.scope == nil {
+		return c.roundTrip(req)
+	}
+	if err := c.scope.Err(); err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(req.Context())
+	stop := context.AfterFunc(c.scope, cancel)
+	release := func() {
+		stop()
+		cancel()
+	}
+	response, err := c.roundTrip(req.WithContext(ctx))
+	if err != nil {
+		release()
+		return nil, err
+	}
+	response.Body = &scopedResponseBody{ReadCloser: response.Body, release: release}
+	return response, nil
+}
+
+type scopedResponseBody struct {
+	io.ReadCloser
+	release func()
+}
+
+func (body *scopedResponseBody) Close() error {
+	defer body.release()
+	return body.ReadCloser.Close()
+}
+
+func (c *TargetClient) roundTrip(req *http.Request) (*http.Response, error) {
 	transport := &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
@@ -131,6 +168,11 @@ func (c *TargetClient) dial(ctx context.Context, network, address string) (net.C
 
 	if err := c.authorize(ctx); err != nil {
 		return nil, err
+	}
+	if c.scope != nil {
+		if err := c.scope.Err(); err != nil {
+			return nil, err
+		}
 	}
 	pinned := netip.AddrPortFrom(addresses[0].Unmap(), c.port)
 	return (&net.Dialer{}).DialContext(ctx, network, pinned.String())

@@ -11,6 +11,7 @@ service RunnerGateway {
   rpc Register(RegisterRequest) returns (RegisterResponse);
   rpc ListOpenLeases(ListOpenLeasesRequest) returns (ListOpenLeasesResponse);
   rpc ConfirmStopped(ConfirmStoppedRequest) returns (google.protobuf.Empty);
+  rpc AuthorizeConnection(AuthorizeConnectionRequest) returns (google.protobuf.Empty);
   rpc Connect(stream RunnerEvent) returns (stream RunnerCommand);
 }
 
@@ -65,6 +66,7 @@ enum RunnerCapability {
   RUNNER_CAPABILITY_UNSPECIFIED = 0;
   RUNNER_CAPABILITY_DATASET_INPUT_V1 = 1;
   RUNNER_CAPABILITY_STOP_REQUEST_V1 = 2;
+  RUNNER_CAPABILITY_FORMAL_PLAN_V1 = 3;
 }
 
 message RunnerEvent {
@@ -111,4 +113,17 @@ message RunnerCommand {
   LeaseNoticeType notice_type = 2;
   OpenLease lease = 3;
   DatasetInput dataset_input = 4;
+  FormalPlan formal_plan = 5;
+}
+
+message FormalPlan {
+  string plan_sha256 = 1;
+  string target_origin = 2;
+  bytes snapshot_json = 3;
+}
+
+message AuthorizeConnectionRequest {
+  int64 command_id = 1;
+  int64 fencing_token = 2;
+  string plan_sha256 = 3;
 }

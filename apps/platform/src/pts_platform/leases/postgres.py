@@ -627,7 +627,7 @@ class PostgresLeaseStore:
     def list_staged_plan_commands(
         self, runner_id: str, *, limit: int = 128
     ) -> tuple[StagedDatasetCommand, ...]:
-        """Replay formal commands internally while transport remains disabled."""
+        """Read unacknowledged formal plans for an authenticated target Runner."""
         with self._connect() as conn:
             rows = self._pending_commands(conn, runner_id, limit, True, False, formal=True)
         commands = []
@@ -644,7 +644,7 @@ class PostgresLeaseStore:
         return tuple(commands)
 
     def recheck_staged_plan_command(
-        self, runner_id: str, command_id: int, fencing_token: int
+        self, runner_id: str, command_id: int, fencing_token: int, *, plan_sha256: str | None = None
     ) -> StagedDatasetCommand:
         """Reauthorize a specific formal command immediately before a trusted caller connects."""
         if any(
@@ -677,7 +677,9 @@ class PostgresLeaseStore:
             staged = None
             try:
                 command = _runner_command(row)
-                if command.dataset_input is None:
+                if command.dataset_input is None or (
+                    plan_sha256 is not None and row["plan_sha256"] != plan_sha256
+                ):
                     raise LeaseError("EXECUTION_PLAN_INVALID")
                 submission, auth = _bound_submission(
                     row,
@@ -761,7 +763,7 @@ class PostgresLeaseStore:
             ),
         ).fetchall()
 
-    def ack_runner_command(self, runner_id: str, command_id: int) -> None:
+    def ack_runner_command(self, runner_id: str, command_id: int, *, formal: bool = False) -> None:
         """Record receipt without modifying the lease or releasing any capacity."""
         if type(command_id) is not int or not 1 <= command_id <= MAX_BIGINT:
             raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
@@ -777,10 +779,10 @@ class PostgresLeaseStore:
                     ON l.fencing_token = e.fencing_token AND l.node_id = c.node_id
                 JOIN dataset_allocations d
                     ON d.fencing_token = l.fencing_token AND d.read_policy IS NOT NULL
-                WHERE c.event_id = %s AND c.node_id = %s AND e.event_type = 'reserved'
+                WHERE c.event_id = %s AND c.node_id = %s AND NOT %s AND e.event_type = 'reserved'
                 FOR UPDATE OF l
                 """,
-                (command_id, runner_id),
+                (command_id, runner_id, formal),
             ).fetchone()
             active_deadline = (
                 dataset_lease["expires_at"]
@@ -795,12 +797,18 @@ class PostgresLeaseStore:
                 """
                 UPDATE runner_commands
                 SET acknowledged_at = coalesce(acknowledged_at, clock_timestamp())
-                WHERE event_id = %s AND node_id = %s AND NOT formal
+                WHERE event_id = %s AND node_id = %s AND formal = %s
                   AND (%s OR acknowledged_at IS NOT NULL
                        OR (NOT superseded AND %s > clock_timestamp()))
                 RETURNING event_id
                 """,
-                (command_id, runner_id, dataset_lease is None or lease_stopping, active_deadline),
+                (
+                    command_id,
+                    runner_id,
+                    formal,
+                    dataset_lease is None or lease_stopping,
+                    active_deadline,
+                ),
             ).fetchone()
             if row is None:
                 if dataset_lease is not None:
