@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/chkch/PTS/poc/native-executor/runnerpb"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 // TestDeploymentRunnerProcess runs in its own process under the PostgreSQL deployment test.
@@ -77,6 +79,11 @@ func TestDeploymentRunnerProcess(t *testing.T) {
 		defer gateway.Close()
 		retry := errors.New("disconnect before ACK")
 		attempts := 0
+		preparer, err := NewDatasetPreparer(os.Getenv("PTS_TEST_DATASET_PYTHON"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var firstReader *DatasetReader
 		handle := func(ctx context.Context, command *runnerpb.RunnerCommand) error {
 			deadline, ok := ctx.Deadline()
 			if !ok || !deadline.Equal(command.GetLease().GetExpiresAt().AsTime()) {
@@ -89,7 +96,44 @@ func TestDeploymentRunnerProcess(t *testing.T) {
 			fmt.Printf("dataset command %s\n", encoded)
 			attempts++
 			if attempts == 1 {
+				for _, field := range []string{"content", "schema"} {
+					invalid := proto.CloneOf(command)
+					ref := invalid.DatasetInput.Ref
+					if field == "content" {
+						ref.ContentSha256 = strings.Repeat("0", 64)
+					} else {
+						ref.SchemaSha256 = strings.Repeat("0", 64)
+					}
+					if _, err := preparer.Prepare(ctx, invalid); err == nil {
+						return fmt.Errorf("accepted mismatched %s digest", field)
+					}
+				}
+			}
+			reader, err := preparer.Prepare(ctx, command)
+			if err != nil {
+				return err
+			}
+			if attempts == 1 {
+				firstReader = reader
+			} else if reader != firstReader {
+				return errors.New("replay replaced the dataset reader")
+			}
+			row, err := reader.NextRow()
+			if err != nil {
+				return err
+			}
+			columns := reader.Columns()
+			if len(columns) != 1 || columns[0] != "account" ||
+				string(row.Values[0]) != strconv.Quote(fmt.Sprintf("old-%d", row.Index)) {
+				return errors.New("prepared row does not match the pinned version")
+			}
+			fmt.Printf("dataset row %d\n", row.Index)
+			if attempts == 1 {
 				return retry
+			}
+			var exhausted *DatasetExhausted
+			if _, err := reader.NextRow(); !errors.As(err, &exhausted) || exhausted.Action != "stop_run" {
+				return errors.New("expected stop_run exhaustion")
 			}
 			return nil
 		}

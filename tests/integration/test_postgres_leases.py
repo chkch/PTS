@@ -15,11 +15,13 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from pts_platform.datasets.models import (
     Column,
+    DatasetDefinition,
     DatasetMetadata,
     DatasetRef,
     ReadPolicy,
     schema_digest,
 )
+from pts_platform.datasets.storage import PostgresDatasetVersionStore
 from pts_platform.leases import (
     AccountDemand,
     DatasetDemand,
@@ -1221,8 +1223,10 @@ def test_telemetry_gateway_authorizes_and_replays_through_storage_faults(db, tmp
             server.stop(0).wait()
 
 
-def test_native_runner_receives_dataset_and_acks_replay(db, tmp_path):
+def test_native_runner_receives_dataset_and_acks_replay(db, tmp_path, monkeypatch):
     import json
+    import sys
+    from random import Random
 
     from runner_deployment import Deployment, eventually
 
@@ -1231,10 +1235,33 @@ def test_native_runner_receives_dataset_and_acks_replay(db, tmp_path):
         pytest.skip("PTS_TEST_GO is required for the native deployment regression")
     store = PostgresLeaseStore(db)
     deployment = Deployment(go, ROOT / "poc/native-executor", tmp_path, store)
+    monkeypatch.setenv("PTS_TEST_DATASET_PYTHON", sys.executable)
+    monkeypatch.setenv("PTS_RUNNER_DATASET_DSN", db)
+    versions = PostgresDatasetVersionStore(db)
+    definition = DatasetDefinition(
+        project_id="p", dataset_id="d", version=1, format="csv", columns=COLUMNS
+    )
+    metadata = versions.upload("p", definition, b"account\nold-0\nold-1\nold-2\nold-3\n")
+    versions.upload("p", definition.model_copy(update={"version": 2}), b"account\nnew\n")
+    with psycopg.connect(db) as connection:
+        connection.execute(
+            "UPDATE dataset_versions SET next_row = 1, content_sha256 = %s, row_count = %s",
+            (metadata.ref.content_sha256, metadata.row_count),
+        )
     seed = 2**120
+    expected_rows = [1, 2]
+    Random(seed).shuffle(expected_rows)
+    reservation = request("dataset")
     grant = store.reserve(
-        request("dataset", rows=2, read_policy=ReadPolicy(order="random", seed=seed)).model_copy(
-            update={"ttl_seconds": 20}
+        reservation.model_copy(
+            update={
+                "ttl_seconds": 20,
+                "dataset": DatasetDemand(
+                    metadata=metadata,
+                    rows=2,
+                    read_policy=ReadPolicy(order="random", seed=seed),
+                ),
+            }
         )
     )
     assert store.deliver_runner_command() == "delivered"
@@ -1248,9 +1275,16 @@ def test_native_runner_receives_dataset_and_acks_replay(db, tmp_path):
             )
 
         [(command_id,)] = eventually("Go Runner did not ACK the dataset replay", acknowledged)
+        lines = log.read_text(encoding="utf-8").splitlines()
+        rows = [
+            int(line.removeprefix("dataset row "))
+            for line in lines
+            if line.startswith("dataset row ")
+        ]
+        assert rows == expected_rows
         commands = [
             json.loads(line.removeprefix("dataset command "))
-            for line in log.read_text(encoding="utf-8").splitlines()
+            for line in lines
             if line.startswith("dataset command ")
         ]
         assert len(commands) == 2
@@ -1261,12 +1295,13 @@ def test_native_runner_receives_dataset_and_acks_replay(db, tmp_path):
         assert command["lease"]["key"]["shardId"] == grant.key.shard_id
         assert command["datasetInput"] == {
             "ref": {
-                "projectId": REF.project_id,
-                "datasetId": REF.dataset_id,
-                "version": str(REF.version),
-                "contentSha256": REF.content_sha256,
-                "schemaSha256": REF.schema_sha256,
+                "projectId": metadata.ref.project_id,
+                "datasetId": metadata.ref.dataset_id,
+                "version": str(metadata.ref.version),
+                "contentSha256": metadata.ref.content_sha256,
+                "schemaSha256": metadata.ref.schema_sha256,
             },
+            "startRow": str(grant.allocation.start_row),
             "endRow": str(grant.allocation.end_row),
             "readPolicy": {
                 "mode": "unique",

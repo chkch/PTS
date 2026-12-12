@@ -222,7 +222,8 @@ func handleDatasetCommand(
 	deadline := lease.GetExpiresAt()
 	input := command.GetDatasetInput()
 	ref := input.GetRef()
-	if command.GetNoticeType() != runnerpb.LeaseNoticeType_LEASE_NOTICE_TYPE_RESERVED ||
+	if command.GetCommandId() <= 0 || lease.GetFencingToken() <= 0 ||
+		command.GetNoticeType() != runnerpb.LeaseNoticeType_LEASE_NOTICE_TYPE_RESERVED ||
 		key.GetProjectId() == "" || key.GetRunId() == "" || key.GetShardId() == "" ||
 		key.GetAttempt() <= 0 || lease.GetRevision() < 0 || deadline.CheckValid() != nil ||
 		ref.GetProjectId() != key.GetProjectId() || ref.GetDatasetId() == "" || ref.GetVersion() <= 0 ||
