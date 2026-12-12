@@ -25,6 +25,8 @@ UPLOAD = f"{PROJECT}/datasets/orders/versions"
 CONFIG = f"{PROJECT}/dataset-execution-config"
 TOKEN = "A" * 43
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
+OPERATOR_TOKEN = "B" * 43
+OPERATOR_AUTH = {"Authorization": f"Bearer {OPERATOR_TOKEN}"}
 CSV = {
     **AUTH,
     "Content-Type": "text/csv",
@@ -62,6 +64,19 @@ def dataset_dsn(monkeypatch, tmp_path):
                 )
             )
             monkeypatch.setenv("PTS_PROJECT_WRITERS_FILE", str(grants))
+            members = tmp_path / "members.json"
+            members.write_text(
+                json.dumps(
+                    [
+                        {
+                            "member_id": "qa",
+                            "token_sha256": hashlib.sha256(OPERATOR_TOKEN.encode()).hexdigest(),
+                            "project_roles": {"p1": "operator"},
+                        }
+                    ]
+                )
+            )
+            monkeypatch.setenv("PTS_PROJECT_MEMBERS_FILE", str(members))
             monkeypatch.setenv("PTS_DATASET_POSTGRES_DSN", dsn)
             monkeypatch.delenv("PTS_DATASET_DB", raising=False)
             yield dsn
@@ -99,7 +114,9 @@ async def test_replica_reads_and_retries_exact_versions(replicas, dataset_dsn):
     assert newer.status_code == 200
 
     payload = {"dataset_ref": uploaded.json()["ref"]}
-    prepared = await second.post(CONFIG, headers=AUTH, json=payload)
+    denied = await second.put(url, headers={**CSV, **OPERATOR_AUTH}, content=content)
+    assert denied.status_code == 403
+    prepared = await second.post(CONFIG, headers=OPERATOR_AUTH, json=payload)
     assert prepared.status_code == 200
     assert prepared.json()["dataset_ref"] == payload["dataset_ref"]
     assert "original" not in prepared.text

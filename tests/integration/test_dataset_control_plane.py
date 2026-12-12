@@ -51,6 +51,7 @@ async def control_plane(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     monkeypatch.setenv("PTS_PROJECT_WRITERS_FILE", str(grants))
+    monkeypatch.delenv("PTS_PROJECT_MEMBERS_FILE", raising=False)
     monkeypatch.setenv("PTS_DATASET_DB", str(path))
     app = app_from_environment()
     async with httpx.AsyncClient(
@@ -176,3 +177,85 @@ async def test_config_rejects_corrupted_persisted_content(control_plane):
     response = await client.post(CONFIG, headers=AUTH, json={"dataset_ref": uploaded.json()["ref"]})
     assert response.status_code == 500
     assert response.json() == {"detail": {"code": "DATASET_VERSION_CORRUPT"}}
+
+
+async def test_project_roles_gate_upload_and_execution_config(tmp_path, monkeypatch):
+    editor = TOKEN
+    operator = OTHER_TOKEN
+    members = tmp_path / "members.json"
+    members.write_text(
+        json.dumps(
+            [
+                {
+                    "member_id": "editor",
+                    "token_sha256": hashlib.sha256(editor.encode()).hexdigest(),
+                    "project_roles": {"p1": "editor", "p2": "viewer"},
+                },
+                {
+                    "member_id": "operator",
+                    "token_sha256": hashlib.sha256(operator.encode()).hexdigest(),
+                    "project_roles": {"p1": "operator"},
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("PTS_PROJECT_WRITERS_FILE", raising=False)
+    monkeypatch.setenv("PTS_PROJECT_MEMBERS_FILE", str(members))
+    monkeypatch.setenv("PTS_DATASET_DB", str(tmp_path / "datasets.sqlite"))
+    app = app_from_environment()
+    operator_auth = {"Authorization": f"Bearer {operator}"}
+
+    async def unread_body():
+        pytest.fail("unauthorized body was read")
+        yield b""
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        uploaded = await client.put(UPLOAD, headers=CSV, content=b"account\nprivate\n")
+        assert uploaded.status_code == 200
+        ref = uploaded.json()["ref"]
+        result = await client.post(CONFIG, headers=operator_auth, json={"dataset_ref": ref})
+        assert result.status_code == 200
+        assert result.json()["dataset_ref"] == ref
+        assert "private" not in result.text
+
+        for method, url, headers in (
+            ("PUT", UPLOAD, operator_auth),
+            ("PUT", UPLOAD.replace("/p1/", "/p2/"), AUTH),
+            ("POST", CONFIG.replace("/p1/", "/p2/"), AUTH),
+            ("POST", CONFIG.replace("/p1/", "/p2/"), operator_auth),
+        ):
+            denied = await client.request(method, url, headers=headers, content=unread_body())
+            assert denied.status_code == 403
+            assert denied.json() == {"detail": {"code": "PERMISSION_DENIED"}}
+
+        denied = await client.post(
+            CONFIG, headers=operator_auth, json={"dataset_ref": {**ref, "project_id": "p2"}}
+        )
+        assert denied.status_code == 403
+
+
+@pytest.mark.parametrize("invalid", ["role", "duplicate_key", "credential", "member_id"])
+async def test_invalid_membership_configuration_prevents_startup(tmp_path, monkeypatch, invalid):
+    digest = hashlib.sha256(TOKEN.encode()).hexdigest()
+    entry = {"member_id": "qa", "token_sha256": digest, "project_roles": {"p1": "editor"}}
+    members = tmp_path / "members.json"
+    text = json.dumps([entry])
+    monkeypatch.delenv("PTS_PROJECT_WRITERS_FILE", raising=False)
+    if invalid == "role":
+        text = text.replace("editor", "unknown")
+    elif invalid == "duplicate_key":
+        text = text.replace('"p1": "editor"', '"p1": "viewer", "p1": "editor"')
+    elif invalid == "member_id":
+        text = json.dumps([entry, {**entry, "token_sha256": "b" * 64}])
+    else:
+        writers = tmp_path / "writers.json"
+        writers.write_text(json.dumps([{"token_sha256": digest, "projects": ["p2"]}]))
+        monkeypatch.setenv("PTS_PROJECT_WRITERS_FILE", str(writers))
+    members.write_text(text, encoding="utf-8")
+    monkeypatch.setenv("PTS_PROJECT_MEMBERS_FILE", str(members))
+    monkeypatch.setenv("PTS_DATASET_DB", str(tmp_path / "datasets.sqlite"))
+    with pytest.raises(ValueError):
+        app_from_environment()
