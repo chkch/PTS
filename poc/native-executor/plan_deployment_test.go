@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func TestFormalPlanDeploymentRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gateway.Close()
-	local, err := New(config.Root)
+	local, err := NewSupervised(config.Root, filepath.Join(filepath.Dir(os.Args[0]), "lease-supervisor"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,17 +73,14 @@ func TestFormalPlanDeploymentRunner(t *testing.T) {
 		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 	}
 	switch config.Result {
-	case "lifecycle", "stop_pending", "workload_failure", "deadline", "disconnect", "restart":
+	case "paused_deadline", "lifecycle", "stop_pending", "workload_failure", "deadline", "disconnect", "restart":
 		preparer, err := NewPlanPreparer(config.Python)
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = gateway.FollowPlanCommands(ctx, local, registration, targets,
-			func(ctx context.Context, command *runnerpb.RunnerCommand, target *TargetClient) error {
-				target.lookup = loopback
-				return local.runPreparedPlan(ctx, command, target, preparer)
-			})
-		if (config.Result == "deadline" && errors.Is(err, context.DeadlineExceeded)) ||
+		gateway.lookup = loopback
+		err = gateway.FollowPreparedPlans(ctx, local, registration, targets, preparer)
+		if ((config.Result == "deadline" || config.Result == "paused_deadline") && errors.Is(err, context.DeadlineExceeded)) ||
 			(config.Result == "disconnect" && grpcstatus.Code(err) == codes.Unavailable) {
 			if config.Result == "disconnect" {
 				ready, cancel := context.WithTimeout(ctx, 5*time.Second)

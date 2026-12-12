@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"regexp"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 
 // RunnerGateway is the internal, mutually authenticated Runner control-plane client.
 type RunnerGateway struct {
+	lookup     func(context.Context, string, string) ([]netip.Addr, error)
 	connection *grpc.ClientConn
 	client     runnerpb.RunnerGatewayClient
 }
