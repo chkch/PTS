@@ -65,7 +65,7 @@
 
 - B01 / P04 将完整固定计划和发起成员绑定到租约 fencing token。预留与命令暂存分别重检当前角色和 PostgreSQL 审批，并在写入事务内记录脱敏审计。正式命令可在内部按节点重放，当前 mTLS 流保持隔离。[正式预留规格](../specs/b01-p04-plan-reservation/spec.md)
 
-- B01 / P04 交付 Go Runner 的固定 origin 和 IP/端口连接检查。每次拨号前重新解析并固定已批准的数字地址，拒绝重定向。PostgreSQL 内部重检按节点、命令和 fencing token 校验暂存计划、当前成员权限、审批和租约，并记录连接阶段审计。[连接重检规格](../specs/b01-p04-runner-target-recheck/spec.md)
+- B01 / P04 交付 Go Runner 的固定 origin 和 IP/端口连接检查。每次拨号前重新解析并固定已批准的数字地址，拒绝重定向。PostgreSQL 内部重检按节点、命令和 fencing token 校验暂存计划、当前成员权限、审批和租约，并记录连接阶段审计。[连接重检规格](../specs/b01-p04-runner-target-recheck/spec.md) · [PR #47](https://github.com/chkch/PTS/pull/47)
 
 ## 验证结果
 
@@ -130,7 +130,7 @@
 
 - B01 / P04 正式预留的首批 5 项契约因入口缺失先失败，随后 8 项新增契约通过。覆盖准入后撤权、审批与成员目录变化、计划损坏和冲突、预留及暂存回滚、跨节点隔离、命令重放和过期过滤。默认 Python 457 项通过、86 项跳过。PostgreSQL 17.12 集成回归 121 项通过、21 项依赖 ClickHouse 或 Native 部署的用例跳过。Ruff 和 Python 构建通过。
 
-- B01 / P04 连接重检契约先因缺少入口失败，随后 PostgreSQL 17.12 定向 7 项通过。覆盖暂存后审批和角色撤销、跨节点与错误 token、过期、停止、计划损坏及审计写入失败。Ruff 和 Python 构建通过。
+- B01 / P04 连接重检契约先因缺少入口失败，随后 PostgreSQL 17.12 定向 7 项通过。覆盖暂存后审批和角色撤销、跨节点与错误 token、过期、停止、计划损坏及审计写入失败。Go 竞态测试通过，回环验证包含获准请求、混合 DNS 答案、错误端口、撤权、跳转和 TLS 证书拒绝。Ruff 和 Python 构建通过。[PR 检查](https://github.com/chkch/PTS/pull/47/checks)
 
 ## 待办
 
