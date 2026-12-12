@@ -20,7 +20,14 @@ from pts_platform.datasets.execution import DatasetExecutionConfig
 from pts_platform.datasets.models import ShardDemand
 from pts_platform.datasets.parser import DatasetError
 from pts_platform.datasets.storage import PostgresDatasetVersionStore
-from pts_platform.leases import AccountDemand, LeaseError, LeaseKey, PostgresLeaseStore, Resources
+from pts_platform.leases import (
+    AccountDemand,
+    LeaseError,
+    LeaseKey,
+    PostgresLeaseStore,
+    Resources,
+    RunnerRegistration,
+)
 from pts_platform.scheduler import RunnerDatasetInput, prepare_dataset_shard
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -214,6 +221,12 @@ async def test_authorized_config_reserves_pinned_rows_across_replicas(replicas, 
         (item.lease.allocation.start_row, item.lease.allocation.end_row) for item in inputs
     ) == [(0, 2), (2, 4)]
     store = PostgresDatasetVersionStore(scheduler_db)
+    restarted = PostgresLeaseStore(scheduler_db)
+    restarted.register_runner(RunnerRegistration(node_id="n", node_name="n", agent_version="1"))
+    assert restarted.deliver_runner_command() == restarted.deliver_runner_command() == "delivered"
+    commands = {
+        command.lease.fencing_token: command for command in restarted.list_runner_commands("n")
+    }
     for item in inputs:
         serialized = item.model_dump_json()
         assert all(value not in serialized for value in original)
@@ -221,7 +234,17 @@ async def test_authorized_config_reserves_pinned_rows_across_replicas(replicas, 
         assert received.read_policy == config.read_policy
         with pytest.raises(LeaseError, match="RUNNER_LEASE_MISMATCH"):
             received.open_reader(store, "another-node")
-        reader = received.open_reader(store, "n")
+        command = commands[item.lease.fencing_token]
+        durable_input = command.dataset_input
+        assert durable_input.allocation == received.lease.allocation
+        assert durable_input.read_policy == received.read_policy
+        assert all(value not in command.model_dump_json() for value in original)
+        durable_config = DatasetExecutionConfig(
+            dataset_ref=durable_input.allocation.dataset_ref, read_policy=durable_input.read_policy
+        )
+        reader = durable_config.open_reader(
+            store, command.lease.key.project_id, durable_input.allocation
+        )
         rows = [reader.next_row(), reader.next_row()]
         assert [row.row_index for row in rows] == [
             item.lease.allocation.end_row - 1,
