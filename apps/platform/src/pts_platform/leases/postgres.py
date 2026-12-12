@@ -8,9 +8,10 @@ from typing import Literal
 import psycopg
 from psycopg import Connection, IsolationLevel
 from psycopg.rows import DictRow, dict_row
+from psycopg.types.json import Jsonb
 
 from pts_platform.datasets.allocation import DatasetExhausted, plan_unique
-from pts_platform.datasets.models import Allocation, DatasetRef, ShardDemand
+from pts_platform.datasets.models import Allocation, DatasetRef, ReadPolicy, ShardDemand
 
 from .models import (
     MAX_BIGINT,
@@ -25,6 +26,7 @@ from .models import (
     ReservationRequest,
     Resources,
     RunnerCommand,
+    RunnerCommandDatasetInput,
     RunnerLease,
     RunnerRegistration,
 )
@@ -84,6 +86,22 @@ def _runner_lease(row: DictRow) -> RunnerLease:
     )
 
 
+def _allocation(key: LeaseKey, row: DictRow) -> Allocation:
+    return Allocation(
+        run_id=key.run_id,
+        shard_id=key.shard_id,
+        start_row=row["start_row"],
+        end_row=row["end_row"],
+        dataset_ref=DatasetRef(
+            project_id=row["project_id"],
+            dataset_id=row["dataset_id"],
+            version=row["version"],
+            content_sha256=row["content_sha256"],
+            schema_sha256=row["schema_sha256"],
+        ),
+    )
+
+
 def _grant(conn: Connection[DictRow], row: DictRow) -> LeaseGrant:
     lease = _runner_lease(row)
     fence = lease.fencing_token
@@ -94,17 +112,6 @@ def _grant(conn: Connection[DictRow], row: DictRow) -> LeaseGrant:
         """,
         (fence,),
     ).fetchone()
-    allocation = None
-    if interval:
-        start = interval.pop("start_row")
-        end = interval.pop("end_row")
-        allocation = Allocation(
-            run_id=lease.key.run_id,
-            shard_id=lease.key.shard_id,
-            start_row=start,
-            end_row=end,
-            dataset_ref=DatasetRef(**interval),
-        )
     account_ids = tuple(
         item["account_id"]
         for item in conn.execute(
@@ -116,8 +123,25 @@ def _grant(conn: Connection[DictRow], row: DictRow) -> LeaseGrant:
         **lease.model_dump(),
         node_id=row["node_id"],
         status=row["status"],
-        allocation=allocation,
+        allocation=_allocation(lease.key, interval) if interval is not None else None,
         account_ids=account_ids,
+    )
+
+
+def _runner_command(row: DictRow) -> RunnerCommand:
+    lease = _runner_lease(row)
+    return RunnerCommand(
+        command_id=row["event_id"],
+        event_type=row["event_type"],
+        lease=lease,
+        dataset_input=(
+            RunnerCommandDatasetInput(
+                allocation=_allocation(lease.key, row),
+                read_policy=ReadPolicy.model_validate(row["read_policy"]),
+            )
+            if row["read_policy"] is not None
+            else None
+        ),
     )
 
 
@@ -356,7 +380,7 @@ class PostgresLeaseStore:
         return self.deliver_next_event(_stage_runner_command)
 
     def list_runner_commands(
-        self, runner_id: str, *, limit: int = 128
+        self, runner_id: str, *, limit: int = 128, include_dataset_commands: bool = True
     ) -> tuple[RunnerCommand, ...]:
         """Read due, unacknowledged notifications as the registered target Runner."""
         with self._connect() as conn:
@@ -364,25 +388,25 @@ class PostgresLeaseStore:
             rows = conn.execute(
                 """
                 SELECT e.event_id, e.event_type, l.project_id, l.run_id, l.shard_id,
-                       l.attempt, l.fencing_token, l.revision, l.expires_at
+                       l.attempt, l.fencing_token, l.revision, l.expires_at,
+                       d.dataset_id, d.version, d.content_sha256, d.schema_sha256,
+                       d.start_row, d.end_row, d.read_policy
                 FROM runner_commands c
                 JOIN outbox_events e ON e.event_id = c.event_id
-                JOIN resource_leases l ON l.fencing_token = e.fencing_token
+                JOIN resource_leases l
+                    ON l.fencing_token = e.fencing_token AND l.node_id = c.node_id
+                LEFT JOIN dataset_allocations d
+                    ON d.fencing_token = l.fencing_token AND e.event_type = 'reserved'
+                    AND d.read_policy IS NOT NULL
                 WHERE c.node_id = %s AND c.acknowledged_at IS NULL AND NOT c.superseded
+                  AND (%s OR d.read_policy IS NULL)
                   AND (e.event_type = 'closed'
                        OR (l.status = 'active' AND l.expires_at > statement_timestamp()))
                 ORDER BY c.event_id LIMIT %s
                 """,
-                (runner_id, limit),
+                (runner_id, include_dataset_commands, limit),
             )
-            return tuple(
-                RunnerCommand(
-                    command_id=row["event_id"],
-                    event_type=row["event_type"],
-                    lease=_runner_lease(row),
-                )
-                for row in rows
-            )
+            return tuple(_runner_command(row) for row in rows)
 
     def ack_runner_command(self, runner_id: str, command_id: int) -> None:
         """Record receipt without modifying the lease or releasing any capacity."""
@@ -535,6 +559,11 @@ class PostgresLeaseStore:
                         allocation.end_row,
                     ),
                 )
+                if request.dataset.read_policy is not None:
+                    conn.execute(
+                        "UPDATE dataset_allocations SET read_policy = %s WHERE fencing_token = %s",
+                        (Jsonb(request.dataset.read_policy.model_dump(mode="json")), fence),
+                    )
             if accounts:
                 with conn.cursor() as cursor:
                     cursor.executemany(

@@ -43,6 +43,8 @@
 
 - P04 交付固定参数版本的内部调度准备。按授权项目核对 attempt 和固定引用，在 PostgreSQL 中原子预留唯一行段、节点额度及可选账户，生成绑定节点和 fencing token 的 Runner 输入。重复请求沿用原行段，已关闭或过期的 attempt 被拒绝。[调度准备规格](../specs/p04-dataset-scheduling/spec.md)
 
+- P04 交付 Runner 输入持久化。固定引用、行段和策略与 S005 预留及 Outbox 同事务保存。内部命令可按节点和 fencing token 重放，过期时过滤，关闭通知保留原 token。现有 mTLS 控制流继续投递普通通知。[持久投递规格](../specs/p04-durable-runner-input/spec.md)
+
 ## 验证结果
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
@@ -84,12 +86,14 @@
 
 - P04 调度契约在入口缺失时失败，实现后通过。PostgreSQL 17.12 回归覆盖并发分配无重叠、旧版本读回、同 attempt 重试和策略冲突、过期拒绝、回滚，以及旧预留摘要兼容。Python 本地 472 项通过，15 项依赖 ClickHouse 或 Native 部署的用例跳过。Ruff 和 Python 构建通过。
 
+- P04 持久投递六项定向用例先失败后通过，覆盖 Outbox 写入失败回滚、重启重放、续租、投递前后过期、跨节点读和确认隔离、旧版本读回、旧账本迁移与 mTLS 普通通知回归。PostgreSQL 17.12 本地 Python 回归 476 项通过，15 项依赖 ClickHouse 或 Native 部署的用例跳过。Ruff 和 Python 构建通过。
+
 ## 待办
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和混合调度的停流证据。开放正式执行前完成 B01 授权。
-- P04 仍需持久投递固定版本 Runner 输入，并接入 Native 执行与整栈验证。B01 仍需补齐成员管理、审计与正式执行授权。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。
+- P04 仍需接入 Runner mTLS 传输、Go Native 执行和整栈验证。部署迁移后先更新 Gateway，再启用新的参数调度写入。B01 仍需补齐成员管理、审计与正式执行授权。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
 
-从最新 `main` 开始，在指定部署中启用 S005-S，复用 S005-V 的双 Runner、目标端流量和停流对账断言，优先在独立的 Runner 和 Gateway 主机采集 P15–P16 跨主机分区证据，再验证主机故障和混合调度。取得 Mac M4、Linux ARM64/AMD64 和 Scale 环境后，继续采集 P15–P18 整栈证据，包括跨引擎精度和指标可见延迟。部署条件仍缺失时，将 P04 Runner 输入与 S005 预留及 Outbox 同事务持久化，验证重启重放、过期丢弃和节点隔离，为接入 Native 执行做准备。[验收追踪](V1.2-traceability.md)
+从最新 `main` 开始，在指定部署中启用 S005-S，复用 S005-V 的双 Runner、目标端流量和停流对账断言，优先在独立的 Runner 和 Gateway 主机采集 P15–P16 跨主机分区证据，再验证主机故障和混合调度。取得 Mac M4、Linux ARM64/AMD64 和 Scale 环境后，继续采集 P15–P18 整栈证据，包括跨引擎精度和指标可见延迟。部署条件仍缺失时，将已持久化的 P04 输入接入支持该能力的 Runner mTLS 控制流，验证 Go Runner 接收、断线重放、过期拒绝和旧 Runner 兼容，为 Native 执行做准备。[验收追踪](V1.2-traceability.md)

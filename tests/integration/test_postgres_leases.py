@@ -2,6 +2,7 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from pathlib import Path
 from threading import Barrier, Event
 from uuid import uuid4
@@ -12,7 +13,13 @@ from alembic import command
 from alembic.config import Config
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
-from pts_platform.datasets.models import Column, DatasetMetadata, DatasetRef, schema_digest
+from pts_platform.datasets.models import (
+    Column,
+    DatasetMetadata,
+    DatasetRef,
+    ReadPolicy,
+    schema_digest,
+)
 from pts_platform.leases import (
     AccountDemand,
     DatasetDemand,
@@ -86,13 +93,16 @@ def request(
     cpu=1,
     rows=0,
     accounts=0,
+    read_policy=None,
 ):
     return ReservationRequest(
         key=LeaseKey(project_id=project, run_id=run, shard_id=shard, attempt=attempt),
         node_id=node,
         resources=Resources(cpu_millicores=cpu, memory_bytes=1),
         ttl_seconds=15,
-        dataset=DatasetDemand(metadata=METADATA, rows=rows) if rows else None,
+        dataset=DatasetDemand(metadata=METADATA, rows=rows, read_policy=read_policy)
+        if rows
+        else None,
         accounts=AccountDemand(pool_id="pool", count=accounts) if accounts else None,
     )
 
@@ -729,6 +739,124 @@ def test_runner_commands_deliver_concurrently_and_replay_until_owned_ack(db):
     assert store.get(first.key).status == "active"
 
 
+def test_dataset_command_survives_restart_and_uses_current_lease(db):
+    policy = ReadPolicy(order="random", seed=123456789012345678901234567890)
+    demand = request(rows=2, accounts=1, read_policy=policy)
+    store = PostgresLeaseStore(db)
+    register_runner(store)
+    register_runner(store, "n2")
+    grant = store.reserve(demand)
+    assert PostgresLeaseStore(db).reserve(demand) == grant
+
+    restarted = PostgresLeaseStore(db)
+    assert restarted.deliver_runner_command() == "delivered"
+    (command,) = restarted.list_runner_commands("n1")
+    assert command.event_type == "reserved"
+    assert command.lease.key == grant.key
+    assert command.lease.fencing_token == grant.fencing_token
+    assert command.dataset_input.allocation == grant.allocation
+    assert command.dataset_input.read_policy == policy
+    assert set(command.dataset_input.model_dump()) == {"allocation", "read_policy"}
+    assert restarted.list_runner_commands("n1", include_dataset_commands=False) == ()
+    assert restarted.list_runner_commands("n2") == ()
+    with pytest.raises(LeaseError, match="RUNNER_COMMAND_NOT_FOUND"):
+        restarted.ack_runner_command("n2", command.command_id)
+    assert PostgresLeaseStore(db).list_runner_commands("n1") == (command,)
+    assert restarted.deliver_runner_command() == "empty"
+
+    renewed = restarted.renew(grant.key, grant.fencing_token, revision=1, ttl_seconds=30)
+    (replay,) = PostgresLeaseStore(db).list_runner_commands("n1")
+    assert replay.command_id == command.command_id
+    assert replay.dataset_input == command.dataset_input
+    assert (replay.lease.revision, replay.lease.expires_at) == (1, renewed.expires_at)
+    restarted.ack_runner_command("n1", command.command_id)
+    assert PostgresLeaseStore(db).list_runner_commands("n1") == ()
+
+
+def test_dataset_input_rolls_back_on_outbox_insert_failure(db):
+    with psycopg.connect(db) as conn:
+        conn.execute("""
+            CREATE FUNCTION reject_reserved_test() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM dataset_allocations
+                    WHERE fencing_token = NEW.fencing_token AND read_policy->>'seed' = '7'
+                ) THEN
+                    RAISE EXCEPTION 'dataset policy missing before outbox insertion';
+                END IF;
+                RAISE check_violation USING MESSAGE = 'forced outbox failure';
+            END
+            $$;
+            CREATE TRIGGER reject_reserved_test BEFORE INSERT ON outbox_events
+            FOR EACH ROW EXECUTE FUNCTION reject_reserved_test();
+        """)
+    store = PostgresLeaseStore(db)
+    demand = request(rows=3, accounts=1, read_policy=ReadPolicy(order="random", seed=7))
+    with pytest.raises(psycopg.errors.CheckViolation, match="forced outbox failure"):
+        store.reserve(demand)
+    assert query(db, "SELECT next_row FROM dataset_versions") == [(0,)]
+    for table in ("resource_leases", "dataset_allocations", "account_leases", "outbox_events"):
+        assert query(db, sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))) == [(0,)]
+    with psycopg.connect(db) as conn:
+        conn.execute("DROP TRIGGER reject_reserved_test ON outbox_events")
+    assert store.reserve(demand).allocation.start_row == 0
+
+
+def test_dataset_commands_filter_expiry_before_and_after_delivery(db):
+    store = PostgresLeaseStore(db)
+    register_runner(store)
+    policy = ReadPolicy()
+    expired = store.reserve(request(rows=1, read_policy=policy))
+    staged = store.reserve(request("s2", rows=1, read_policy=policy))
+    closed = store.reserve(request("s3", rows=1, read_policy=policy))
+    expire_sql = (
+        "UPDATE resource_leases SET expires_at = clock_timestamp() "
+        "WHERE fencing_token = %s RETURNING fencing_token"
+    )
+    query(db, expire_sql, (expired.fencing_token,))
+    assert store.deliver_runner_command() == "discarded"
+    assert store.deliver_runner_command() == "delivered"
+    assert store.deliver_runner_command() == "delivered"
+    assert [item.lease.fencing_token for item in store.list_runner_commands("n1")] == [
+        staged.fencing_token,
+        closed.fencing_token,
+    ]
+    query(db, expire_sql, (staged.fencing_token,))
+    store.confirm_runner_stopped("n1", closed.key, closed.fencing_token)
+    assert store.list_runner_commands("n1") == ()
+    assert store.deliver_runner_command() == "delivered"
+    (closure,) = store.list_runner_commands("n1")
+    assert closure.event_type == "closed"
+    assert closure.lease.fencing_token == closed.fencing_token
+    assert closure.dataset_input is None
+    assert store.list_runner_commands("n1", include_dataset_commands=False) == (closure,)
+
+
+@pytest.mark.parametrize("db", ["0005_parameter_dataset_versions"], indirect=True)
+def test_dataset_input_migration_keeps_old_command_and_ack_identity(db):
+    store = PostgresLeaseStore(db)
+    register_runner(store)
+    # A policy-bearing reservation from the previous release stored only the request digest.
+    demand = request(rows=2, read_policy=ReadPolicy(order="random", seed=1))
+    legacy = demand.model_copy(update={"dataset": DatasetDemand(metadata=METADATA, rows=2)})
+    legacy_grant = store.reserve(legacy)
+    with psycopg.connect(db) as conn:
+        conn.execute(
+            "UPDATE resource_leases SET request_digest = %s WHERE fencing_token = %s",
+            (sha256(demand.model_dump_json().encode()).hexdigest(), legacy_grant.fencing_token),
+        )
+    assert store.deliver_runner_command() == "delivered"
+    ((event_id,),) = query(db, "SELECT event_id FROM runner_commands")
+    command.upgrade(Config(ROOT / "alembic.ini"), "head")
+    assert store.reserve(demand) == legacy_grant
+    (notice,) = store.list_runner_commands("n1", include_dataset_commands=False)
+    assert notice.command_id == event_id
+    assert notice.lease.fencing_token == legacy_grant.fencing_token
+    assert notice.dataset_input is None
+    store.ack_runner_command("n1", event_id)
+    assert store.list_runner_commands("n1") == ()
+
+
 def test_runner_commands_drop_stale_reservations_but_keep_original_close(db):
     from pts_platform.runner_command_worker import run_worker
 
@@ -810,10 +938,11 @@ def test_runner_control_stream_replays_until_authenticated_ack(db, tmp_path, mon
     monkeypatch.setattr(runner_gateway, "MAX_CONTROL_STREAMS", 1)
     ca, root, pair = certificates(tmp_path)
     store = PostgresLeaseStore(db)
+    dataset = store.reserve(request("dataset", rows=1, read_policy=ReadPolicy()))
     first = store.reserve(request())
     second = store.reserve(request("s2"))
     peer = store.reserve(request("s3", node="n2"))
-    for _ in range(3):
+    for _ in range(4):
         assert store.deliver_runner_command() == "delivered"
     nodes = {
         sha256(ssl.PEM_cert_to_DER_cert(pair[node][1].decode("ascii"))).hexdigest(): node
@@ -851,7 +980,10 @@ def test_runner_control_stream_replays_until_authenticated_ack(db, tmp_path, mon
             peer_stream = b.Connect(iter((ready,)), timeout=5)
             assert next(peer_stream).lease.fencing_token == peer.fencing_token
             assert list(peer_stream) == []
-            first_id, second_id = [item.command_id for item in store.list_runner_commands("n1")]
+            dataset_cmd, first_cmd, second_cmd = store.list_runner_commands("n1")
+            assert dataset_cmd.lease.fencing_token == dataset.fencing_token
+            assert dataset_cmd.dataset_input is not None
+            first_id, second_id = first_cmd.command_id, second_cmd.command_id
 
             def wrong():
                 yield ready
@@ -871,6 +1003,7 @@ def test_runner_control_stream_replays_until_authenticated_ack(db, tmp_path, mon
             assert next(stream) == original
             assert list(stream) == []
             assert [item.command_id for item in store.list_runner_commands("n1")] == [
+                dataset_cmd.command_id,
                 first_id,
                 second_id,
             ]
@@ -892,8 +1025,11 @@ def test_runner_control_stream_replays_until_authenticated_ack(db, tmp_path, mon
                 with pytest.raises(grpc.RpcError) as exc:
                     next(crowded)
                 assert exc.value.code() == grpc.StatusCode.RESOURCE_EXHAUSTED
-                assert len(a.ListOpenLeases(wire.ListOpenLeasesRequest(), timeout=3).leases) == 2
-                assert [item.command_id for item in store.list_runner_commands("n1")] == [second_id]
+                assert len(a.ListOpenLeases(wire.ListOpenLeasesRequest(), timeout=3).leases) == 3
+                assert [item.command_id for item in store.list_runner_commands("n1")] == [
+                    dataset_cmd.command_id,
+                    second_id,
+                ]
             finally:
                 stream.cancel()
                 awaiting_ack.set()

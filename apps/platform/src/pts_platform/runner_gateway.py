@@ -120,7 +120,9 @@ class _Gateway(rpc.RunnerGatewayServicer):
                 return
             with _ledger_errors(context):
                 while not done.is_set():
-                    commands = self._store.list_runner_commands(node, limit=1)
+                    commands = self._store.list_runner_commands(
+                        node, limit=1, include_dataset_commands=False
+                    )
                     if not commands:
                         done.wait(CONTROL_POLL_SECONDS)
                         continue

@@ -111,7 +111,15 @@ class OutboxEvent(Contract):
     lease: LeaseGrant
 
 
+class RunnerCommandDatasetInput(Contract):
+    allocation: Allocation
+    read_policy: ReadPolicy
+
+
 class RunnerCommand(Contract):
     command_id: BigPositive
     event_type: Literal["reserved", "closed"]
     lease: RunnerLease
+    dataset_input: RunnerCommandDatasetInput | None = Field(
+        default=None, exclude_if=lambda dataset_input: dataset_input is None
+    )
