@@ -144,6 +144,8 @@
 
 - B01 / P04 生命周期契约先因执行入口缺失失败。PostgreSQL 17.12 参数集成回归 44 项通过，覆盖完成与耗尽、HTTP 故障、等待 ACK 时停流、租约截止、Gateway 断线重连，以及重启后无重复发流与超过回收缓冲后的资源释放。默认 Python 回归 463 项通过、106 项外部服务或部署用例跳过。Go 竞态测试、Ruff 和 Python 构建通过。
 
+- B01 / P04 正式 HTTP 硬截止在 PostgreSQL 17.12、mTLS Gateway、Go Runner 和回环 Mock 上完成红绿回归。原实现暂停时，截止后 500 毫秒连接仍打开。独立监督启用后，Runner 保持暂停，Mock 在截止后 8 毫秒收到 EOF，专属进程组停止，租约保留且无 ACK。恢复后对账关闭租约，Mock 只收到首行。[正式工作负载规格](../specs/b01-p04-formal-runner-lifecycle/spec.md)
+
 ## 待办
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
@@ -152,4 +154,4 @@
 
 ## 下一轮入口
 
-从最新 `main` 开始，为正式 HTTP 工作负载验证进程暂停期间的独立硬截止停流。指定部署可用时，使用独立 Runner 和 Gateway 主机采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)
+从最新 `main` 开始，验证正式 HTTP 批次在 Runner 暂停与 Gateway 断线叠加时的硬截止、重连对账和旧 fencing token 隔离。指定部署可用时，使用独立 Runner 和 Gateway 主机采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)

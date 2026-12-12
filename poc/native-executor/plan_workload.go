@@ -8,16 +8,20 @@ import (
 )
 
 // FollowPreparedPlans runs pinned plans and reconciles local stop evidence.
-// Reuse the Executor and its execution root when connecting a new session.
+// Supply a NewSupervised executor with the matching lease-supervisor binary.
+// Reuse the executor and its execution root when connecting a new session.
 func (g *RunnerGateway) FollowPreparedPlans(
 	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
 	targets map[string][]netip.AddrPort, preparer *PlanPreparer,
 ) error {
-	if preparer == nil || preparer.python == "" {
+	if local == nil || local.supervisorPath == "" || preparer == nil || preparer.python == "" {
 		return ErrInvalid
 	}
 	return g.FollowPlanCommands(ctx, local, registration, targets,
 		func(ctx context.Context, command *runnerpb.RunnerCommand, target *TargetClient) error {
+			if g.lookup != nil {
+				target.lookup = g.lookup
+			}
 			return local.runPreparedPlan(ctx, command, target, preparer)
 		})
 }
@@ -49,7 +53,7 @@ func (e *Executor) runPreparedPlan(
 	e.runs[id] = r
 	e.mu.Unlock()
 
-	state, exhaustion := executePreparedPlan(work, command, target, preparer)
+	state, exhaustion := e.supervisePreparedPlan(work, command, target, preparer)
 	r.mu.Lock()
 	switch {
 	case r.status.State == Stopped:

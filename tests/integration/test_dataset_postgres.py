@@ -1151,6 +1151,12 @@ def formal_runner_binary(tmp_path_factory):
         check=True,
         timeout=120,
     )
+    subprocess.run(
+        [go, "build", "-o", str(binary.with_name("lease-supervisor")), "./cmd/lease-supervisor"],
+        cwd=ROOT / "poc/native-executor",
+        check=True,
+        timeout=120,
+    )
     return binary
 
 
@@ -1182,11 +1188,12 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
     from pts_platform.runner_gateway import create_server
     from pts_platform.runner_proto import runner_pb2 as wire
     from pts_platform.runner_proto.runner_pb2_grpc import RunnerGatewayStub
-    from runner_deployment import eventually
+    from runner_deployment import eventually, process_active
     from runner_tls import certificates
 
     hits = []
     socket_closed = Event()
+    closed_at = []
     stalled = result in {"stop_pending", "deadline", "paused_deadline", "disconnect", "restart"}
     managed = stalled or result in {"lifecycle", "workload_failure"}
     rendered = managed or result == "rendered"
@@ -1199,6 +1206,7 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                 self.connection.settimeout(12)
                 try:
                     if self.connection.recv(1) == b"":
+                        closed_at.append(time.time())
                         socket_closed.set()
                 except TimeoutError:
                     pass
@@ -1269,7 +1277,8 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
             with psycopg.connect(scheduler_db) as db:
                 deadline = (
                     db.execute(
-                        "UPDATE resource_leases SET expires_at = clock_timestamp() + interval '4 sec' "
+                        "UPDATE resource_leases SET expires_at = "
+                        "clock_timestamp() + interval '4 sec' "
                         "WHERE fencing_token = %s RETURNING expires_at",
                         (lease.fencing_token,),
                     )
@@ -1381,13 +1390,35 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                     if result == "paused_deadline":
                         runner.send_signal(signal.SIGSTOP)
                         try:
-                            stopped = os.waitid(os.P_PID, runner.pid, os.WSTOPPED)
+                            stopped = eventually(
+                                "Runner did not enter SIGSTOP",
+                                lambda: os.waitid(os.P_PID, runner.pid, os.WSTOPPED | os.WNOHANG),
+                            )
                             assert stopped.si_status == signal.SIGSTOP
+                            table = subprocess.check_output(
+                                ["ps", "-A", "-o", "pid=,ppid=,pgid="], text=True
+                            )
+                            processes = [tuple(map(int, row.split())) for row in table.splitlines()]
+                            (group,) = [
+                                g for pid, ppid, g in processes if ppid == runner.pid and pid == g
+                            ]
+                            members = [pid for pid, _, g in processes if g == group]
+                            assert len(members) >= 2 and all(map(process_active, members))
                             assert time.time() < deadline
                             assert socket_closed.wait(max(0, deadline + 0.5 - time.time())), (
                                 "Mock connection remained open beyond TTL with Runner paused"
                             )
-                            assert not receipt_recorded()
+                            lag = closed_at[0] - deadline
+                            assert 0 <= lag <= 0.5
+                            eventually(
+                                "formal workload group survived deadline",
+                                lambda: not any(map(process_active, members)),
+                                timeout=max(0.001, deadline + 0.5 - time.time()),
+                            )
+                            assert lease_open() and not receipt_recorded()
+                            print(
+                                f"paused Runner: Mock EOF at TTL +{lag:.3f}s; group {group} stopped"
+                            )
                         finally:
                             runner.send_signal(signal.SIGCONT)
                     if result == "stop_pending":
