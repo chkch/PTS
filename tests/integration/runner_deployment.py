@@ -125,6 +125,7 @@ class Deployment:
                     **(
                         {
                             "Attempt": lease.key.attempt,
+                            "Shard": lease.key.shard_id,
                             "Token": lease.fencing_token,
                             "Revision": lease.revision,
                             "Deadline": lease.expires_at.isoformat(),
