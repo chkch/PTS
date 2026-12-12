@@ -1478,8 +1478,10 @@ def test_native_container_deployment(db, container_deployment):
             assert replacement.fencing_token > lease.fencing_token
 
 
-def test_native_routed_container_partition(db, container_deployment):
+@pytest.mark.parametrize("isolated_hosts", [False, True], ids=["routed", "isolated-hosts"])
+def test_native_routed_container_partition(db, container_deployment, isolated_hosts):
     import json
+    from contextlib import nullcontext
     from datetime import UTC, datetime
     from time import sleep, time
 
@@ -1528,15 +1530,60 @@ def test_native_routed_container_partition(db, container_deployment):
             (lease.fencing_token,),
         )[0][0]
 
+    def assert_isolated_hosts(*, gateway, primary, standby, relay, target, edge, traffic, control):
+        database = json.loads(docker("network", "inspect", deployment.network))[0]
+        (database_host,) = set(database["Containers"]) - {gateway}
+        expected = {
+            database_host: {database["Name"]},
+            gateway: {database["Name"], control},
+            primary: {edge, traffic},
+            standby: {control, traffic},
+            relay: {edge, control},
+            target: {traffic},
+        }
+        for container, networks in expected.items():
+            assert (
+                set(
+                    json.loads(
+                        docker("inspect", "-f", "{{json .NetworkSettings.Networks}}", container)
+                    )
+                )
+                == networks
+            )
+        for namespace in ("net", "pid"):
+            assert len(
+                {
+                    docker("exec", container, "readlink", f"/proc/self/ns/{namespace}")
+                    for container in expected
+                }
+            ) == len(expected)
+
     deployment.enable_routed_topology()
     with (
-        deployment.gateway(),
-        deployment.routed_topology("python:3.12-alpine") as (edge, traffic, relay, target),
+        deployment.routed_topology("python:3.12-alpine", isolated_hosts=isolated_hosts) as (
+            edge,
+            traffic,
+            control,
+            relay,
+            target,
+        ),
+        deployment.gateway(control_network=control if isolated_hosts else None) as gateway,
     ):
         with (
             deployment.runner_container(network=edge, traffic=traffic) as primary,
-            deployment.runner_container(node="n3", traffic=traffic) as standby,
+            deployment.runner_container(node="n3", network=control, traffic=traffic) as standby,
         ):
+            if isolated_hosts:
+                assert_isolated_hosts(
+                    gateway=gateway,
+                    primary=primary,
+                    standby=standby,
+                    relay=relay,
+                    target=target,
+                    edge=edge,
+                    traffic=traffic,
+                    control=control,
+                )
             route = "relay:50051"
             deployment.wait_gateway(primary, target=route)
             deployment.wait_gateway(standby, node="n3")
@@ -1551,27 +1598,45 @@ def test_native_routed_container_partition(db, container_deployment):
             ) as (runner, log, pids):
                 processes = ready(primary, runner, log, pids, target, first)
                 docker("exec", relay, "touch", "/tmp/drop-control")
-                partition_started = time()
-                assert deployment.probe_container(primary, target=route) == "DEADLINE_EXCEEDED"
-                assert deployment.probe_container(standby, node="n3") == "n3"
-                eventually(
-                    "Target did not receive traffic during the control partition",
-                    lambda: any(row[3] > partition_started for row in rows(target)),
-                )
-                reject_takeover(first, 2, "n3")
-                line = eventually(
-                    "Runner did not enforce hard TTL",
-                    lambda: next(
-                        (
-                            line
-                            for line in log.read_text().splitlines()
-                            if line.startswith("local EXPIRED ")
-                        ),
-                        None,
-                    ),
-                    timeout=10,
-                )
-                lag = int(line.split()[2].removesuffix("ms"))
+                pause = deployment.paused_runner(primary, log) if isolated_hosts else nullcontext()
+                with pause as paused_runner:
+                    partition_started = time()
+                    assert deployment.probe_container(primary, target=route) == "DEADLINE_EXCEEDED"
+                    assert deployment.probe_container(standby, node="n3") == "n3"
+                    eventually(
+                        "Target did not receive traffic during the control partition",
+                        lambda: any(row[3] > partition_started for row in rows(target)),
+                    )
+                    reject_takeover(first, 2, "n3")
+                    if paused_runner is not None:
+                        deadline = first.expires_at.timestamp()
+                        stopped = float(
+                            docker(
+                                "exec",
+                                primary,
+                                "python",
+                                "/runner/runner_topology.py",
+                                "observe-stop",
+                                paused_runner,
+                                str(deadline),
+                                *(str(pid) for pid in processes),
+                            )
+                        )
+                        lag = (stopped - deadline) * 1000
+                    else:
+                        line = eventually(
+                            "Runner did not enforce hard TTL",
+                            lambda: next(
+                                (
+                                    line
+                                    for line in log.read_text().splitlines()
+                                    if line.startswith("local EXPIRED ")
+                                ),
+                                None,
+                            ),
+                            timeout=10,
+                        )
+                        lag = int(line.split()[2].removesuffix("ms"))
                 assert 0 <= lag <= 500
                 assert "control disconnected" not in log.read_text()
                 assert not any(deployment.active(primary, pid) for pid in processes)
@@ -1601,7 +1666,15 @@ def test_native_routed_container_partition(db, container_deployment):
                 assert runner.wait(timeout=5) != 0
                 stopped_at = time()
 
-        with deployment.runner_container(node="n3", traffic=traffic) as restarted:
+        docker(
+            "exec",
+            target,
+            "python",
+            "-c",
+            "from urllib.request import urlopen; "
+            "assert urlopen('http://127.0.0.1:8080/health', timeout=2).status == 204",
+        )
+        with deployment.runner_container(node="n3", network=control, traffic=traffic) as restarted:
             deployment.wait_gateway(restarted, node="n3")
             with deployment.runner(
                 "restarted",
@@ -1615,14 +1688,6 @@ def test_native_routed_container_partition(db, container_deployment):
             reject_takeover(second, 3, "n1")
             assert close_events(second) == 0
 
-        docker(
-            "exec",
-            target,
-            "python",
-            "-c",
-            "from urllib.request import urlopen; "
-            "assert urlopen('http://127.0.0.1:8080/health', timeout=2).status == 204",
-        )
         events = rows(target)
         old_times = [
             stamp
@@ -1638,8 +1703,9 @@ def test_native_routed_container_partition(db, container_deployment):
         assert partition_started < max(old_times) <= first.expires_at.timestamp() + 0.5
         assert max(old_times) < min(new_times) <= max(new_times) <= stopped_at + 0.5
         last_request_ms = (max(old_times) - first.expires_at.timestamp()) * 1000
+        topology = "isolated hosts" if isolated_hosts else "routed"
         print(
-            f"routed partition hard TTL completion: {lag}ms after deadline, "
+            f"{topology} partition hard TTL completion: {lag:.1f}ms after deadline, "
             f"last old-attempt request: {last_request_ms:.1f}ms "
             "relative to deadline"
         )

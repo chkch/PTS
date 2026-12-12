@@ -45,6 +45,8 @@
 
 - P04 交付 Runner 输入持久化。固定引用、行段和策略与 S005 预留及 Outbox 同事务保存。内部命令可按节点和 fencing token 重放，过期时过滤，关闭通知保留原 token。现有 mTLS 控制流继续投递普通通知。[持久投递规格](../specs/p04-durable-runner-input/spec.md)
 
+- S005-W 交付云端独立主机模拟与复现脚本。双 Runner、Gateway、PostgreSQL、中继和目标运行在独立容器中，数据库、控制链路和负载分网。回归覆盖控制分区叠加 Go Runner 暂停、硬 TTL 停流、跨节点接管和容器强杀后旧租约隔离。[模拟规格](../specs/005w-cloud-host-simulation/spec.md)
+
 ## 验证结果
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
@@ -88,6 +90,8 @@
 
 - P04 持久投递六项定向用例先失败后通过，覆盖 Outbox 写入失败回滚、重启重放、续租、投递前后过期、跨节点读和确认隔离、旧版本读回、旧账本迁移与 mTLS 普通通知回归。PostgreSQL 17.12 本地 Python 回归 476 项通过，15 项依赖 ClickHouse 或 Native 部署的用例跳过。Ruff 和 Python 构建通过。
 
+- S005-W 新拓扑断言先失败后通过。在 Linux AMD64 rootless Docker 中，链路分区且 Go Runner 暂停时，监督进程在 8 秒租约截止后 12.9 毫秒完成停流。目标最后一次收到旧 attempt 请求比截止早 5.9 毫秒。恢复后单次关闭旧租约，接管流量无重叠，容器强杀后仍隔离旧租约。Python 480 项通过，12 项 ClickHouse 用例跳过。Ruff 和 Python 构建通过。[验证记录](../specs/005w-cloud-host-simulation/tasks.md)
+
 ## 待办
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和混合调度的停流证据。开放正式执行前完成 B01 授权。
@@ -96,4 +100,4 @@
 
 ## 下一轮入口
 
-从最新 `main` 开始，在指定部署中启用 S005-S，复用 S005-V 的双 Runner、目标端流量和停流对账断言，优先在独立的 Runner 和 Gateway 主机采集 P15–P16 跨主机分区证据，再验证主机故障和混合调度。取得 Mac M4、Linux ARM64/AMD64 和 Scale 环境后，继续采集 P15–P18 整栈证据，包括跨引擎精度和指标可见延迟。部署条件仍缺失时，将已持久化的 P04 输入接入支持该能力的 Runner mTLS 控制流，验证 Go Runner 接收、断线重放、过期拒绝和旧 Runner 兼容，为 Native 执行做准备。[验收追踪](V1.2-traceability.md)
+从最新 `main` 开始，复用 S005-W 脚本在云端补充混合调度回归，优先验证相同数据分片在不同 Runner 上的接管顺序，以及不同分片仍可并行执行。指定部署可用时，使用 S005-S 监督模式在独立 Runner 和 Gateway 主机采集跨内核分区与主机故障证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。P04 的后续入口为支持该能力的 Runner mTLS 控制流，覆盖 Go Runner 接收、断线重放、过期拒绝和旧 Runner 兼容。[验收追踪](V1.2-traceability.md)
