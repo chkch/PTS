@@ -3,19 +3,45 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Literal
 
 import psycopg
-from psycopg.rows import dict_row
+from psycopg import IsolationLevel
+from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
+from pydantic import Field, TypeAdapter
 
 from pts_platform.datasets.models import ID, Contract, Digest
-from pts_platform.execution_authorization import ExecutionAuthorization, ExecutionEnvironment
+from pts_platform.execution_authorization import (
+    ExecutionApproval,
+    ExecutionAuthorization,
+    ExecutionEnvironment,
+)
+from pts_platform.http_spec.models import strict_json
 
 ManagedRole = Literal["editor", "operator", "viewer"]
 ProjectRole = Literal["editor", "operator", "viewer", "admin"]
-ExecutionDecision = Literal["authorized", "permission_denied", "execution_not_approved"]
+ExecutionDecision = Literal[
+    "authorized", "permission_denied", "execution_not_approved", "execution_plan_invalid"
+]
+ExecutionPhase = Literal["admission", "reservation", "staging"]
 PAGE_SIZE = 100
+
+
+class ProjectMember(Contract):
+    member_id: ID
+    token_sha256: Digest = Field(repr=False)
+    project_roles: dict[ID, ProjectRole]
+
+
+def read_project_members(path: str) -> tuple[ProjectMember, ...]:
+    members = TypeAdapter(tuple[ProjectMember, ...]).validate_python(
+        strict_json(Path(path).read_text(encoding="utf-8"))
+    )
+    if len({member.member_id for member in members}) != len(members):
+        raise ValueError("duplicate project member ID")
+    return members
 
 
 class MemberRoleChange(Contract):
@@ -54,6 +80,8 @@ class ExecutionEvent(Contract):
     environment: ExecutionEnvironment
     plan_sha256: Digest
     decision: ExecutionDecision
+    phase: ExecutionPhase
+    fencing_token: int | None
     occurred_at: datetime
 
 
@@ -74,6 +102,7 @@ class PostgresProjectMembership:
     def _connection(self) -> Iterator[psycopg.Connection]:
         try:
             with psycopg.connect(self._dsn) as db:
+                db.isolation_level = IsolationLevel.READ_COMMITTED
                 yield db
         except psycopg.Error:
             raise ProjectMembershipUnavailable from None
@@ -85,10 +114,11 @@ class PostgresProjectMembership:
         member_id: str,
         fallback: ManagedRole | None,
     ) -> ManagedRole | None:
-        row = db.execute(
-            "SELECT role FROM project_member_roles WHERE project_id = %s AND member_id = %s",
-            (project_id, member_id),
-        ).fetchone()
+        with db.cursor(row_factory=tuple_row) as cursor:
+            row = cursor.execute(
+                "SELECT role FROM project_member_roles WHERE project_id = %s AND member_id = %s",
+                (project_id, member_id),
+            ).fetchone()
         return fallback if row is None else row[0]
 
     def role(
@@ -98,7 +128,7 @@ class PostgresProjectMembership:
             return self._role(db, project_id, member_id, fallback)
 
     @staticmethod
-    def _lock_project(db: psycopg.Connection, project_id: str) -> None:
+    def lock_project(db: psycopg.Connection, project_id: str) -> None:
         # Serialize role changes and audit writes through commit, including across replicas.
         db.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
@@ -114,7 +144,7 @@ class PostgresProjectMembership:
         role: ManagedRole | None,
     ) -> None:
         with self._connection() as db:
-            self._lock_project(db, project_id)
+            self.lock_project(db, project_id)
             before = self._role(db, project_id, member_id, fallback)
             if before == role:
                 return
@@ -144,32 +174,95 @@ class PostgresProjectMembership:
         approved: bool,
     ) -> ExecutionDecision:
         with self._connection() as db:
-            self._lock_project(db, project_id)
-            role = file_role
-            if role != "admin":
-                role = self._role(db, project_id, member_id, role)
-            decision: ExecutionDecision
-            if role not in ("admin", "operator"):
-                decision = "permission_denied"
-            elif not approved:
-                decision = "execution_not_approved"
-            else:
-                decision = "authorized"
-            db.execute(
-                """
-                INSERT INTO project_execution_audit
-                    (project_id, actor_member_id, environment, plan_sha256, decision)
-                VALUES (%s, %s, %s, %s, %s)
-                """,
-                (
-                    project_id,
-                    member_id,
-                    authorization.environment,
-                    authorization.plan_sha256,
-                    decision,
-                ),
+            self.lock_project(db, project_id)
+            decision = self.execution_decision(db, project_id, member_id, file_role, approved)
+            self.audit_execution(
+                db,
+                project_id,
+                member_id,
+                authorization.environment,
+                authorization.plan_sha256,
+                decision,
+                "admission",
             )
         return decision
+
+    @classmethod
+    def execution_decision(
+        cls,
+        db: psycopg.Connection,
+        project_id: str,
+        member_id: str,
+        file_role: ProjectRole | None,
+        approved: bool,
+    ) -> ExecutionDecision:
+        role = (
+            file_role if file_role == "admin" else cls._role(db, project_id, member_id, file_role)
+        )
+        if role not in ("admin", "operator"):
+            return "permission_denied"
+        return "authorized" if approved else "execution_not_approved"
+
+    @staticmethod
+    def audit_execution(
+        db: psycopg.Connection,
+        project_id: str,
+        member_id: str,
+        environment: ExecutionEnvironment,
+        plan_sha256: str,
+        decision: ExecutionDecision,
+        phase: ExecutionPhase,
+        fencing_token: int | None = None,
+    ) -> None:
+        db.execute(
+            """
+            INSERT INTO project_execution_audit
+                (project_id, actor_member_id, environment, plan_sha256,
+                 decision, phase, fencing_token)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            (project_id, member_id, environment, plan_sha256, decision, phase, fencing_token),
+        )
+
+    def replace_execution_approvals(
+        self, project_id: ID, approvals: tuple[ExecutionApproval, ...]
+    ) -> None:
+        """Replace one project's formal approvals through the trusted maintenance interface."""
+        if any(approval.project_id != project_id for approval in approvals):
+            raise ValueError("execution approval belongs to another project")
+        if len({(a.environment, a.plan_sha256) for a in approvals}) != len(approvals):
+            raise ValueError("duplicate execution approval")
+        with self._connection() as db:
+            self.lock_project(db, project_id)
+            db.execute(
+                "DELETE FROM project_execution_approvals WHERE project_id = %s", (project_id,)
+            )
+            with db.cursor() as cursor:
+                cursor.executemany(
+                    """
+                    INSERT INTO project_execution_approvals
+                        (project_id, environment, plan_sha256, target_origins)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    [
+                        (project_id, a.environment, a.plan_sha256, list(a.target_origins))
+                        for a in approvals
+                    ],
+                )
+
+    @staticmethod
+    def execution_approved(
+        db: psycopg.Connection, project_id: str, authorization: ExecutionAuthorization
+    ) -> bool:
+        with db.cursor(row_factory=tuple_row) as cursor:
+            row = cursor.execute(
+                """
+                SELECT target_origins FROM project_execution_approvals
+                WHERE project_id = %s AND environment = %s AND plan_sha256 = %s
+                """,
+                (project_id, authorization.environment, authorization.plan_sha256),
+            ).fetchone()
+        return row is not None and tuple(row[0]) == authorization.target_origins
 
     def execution_audit(self, project_id: str, after: int) -> ExecutionAuditPage:
         with self._connection() as db:
@@ -178,7 +271,7 @@ class PostgresProjectMembership:
                 .execute(
                     """
                 SELECT event_id, project_id, actor_member_id, environment,
-                       plan_sha256, decision, occurred_at
+                       plan_sha256, decision, phase, fencing_token, occurred_at
                 FROM project_execution_audit
                 WHERE project_id = %s AND event_id > %s
                 ORDER BY event_id

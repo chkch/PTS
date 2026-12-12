@@ -12,6 +12,12 @@ from psycopg.types.json import Jsonb
 
 from pts_platform.datasets.allocation import DatasetExhausted, plan_unique
 from pts_platform.datasets.models import Allocation, DatasetRef, ReadPolicy, ShardDemand
+from pts_platform.execution_authorization import ExecutionAuthorization
+from pts_platform.project_membership import (
+    ExecutionDecision,
+    PostgresProjectMembership,
+    ProjectRole,
+)
 
 from .models import (
     MAX_BIGINT,
@@ -31,6 +37,7 @@ from .models import (
     RunnerLease,
     RunnerRegistration,
 )
+from .plan import DatasetExecutionAdmission, ExecutionPlanBinding, StagedDatasetCommand
 
 RECLAIM_BUFFER = timedelta(seconds=5)
 _SHARD_MATCH = "project_id = %s AND run_id = %s AND shard_id = %s"
@@ -133,7 +140,7 @@ def _runner_command(row: DictRow) -> RunnerCommand:
     lease = _runner_lease(row)
     return RunnerCommand(
         command_id=row["event_id"],
-        event_type=row["event_type"],
+        event_type="reserved" if row["event_type"] == "formal_reserved" else row["event_type"],
         lease=lease,
         dataset_input=(
             RunnerCommandDatasetInput(
@@ -397,7 +404,26 @@ def _require_registered(conn: Connection[DictRow], runner_id: str) -> None:
         raise LeaseError("RUNNER_NOT_REGISTERED")
 
 
-def _stage_runner_command(conn: Connection[DictRow], event: OutboxEvent) -> None:
+def _bound_submission(
+    row: DictRow, key: LeaseKey, allocation: Allocation | None, policy: ReadPolicy
+) -> tuple[DatasetExecutionAdmission, ExecutionAuthorization]:
+    submission = DatasetExecutionAdmission.model_validate(
+        {"environment": row["environment"], "plan": row["plan"]}
+    )
+    auth = submission.plan.authorization(key.project_id, submission.environment)
+    if (
+        allocation is None
+        or auth.plan_sha256 != row["plan_sha256"]
+        or submission.plan.dataset.dataset_ref != allocation.dataset_ref
+        or submission.plan.dataset.read_policy != policy
+    ):
+        raise LeaseError("EXECUTION_PLAN_INVALID")
+    return submission, auth
+
+
+def _stage_runner_command(
+    conn: Connection[DictRow], event: OutboxEvent, *, formal: bool = False
+) -> None:
     if event.event_type != "reserved":
         conn.execute(
             """
@@ -405,7 +431,7 @@ def _stage_runner_command(conn: Connection[DictRow], event: OutboxEvent) -> None
             FROM outbox_events AS earlier
             WHERE command.event_id = earlier.event_id AND command.acknowledged_at IS NULL
               AND earlier.fencing_token = %s AND (
-                  earlier.event_type = 'reserved'
+                  earlier.event_type IN ('reserved', 'formal_reserved')
                   OR (%s AND earlier.event_type = 'stop_requested')
               )
             """,
@@ -413,18 +439,24 @@ def _stage_runner_command(conn: Connection[DictRow], event: OutboxEvent) -> None
         )
     conn.execute(
         """
-        INSERT INTO runner_commands (event_id, node_id) VALUES (%s, %s)
+        INSERT INTO runner_commands (event_id, node_id, formal) VALUES (%s, %s, %s)
         ON CONFLICT (event_id) DO NOTHING
         """,
-        (event.event_id, event.lease.node_id),
+        (event.event_id, event.lease.node_id, formal),
     )
 
 
 class PostgresLeaseStore:
     """Each call owns its transaction. Use only with trusted control-plane inputs."""
 
-    def __init__(self, dsn: str):
+    def __init__(
+        self,
+        dsn: str,
+        *,
+        execution_members: Callable[[], dict[str, dict[str, ProjectRole]]] | None = None,
+    ):
         self._dsn = dsn
+        self._execution_members = execution_members
 
     def _connect(self) -> Connection[DictRow]:
         conn = psycopg.connect(self._dsn, row_factory=dict_row)
@@ -446,24 +478,37 @@ class PostgresLeaseStore:
         The callback writes through the supplied connection and leaves transaction control
         to this method. Its writes commit together with the event's completion record.
         """
+        return self._deliver_event(consume, formal_enabled=False)
+
+    def _deliver_event(
+        self, consume: Callable[[Connection[DictRow], OutboxEvent], None], *, formal_enabled: bool
+    ) -> Literal["empty", "delivered", "discarded"]:
         with self._connect() as conn:
             pending = conn.execute(
                 """
-                SELECT event_id, fencing_token, event_type FROM outbox_events
-                WHERE completed_at IS NULL AND available_at <= statement_timestamp()
-                ORDER BY available_at, event_id LIMIT 1 FOR UPDATE SKIP LOCKED
-                """
+                SELECT e.event_id, e.fencing_token, e.event_type, l.project_id
+                FROM outbox_events e JOIN resource_leases l USING (fencing_token)
+                WHERE e.completed_at IS NULL AND e.available_at <= statement_timestamp()
+                  AND (%s OR e.event_type <> 'formal_reserved')
+                ORDER BY e.available_at, e.event_id LIMIT 1 FOR UPDATE OF e SKIP LOCKED
+                """,
+                (formal_enabled,),
             ).fetchone()
             if pending is None:
                 return "empty"
 
             event_id = pending["event_id"]
+            formal = pending["event_type"] == "formal_reserved"
+            if formal:
+                PostgresProjectMembership.lock_project(conn, pending["project_id"])
             row = conn.execute(
                 "SELECT * FROM resource_leases WHERE fencing_token = %s FOR UPDATE",
                 (pending["fencing_token"],),
             ).fetchone()
             event = OutboxEvent(
-                event_id=event_id, event_type=pending["event_type"], lease=_grant(conn, row)
+                event_id=event_id,
+                event_type="reserved" if formal else pending["event_type"],
+                lease=_grant(conn, row),
             )
             if event.event_type == "reserved":
                 now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
@@ -480,7 +525,10 @@ class PostgresLeaseStore:
             try:
                 if eligible:
                     with conn.transaction():
-                        consume(conn, event)
+                        if formal:
+                            eligible = self._stage_formal_command(conn, event)
+                        else:
+                            consume(conn, event)
             except Exception as error:
                 conn.execute(
                     """
@@ -504,7 +552,62 @@ class PostgresLeaseStore:
 
     def deliver_runner_command(self) -> Literal["empty", "delivered", "discarded"]:
         """Stage the next due lease notification in the Outbox transaction."""
-        return self.deliver_next_event(_stage_runner_command)
+        return self._deliver_event(
+            _stage_runner_command, formal_enabled=self._execution_members is not None
+        )
+
+    def _execution_decision(
+        self, conn: Connection[DictRow], project: str, actor: str, auth: ExecutionAuthorization
+    ) -> ExecutionDecision:
+        catalog = self._execution_members() if self._execution_members is not None else {}
+        if actor not in catalog:
+            return "permission_denied"
+        return PostgresProjectMembership.execution_decision(
+            conn,
+            project,
+            actor,
+            catalog[actor].get(project),
+            PostgresProjectMembership.execution_approved(conn, project, auth),
+        )
+
+    def _stage_formal_command(self, conn: Connection[DictRow], event: OutboxEvent) -> bool:
+        lease = event.lease
+        fence = lease.fencing_token
+        row = conn.execute(
+            """
+            SELECT p.*, d.read_policy FROM dataset_execution_plans p
+            JOIN dataset_allocations d USING (fencing_token)
+            WHERE p.fencing_token = %s
+            """,
+            (fence,),
+        ).fetchone()
+        if row is None:
+            raise LeaseError("EXECUTION_PLAN_INVALID")
+        decision: ExecutionDecision = "execution_plan_invalid"
+        try:
+            _, auth = _bound_submission(
+                row, lease.key, lease.allocation, ReadPolicy.model_validate(row["read_policy"])
+            )
+        except (ValueError, LeaseError):
+            pass
+        else:
+            decision = self._execution_decision(
+                conn, lease.key.project_id, row["actor_member_id"], auth
+            )
+        PostgresProjectMembership.audit_execution(
+            conn,
+            lease.key.project_id,
+            row["actor_member_id"],
+            row["environment"],
+            row["plan_sha256"],
+            decision,
+            "staging",
+            fence,
+        )
+        if decision != "authorized":
+            return False
+        _stage_runner_command(conn, event, formal=True)
+        return True
 
     def list_runner_commands(
         self,
@@ -515,34 +618,68 @@ class PostgresLeaseStore:
         include_stop_requests: bool = True,
     ) -> tuple[RunnerCommand, ...]:
         """Read due, unacknowledged notifications as the registered target Runner."""
+        rows = self._pending_commands(
+            runner_id, limit, include_dataset_commands, include_stop_requests
+        )
+        return tuple(_runner_command(row) for row in rows)
+
+    def list_staged_plan_commands(
+        self, runner_id: str, *, limit: int = 128
+    ) -> tuple[StagedDatasetCommand, ...]:
+        """Replay formal commands internally while transport remains disabled."""
+        commands = []
+        for row in self._pending_commands(runner_id, limit, True, False, formal=True):
+            command = _runner_command(row)
+            assert command.dataset_input is not None
+            submission, _ = _bound_submission(
+                row,
+                command.lease.key,
+                command.dataset_input.allocation,
+                command.dataset_input.read_policy,
+            )
+            commands.append(StagedDatasetCommand(**command.model_dump(), submission=submission))
+        return tuple(commands)
+
+    def _pending_commands(
+        self,
+        runner_id: str,
+        limit: int,
+        include_dataset_commands: bool,
+        include_stop_requests: bool,
+        *,
+        formal: bool = False,
+    ) -> list[DictRow]:
         with self._connect() as conn:
             _require_registered(conn, runner_id)
-            rows = conn.execute(
+            return conn.execute(
                 """
                 SELECT e.event_id, e.event_type, l.project_id, l.run_id, l.shard_id,
                        l.attempt, l.fencing_token, l.revision, l.expires_at,
                        d.dataset_id, d.version, d.content_sha256, d.schema_sha256,
-                       d.start_row, d.end_row, d.read_policy
+                       d.start_row, d.end_row, d.read_policy, p.environment, p.plan_sha256, p.plan
                 FROM runner_commands c
                 JOIN outbox_events e ON e.event_id = c.event_id
                 JOIN resource_leases l
                     ON l.fencing_token = e.fencing_token AND l.node_id = c.node_id
                 LEFT JOIN dataset_allocations d
-                    ON d.fencing_token = l.fencing_token AND e.event_type = 'reserved'
+                    ON d.fencing_token = l.fencing_token
+                    AND e.event_type IN ('reserved', 'formal_reserved')
                     AND d.read_policy IS NOT NULL
-                WHERE c.node_id = %s AND c.acknowledged_at IS NULL AND NOT c.superseded
+                LEFT JOIN dataset_execution_plans p
+                    ON c.formal AND p.fencing_token = l.fencing_token
+                WHERE c.node_id = %s AND c.formal = %s
+                  AND c.acknowledged_at IS NULL AND NOT c.superseded
                   AND (%s OR d.read_policy IS NULL)
                   AND (
                     e.event_type = 'closed'
                     OR (e.event_type = 'stop_requested' AND %s AND l.status = 'active')
-                    OR (e.event_type = 'reserved' AND l.status = 'active'
+                    OR (e.event_type IN ('reserved', 'formal_reserved') AND l.status = 'active'
                         AND NOT l.stop_requested AND l.expires_at > statement_timestamp())
                   )
                 ORDER BY c.event_id LIMIT %s
                 """,
-                (runner_id, include_dataset_commands, include_stop_requests, limit),
-            )
-            return tuple(_runner_command(row) for row in rows)
+                (runner_id, formal, include_dataset_commands, include_stop_requests, limit),
+            ).fetchall()
 
     def ack_runner_command(self, runner_id: str, command_id: int) -> None:
         """Record receipt without modifying the lease or releasing any capacity."""
@@ -578,7 +715,7 @@ class PostgresLeaseStore:
                 """
                 UPDATE runner_commands
                 SET acknowledged_at = coalesce(acknowledged_at, clock_timestamp())
-                WHERE event_id = %s AND node_id = %s
+                WHERE event_id = %s AND node_id = %s AND NOT formal
                   AND (%s OR acknowledged_at IS NOT NULL
                        OR (NOT superseded AND %s > clock_timestamp()))
                 RETURNING event_id
@@ -644,101 +781,172 @@ class PostgresLeaseStore:
                 raise LeaseError("RUNNER_TELEMETRY_LEASE_MISMATCH")
 
     def reserve(self, request: ReservationRequest) -> LeaseGrant:
+        with self._connect() as conn:
+            return self._reserve(conn, request)
+
+    def reserve_execution_plan(
+        self,
+        request: ReservationRequest,
+        actor_member_id: str,
+        submission: DatasetExecutionAdmission,
+    ) -> LeaseGrant:
+        project = request.key.project_id
+        with self._connect() as conn:
+            PostgresProjectMembership.lock_project(conn, project)
+            submission = DatasetExecutionAdmission.model_validate(
+                submission.model_dump(mode="json")
+            )
+            config = submission.plan.dataset
+            if (
+                request.dataset is None
+                or request.dataset.metadata.ref != config.dataset_ref
+                or request.dataset.read_policy != config.read_policy
+            ):
+                raise LeaseError("EXECUTION_PLAN_INVALID")
+            auth = submission.plan.authorization(project, submission.environment)
+            binding = ExecutionPlanBinding(
+                actor_member_id=actor_member_id, plan_sha256=auth.plan_sha256, submission=submission
+            )
+            decision = self._execution_decision(conn, project, actor_member_id, auth)
+            grant = self._reserve(conn, request, binding) if decision == "authorized" else None
+            PostgresProjectMembership.audit_execution(
+                conn,
+                project,
+                actor_member_id,
+                auth.environment,
+                auth.plan_sha256,
+                decision,
+                "reservation",
+                grant.fencing_token if grant is not None else None,
+            )
+        if grant is None:
+            raise LeaseError(decision.upper())
+        return grant
+
+    def _reserve(
+        self,
+        conn: Connection[DictRow],
+        request: ReservationRequest,
+        binding: ExecutionPlanBinding | None = None,
+    ) -> LeaseGrant:
         key = request.key
         if request.dataset and request.dataset.metadata.ref.project_id != key.project_id:
             raise LeaseError("PERMISSION_DENIED")
         for_execution = request.dataset is not None and request.dataset.read_policy is not None
-        digest = sha256(request.model_dump_json().encode()).hexdigest()
+        content = request.model_dump_json()
+        if binding is not None:
+            content = "\n".join(
+                (
+                    content,
+                    binding.actor_member_id,
+                    binding.submission.environment,
+                    binding.plan_sha256,
+                )
+            )
+        digest = sha256(content.encode()).hexdigest()
         shard = _shard(key)
-        with self._connect() as conn:
-            _register_run(conn, key, request.chain_id)
-            conn.execute(
-                "INSERT INTO lease_shards VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", shard
-            )
-            conn.execute(_LOCK_SHARD, shard)
-            existing = _lookup(conn, key, lock=for_execution)
-            if existing is not None:
-                if existing["request_digest"] != digest:
-                    raise LeaseError("RESERVATION_CONFLICT")
-                if for_execution:
-                    now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
-                    if existing["status"] != "active" or existing["expires_at"] <= now:
-                        raise LeaseError("LEASE_EXPIRED")
-                return _grant(conn, existing)
-            latest = conn.execute(_LATEST, shard).fetchone()
-            if latest is not None:
-                if key.attempt <= latest["attempt"]:
-                    raise LeaseError("STALE_ATTEMPT")
-                if latest["status"] == "active":
-                    raise LeaseError("SHARD_BUSY")
+        _register_run(conn, key, request.chain_id)
+        conn.execute("INSERT INTO lease_shards VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", shard)
+        conn.execute(_LOCK_SHARD, shard)
+        existing = _lookup(conn, key, lock=for_execution)
+        if existing is not None:
+            if existing["request_digest"] != digest:
+                raise LeaseError("RESERVATION_CONFLICT")
+            if for_execution:
+                now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+                if existing["status"] != "active" or existing["expires_at"] <= now:
+                    raise LeaseError("LEASE_EXPIRED")
+            return _grant(conn, existing)
+        latest = conn.execute(_LATEST, shard).fetchone()
+        if latest is not None:
+            if key.attempt <= latest["attempt"]:
+                raise LeaseError("STALE_ATTEMPT")
+            if latest["status"] == "active":
+                raise LeaseError("SHARD_BUSY")
 
-            host_id = _reserve_capacity(conn, request)
-            allocation = _allocate_rows(conn, key, request.dataset) if request.dataset else None
-            accounts = (
-                _claim_accounts(conn, key.project_id, request.accounts) if request.accounts else ()
-            )
-            row = conn.execute(
+        host_id = _reserve_capacity(conn, request)
+        allocation = _allocate_rows(conn, key, request.dataset) if request.dataset else None
+        accounts = (
+            _claim_accounts(conn, key.project_id, request.accounts) if request.accounts else ()
+        )
+        row = conn.execute(
+            """
+            INSERT INTO resource_leases (
+                project_id, run_id, shard_id, attempt, request_digest, host_id, node_id,
+                cpu_millicores, memory_bytes, file_descriptors, connections, bandwidth_mbps,
+                ttl_seconds, expires_at
+            ) VALUES (
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                clock_timestamp() + make_interval(secs => %s)
+            ) RETURNING *
+            """,
+            (
+                *shard,
+                key.attempt,
+                digest,
+                host_id,
+                request.node_id,
+                request.resources.cpu_millicores,
+                request.resources.memory_bytes,
+                request.resources.file_descriptors,
+                request.resources.connections,
+                request.resources.bandwidth_mbps,
+                request.ttl_seconds,
+                request.ttl_seconds,
+            ),
+        ).fetchone()
+        fence = row["fencing_token"]
+        if allocation is not None:
+            ref = allocation.dataset_ref
+            conn.execute(
                 """
-                INSERT INTO resource_leases (
-                    project_id, run_id, shard_id, attempt, request_digest, host_id, node_id,
-                    cpu_millicores, memory_bytes, file_descriptors, connections, bandwidth_mbps,
-                    ttl_seconds, expires_at
-                ) VALUES (
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                    clock_timestamp() + make_interval(secs => %s)
-                ) RETURNING *
+                INSERT INTO dataset_allocations (
+                    fencing_token, project_id, dataset_id, version, content_sha256,
+                    schema_sha256, row_count, start_row, end_row
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
-                    *shard,
-                    key.attempt,
-                    digest,
-                    host_id,
-                    request.node_id,
-                    request.resources.cpu_millicores,
-                    request.resources.memory_bytes,
-                    request.resources.file_descriptors,
-                    request.resources.connections,
-                    request.resources.bandwidth_mbps,
-                    request.ttl_seconds,
-                    request.ttl_seconds,
+                    fence,
+                    ref.project_id,
+                    ref.dataset_id,
+                    ref.version,
+                    ref.content_sha256,
+                    ref.schema_sha256,
+                    request.dataset.metadata.row_count,
+                    allocation.start_row,
+                    allocation.end_row,
                 ),
-            ).fetchone()
-            fence = row["fencing_token"]
-            if allocation is not None:
-                ref = allocation.dataset_ref
+            )
+            if request.dataset.read_policy is not None:
                 conn.execute(
-                    """
-                    INSERT INTO dataset_allocations (
-                        fencing_token, project_id, dataset_id, version, content_sha256,
-                        schema_sha256, row_count, start_row, end_row
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    """,
-                    (
-                        fence,
-                        ref.project_id,
-                        ref.dataset_id,
-                        ref.version,
-                        ref.content_sha256,
-                        ref.schema_sha256,
-                        request.dataset.metadata.row_count,
-                        allocation.start_row,
-                        allocation.end_row,
-                    ),
+                    "UPDATE dataset_allocations SET read_policy = %s WHERE fencing_token = %s",
+                    (Jsonb(request.dataset.read_policy.model_dump(mode="json")), fence),
                 )
-                if request.dataset.read_policy is not None:
-                    conn.execute(
-                        "UPDATE dataset_allocations SET read_policy = %s WHERE fencing_token = %s",
-                        (Jsonb(request.dataset.read_policy.model_dump(mode="json")), fence),
-                    )
-            if accounts:
-                with conn.cursor() as cursor:
-                    cursor.executemany(
-                        "INSERT INTO account_leases (fencing_token, project_id, account_id) "
-                        "VALUES (%s, %s, %s)",
-                        [(fence, key.project_id, account) for account in accounts],
-                    )
-            _event(conn, fence, "reserved")
-            return _grant(conn, row)
+        if accounts:
+            with conn.cursor() as cursor:
+                cursor.executemany(
+                    "INSERT INTO account_leases (fencing_token, project_id, account_id) "
+                    "VALUES (%s, %s, %s)",
+                    [(fence, key.project_id, account) for account in accounts],
+                )
+        if binding is not None:
+            submission = binding.submission
+            conn.execute(
+                """
+                INSERT INTO dataset_execution_plans
+                    (fencing_token, actor_member_id, environment, plan_sha256, plan)
+                VALUES (%s, %s, %s, %s, %s)
+                """,
+                (
+                    fence,
+                    binding.actor_member_id,
+                    submission.environment,
+                    binding.plan_sha256,
+                    Jsonb(submission.plan.model_dump(mode="json")),
+                ),
+            )
+        _event(conn, fence, "formal_reserved" if binding is not None else "reserved")
+        return _grant(conn, row)
 
     def renew(self, key: LeaseKey, fence: int, *, revision: int, ttl_seconds: int) -> LeaseGrant:
         renewal = Renewal(revision=revision, ttl_seconds=ttl_seconds)

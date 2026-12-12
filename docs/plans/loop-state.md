@@ -63,6 +63,8 @@
 
 - B01 交付 P04 固定计划准入。服务端从单个不可变 HTTP 快照和固定参数配置计算计划摘要，从快照推导目标 origin。PostgreSQL 在成员变更锁内重检角色并持久记录审批判定。项目管理员可分页查询脱敏审计。[准入规格](../specs/b01-p04-plan-admission/spec.md)
 
+- B01 / P04 将完整固定计划和发起成员绑定到租约 fencing token。预留与命令暂存分别重检当前角色和 PostgreSQL 审批，并在写入事务内记录脱敏审计。正式命令可在内部按节点重放，当前 mTLS 流保持隔离。[正式预留规格](../specs/b01-p04-plan-reservation/spec.md)
+
 ## 验证结果
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
@@ -124,12 +126,14 @@
 
 - B01 固定计划准入前三项契约因入口缺失先失败，随后五项契约全部通过。PostgreSQL 17.12 定向回归 80 项通过，10 项依赖 ClickHouse 或 Native 部署的用例跳过。覆盖跨项目拒绝、快照及读策略变更、跨副本撤权、审计失败拒绝和无租约或命令写入。默认 Python 回归 457 项通过、78 项外部服务用例跳过。Ruff 和 Python 构建通过。
 
+- B01 / P04 正式预留的首批 5 项契约因入口缺失先失败，随后 8 项新增契约通过。覆盖准入后撤权、审批与成员目录变化、计划损坏和冲突、预留及暂存回滚、跨节点隔离、命令重放和过期过滤。默认 Python 457 项通过、86 项跳过。PostgreSQL 17.12 集成回归 121 项通过、21 项依赖 ClickHouse 或 Native 部署的用例跳过。Ruff 和 Python 构建通过。
+
 ## 待办
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
-- P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭，等待实际预留和派发事务的授权、审计及连接时的 DNS、IP/端口和重定向重检。
+- P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，配置共享成员目录与 PostgreSQL 审批。完成 Runner 连接时的 DNS、IP/端口和重定向重检后再开放正式执行。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
 
-从最新 `main` 开始，将同一固定计划绑定到正式租约和 Runner 命令，在预留和暂存命令的写入事务中分别重检角色、审批和计划，并记录审计。覆盖准入后撤权、审批变化、事务回滚与命令重放。完成发流侧的目标重检后再开放正式执行。指定部署可用时，使用 S005-S 监督模式在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障和混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)
+从最新 `main` 开始，完成 Runner 连接时的目标重检，覆盖 DNS 地址变化、最终 IP/端口和重定向，并在开启正式命令传输前重检暂存后的审批撤销。使用本地受控目标开展无实际流量的拒绝回归和授权发流验证。指定部署可用时，使用 S005-S 监督模式在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障和混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)

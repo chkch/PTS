@@ -25,6 +25,7 @@ from pts_platform.datasets.upload import dataset_upload_router
 from pts_platform.execution_authorization import ExecutionApproval, ExecutionAuthorization
 from pts_platform.http_spec.models import strict_json
 from pts_platform.leases import LeaseError
+from pts_platform.leases.plan import DatasetExecutionAdmission
 from pts_platform.project_membership import (
     ExecutionAuditPage,
     ManagedRole,
@@ -33,10 +34,11 @@ from pts_platform.project_membership import (
     MemberRoleChange,
     MembershipAuditPage,
     PostgresProjectMembership,
+    ProjectMember,
     ProjectMembershipUnavailable,
     ProjectRole,
+    read_project_members,
 )
-from pts_platform.scheduler import DatasetExecutionAdmission
 
 _BEARER = HTTPBearer(auto_error=False)
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -55,12 +57,6 @@ _CONFIG_ERRORS = {
 class ProjectWriter(Contract):
     token_sha256: Digest = Field(repr=False)
     projects: Annotated[tuple[ID, ...], Field(min_length=1)]
-
-
-class ProjectMember(Contract):
-    member_id: ID
-    token_sha256: Digest = Field(repr=False)
-    project_roles: dict[ID, ProjectRole]
 
 
 def create_control_plane(
@@ -399,9 +395,7 @@ def app_from_environment() -> FastAPI:
         )
     members = ()
     if members_file:
-        members = TypeAdapter(tuple[ProjectMember, ...]).validate_python(
-            strict_json(Path(members_file).read_text(encoding="utf-8"))
-        )
+        members = read_project_members(members_file)
     sqlite_path = os.getenv("PTS_DATASET_DB", "")
     postgres_dsn = os.getenv("PTS_DATASET_POSTGRES_DSN", "")
     if bool(sqlite_path) == bool(postgres_dsn):
