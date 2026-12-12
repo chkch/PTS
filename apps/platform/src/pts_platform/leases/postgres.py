@@ -161,6 +161,17 @@ def _reserve_capacity(conn: Connection[DictRow], request: ReservationRequest) ->
 def _allocate_rows(conn: Connection[DictRow], key: LeaseKey, demand: DatasetDemand) -> Allocation:
     ref = demand.metadata.ref
     identity = (key.project_id, ref.dataset_id, ref.version)
+    if demand.read_policy is not None:
+        # Scheduler demands carry metadata verified against the immutable parameter store.
+        conn.execute(
+            """
+            INSERT INTO dataset_versions
+                (project_id, dataset_id, version, content_sha256, schema_sha256, row_count)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (project_id, dataset_id, version) DO NOTHING
+            """,
+            (*identity, ref.content_sha256, ref.schema_sha256, demand.metadata.row_count),
+        )
     version = conn.execute(
         """
         SELECT content_sha256, schema_sha256, row_count, next_row FROM dataset_versions
@@ -447,6 +458,7 @@ class PostgresLeaseStore:
         key = request.key
         if request.dataset and request.dataset.metadata.ref.project_id != key.project_id:
             raise LeaseError("PERMISSION_DENIED")
+        for_execution = request.dataset is not None and request.dataset.read_policy is not None
         digest = sha256(request.model_dump_json().encode()).hexdigest()
         shard = _shard(key)
         with self._connect() as conn:
@@ -454,10 +466,14 @@ class PostgresLeaseStore:
                 "INSERT INTO lease_shards VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", shard
             )
             conn.execute(_LOCK_SHARD, shard)
-            existing = _lookup(conn, key)
+            existing = _lookup(conn, key, lock=for_execution)
             if existing is not None:
                 if existing["request_digest"] != digest:
                     raise LeaseError("RESERVATION_CONFLICT")
+                if for_execution:
+                    now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+                    if existing["status"] != "active" or existing["expires_at"] <= now:
+                        raise LeaseError("LEASE_EXPIRED")
                 return _grant(conn, existing)
             latest = conn.execute(_LATEST, shard).fetchone()
             if latest is not None:

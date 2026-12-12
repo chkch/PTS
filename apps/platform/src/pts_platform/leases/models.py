@@ -5,7 +5,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, StrictInt, StringConstraints, model_validator
 
-from pts_platform.datasets.models import Allocation, Contract, DatasetMetadata, Positive
+from pts_platform.datasets.models import Allocation, Contract, DatasetMetadata, Positive, ReadPolicy
 from pts_platform.preflight.models import Capacity
 
 MAX_BIGINT = 2**63 - 1
@@ -42,11 +42,15 @@ class Resources(Capacity):
 class DatasetDemand(Contract):
     metadata: DatasetMetadata
     rows: Positive
+    # Preserve the request digest of reservations made before scheduling carried a policy.
+    read_policy: ReadPolicy | None = Field(default=None, exclude_if=lambda policy: policy is None)
 
     @model_validator(mode="after")
     def postgres_key(self) -> Self:
         if self.metadata.ref.version > MAX_BIGINT or "\0" in self.metadata.ref.dataset_id:
             raise ValueError("DATASET_VERSION_INVALID")
+        if self.read_policy is not None and self.read_policy.mode != "unique":
+            raise ValueError("DATASET_POLICY_UNSUPPORTED")
         return self
 
 

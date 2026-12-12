@@ -122,6 +122,17 @@ def test_shared_host_serializes_budget_across_nodes(db):
     assert query(db, "SELECT sum(cpu_millicores) FROM resource_leases") == [(6,)]
 
 
+def test_legacy_dataset_reservation_digest_still_replays(db):
+    store = PostgresLeaseStore(db)
+    demand = request(rows=2)
+    lease = store.reserve(demand)
+    # Digest produced by the reservation contract before scheduler read policies.
+    old_digest = "75d01553d8048613aa763dfe1a1056369461844fb9a5a9e993bb723ea1d18822"
+    assert query(db, "SELECT request_digest FROM resource_leases") == [(old_digest,)]
+    assert store.reserve(demand) == lease
+    assert query(db, "SELECT next_row FROM dataset_versions") == [(2,)]
+
+
 @pytest.mark.parametrize(
     "field", ["memory_bytes", "file_descriptors", "connections", "bandwidth_mbps"]
 )
