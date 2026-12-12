@@ -71,6 +71,7 @@ func Run(args []string) int {
 	defer timer.Stop()
 
 	workload := exec.Command(args[1], args[2:]...)
+	workload.Stdin = os.Stdin
 	if err := workload.Start(); err != nil {
 		return 1
 	}
