@@ -4,6 +4,8 @@ import asyncio
 import hashlib
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,9 +19,10 @@ from psycopg.conninfo import make_conninfo
 from pts_platform.control_plane import app_from_environment
 from pts_platform.datasets.allocation import plan_unique
 from pts_platform.datasets.execution import DatasetExecutionConfig
-from pts_platform.datasets.models import ShardDemand
+from pts_platform.datasets.models import DatasetDefinition, ShardDemand
 from pts_platform.datasets.parser import DatasetError
 from pts_platform.datasets.storage import PostgresDatasetVersionStore
+from pts_platform.execution_authorization import ExecutionApproval
 from pts_platform.http_spec.models import HttpConfig, HttpRequestSpec, Layer, checksum
 from pts_platform.http_spec.resolver import resolve_http
 from pts_platform.leases import (
@@ -30,7 +33,9 @@ from pts_platform.leases import (
     Resources,
     RunnerRegistration,
 )
-from pts_platform.scheduler import RunnerDatasetInput, prepare_dataset_shard
+from pts_platform.leases.plan import DatasetExecutionAdmission
+from pts_platform.project_membership import PostgresProjectMembership
+from pts_platform.scheduler import RunnerDatasetInput, prepare_dataset_shard, reserve_dataset_plan
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = "/api/v1/projects/p1"
@@ -788,3 +793,225 @@ async def test_plan_admission_rechecks_role_after_body_and_requires_audit(
             db.execute("ALTER TABLE project_execution_audit ADD CHECK (false) NOT VALID")
         result = await third.post(ADMISSION, headers=OPERATOR_AUTH, json=payload)
         assert result.status_code == 503
+
+
+def formal_submission(dsn):
+    store = PostgresDatasetVersionStore(dsn)
+    metadata = store.upload(
+        "p1",
+        DatasetDefinition(
+            project_id="p1",
+            dataset_id="orders",
+            version=1,
+            format="csv",
+            columns=[{"name": "account"}],
+        ),
+        b"account\na\nb\n",
+    )
+    submission = DatasetExecutionAdmission.model_validate(
+        {"environment": "SIT", "plan": admission_plan(metadata.ref.model_dump(mode="json"))}
+    )
+    approval = ExecutionApproval(
+        project_id="p1", **submission.plan.authorization("p1", "SIT").model_dump()
+    )
+    return submission, approval
+
+
+def reserve_formal(dsn, ledger, submission):
+    return reserve_dataset_plan(
+        PostgresDatasetVersionStore(dsn),
+        ledger,
+        "qa",
+        submission,
+        key=LeaseKey(project_id="p1", run_id="r", shard_id="s1", attempt=1),
+        node_id="n",
+        resources=Resources(cpu_millicores=1, memory_bytes=1),
+        ttl_seconds=30,
+        rows=2,
+    )
+
+
+@pytest.mark.parametrize("change", ["none", "approval", "role", "catalog", "plan"])
+def test_formal_stage_rechecks_binding_and_keeps_replay_internal(scheduler_db, change):
+    dsn = scheduler_db
+    membership = PostgresProjectMembership(dsn)
+    catalog = {"qa": {"p1": "operator"}}
+    ledger = PostgresLeaseStore(dsn, execution_members=lambda: catalog)
+    worker = PostgresLeaseStore(dsn, execution_members=lambda: catalog)
+    worker.register_runner(RunnerRegistration(node_id="n", node_name="Node", agent_version="dev"))
+    submission, approval = formal_submission(dsn)
+    membership.replace_execution_approvals("p1", (approval,))
+    lease = reserve_formal(dsn, ledger, submission).lease
+    assert reserve_formal(dsn, ledger, submission).lease == lease
+    assert PostgresLeaseStore(dsn).deliver_runner_command() == "empty"
+    assert worker.deliver_next_event(lambda *_: pytest.fail("formal event leaked")) == "empty"
+    if change == "approval":
+        membership.replace_execution_approvals(
+            "p1", (approval.model_copy(update={"target_origins": ("https://other.example",)}),)
+        )
+    elif change == "role":
+        membership.change("p1", "admin", "qa", "operator", None)
+    elif change == "catalog":
+        catalog.clear()
+    elif change == "plan":
+        with psycopg.connect(dsn) as db:
+            db.execute(
+                "UPDATE dataset_execution_plans SET plan = jsonb_set(plan, '{schema_version}', '2')"
+            )
+    assert worker.deliver_runner_command() == ("delivered" if change == "none" else "discarded")
+    assert worker.list_runner_commands("n") == ()
+    commands = worker.list_staged_plan_commands("n")
+    if change == "none":
+        assert len(commands) == 1
+        assert commands[0].submission == submission
+        assert commands[0].lease.fencing_token == lease.fencing_token
+        assert PostgresLeaseStore(dsn).list_staged_plan_commands("n") == commands
+        with pytest.raises(LeaseError, match="RUNNER_COMMAND_NOT_FOUND"):
+            worker.ack_runner_command("n", commands[0].command_id)
+    else:
+        assert commands == ()
+    last = membership.execution_audit("p1", 0).items[-1]
+    assert last.phase == "staging"
+    assert last.fencing_token == lease.fencing_token
+    assert (
+        last.decision
+        == {
+            "none": "authorized",
+            "approval": "execution_not_approved",
+            "role": "permission_denied",
+            "catalog": "permission_denied",
+            "plan": "execution_plan_invalid",
+        }[change]
+    )
+
+
+def test_formal_reservation_denial_and_transaction_rollback(scheduler_db):
+    dsn = scheduler_db
+    membership = PostgresProjectMembership(dsn)
+    ledger = PostgresLeaseStore(dsn, execution_members=lambda: {"qa": {"p1": "operator"}})
+    submission, approval = formal_submission(dsn)
+    with pytest.raises(LeaseError, match="EXECUTION_NOT_APPROVED"):
+        reserve_formal(dsn, ledger, submission)
+    membership.replace_execution_approvals("p1", (approval,))
+    membership.change("p1", "admin", "qa", "operator", None)
+    with pytest.raises(LeaseError, match="PERMISSION_DENIED"):
+        reserve_formal(dsn, ledger, submission)
+    membership.change("p1", "admin", "qa", None, "operator")
+    with psycopg.connect(dsn) as db:
+        db.execute("ALTER TABLE project_execution_audit ADD CHECK (decision <> 'authorized')")
+    with pytest.raises(psycopg.errors.CheckViolation):
+        reserve_formal(dsn, ledger, submission)
+    with psycopg.connect(dsn) as db:
+        for table in (
+            "scheduled_runs",
+            "resource_leases",
+            "dataset_allocations",
+            "dataset_execution_plans",
+            "outbox_events",
+            "runner_commands",
+        ):
+            assert db.execute(
+                sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))
+            ).fetchone() == (0,)
+    assert [event.decision for event in membership.execution_audit("p1", 0).items] == [
+        "execution_not_approved",
+        "permission_denied",
+    ]
+
+
+def test_formal_conflict_and_stage_rolls_back_for_retry(scheduler_db, tmp_path):
+    dsn = scheduler_db
+    membership = PostgresProjectMembership(dsn)
+    ledger = PostgresLeaseStore(dsn, execution_members=lambda: {"qa": {"p1": "operator"}})
+    submission, approval = formal_submission(dsn)
+    changed = DatasetExecutionAdmission.model_validate(
+        {
+            "environment": submission.environment,
+            "plan": admission_plan(
+                submission.plan.dataset.dataset_ref.model_dump(mode="json"), path="/other"
+            ),
+        }
+    )
+    changed_approval = ExecutionApproval(
+        project_id="p1", **changed.plan.authorization("p1", changed.environment).model_dump()
+    )
+    source = tmp_path / "approvals.json"
+    source.write_text(
+        json.dumps([item.model_dump(mode="json") for item in (approval, changed_approval)])
+    )
+    subprocess.run(
+        [sys.executable, "-m", "pts_platform.execution_approvals", "p1", str(source)],
+        check=True,
+    )
+
+    lease = reserve_formal(dsn, ledger, submission).lease
+    with pytest.raises(LeaseError, match="RESERVATION_CONFLICT"):
+        reserve_formal(dsn, ledger, changed)
+    with pytest.raises(LeaseError, match="RESERVATION_CONFLICT"):
+        prepare_shard(dsn, submission.plan.dataset)
+    with psycopg.connect(dsn) as db:
+        db.execute(
+            "ALTER TABLE runner_commands ADD CONSTRAINT test_command_failure CHECK (NOT formal)"
+        )
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        ledger.deliver_runner_command()
+    assert [event.phase for event in membership.execution_audit("p1", 0).items] == ["reservation"]
+    assert ledger.deliver_runner_command() == "empty"
+    with psycopg.connect(dsn) as db:
+        assert db.execute(
+            "SELECT completed_at, outcome FROM outbox_events WHERE fencing_token = %s",
+            (lease.fencing_token,),
+        ).fetchone() == (None, None)
+        db.execute("ALTER TABLE runner_commands DROP CONSTRAINT test_command_failure")
+        db.execute("UPDATE outbox_events SET available_at = clock_timestamp()")
+        db.execute("INSERT INTO runner_nodes VALUES ('other', 'h', 10, 10, 10, 10, 10, 2)")
+
+    for node in ("n", "other"):
+        ledger.register_runner(
+            RunnerRegistration(node_id=node, node_name=node, agent_version="dev")
+        )
+    assert ledger.deliver_runner_command() == "delivered"
+    assert ledger.deliver_runner_command() == "empty"
+    assert ledger.list_staged_plan_commands("other") == ()
+    assert len(ledger.list_staged_plan_commands("n")) == 1
+    with psycopg.connect(dsn) as db:
+        db.execute("UPDATE resource_leases SET expires_at = clock_timestamp() - interval '1 sec'")
+    assert ledger.list_staged_plan_commands("n") == ()
+    assert [event.phase for event in membership.execution_audit("p1", 0).items] == [
+        "reservation",
+        "staging",
+    ]
+
+
+@pytest.mark.anyio
+async def test_successful_admission_does_not_survive_revocation_at_reservation(
+    scheduler_db, managed_replicas, monkeypatch, tmp_path
+):
+    dsn = scheduler_db
+    submission, approval = formal_submission(dsn)
+    configure_admission(monkeypatch, tmp_path, submission.plan.model_dump(mode="json"))
+    membership = PostgresProjectMembership(dsn)
+    membership.replace_execution_approvals("p1", (approval,))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_from_environment()), base_url="http://admission"
+    ) as client:
+        assert (
+            await client.post(
+                ADMISSION, headers=OPERATOR_AUTH, json=submission.model_dump(mode="json")
+            )
+        ).status_code == 204
+
+    first, second = managed_replicas
+    admin = bearer(ADMIN_TOKEN)
+    assert (await first.delete(f"{MEMBERS}/qa", headers=admin)).status_code == 204
+    ledger = PostgresLeaseStore(dsn, execution_members=lambda: {"qa": {"p1": "operator"}})
+    with pytest.raises(LeaseError, match="PERMISSION_DENIED"):
+        reserve_formal(dsn, ledger, submission)
+    assert ledger.deliver_runner_command() == "empty"
+    audit = (await second.get(EXECUTION_AUDIT, headers=admin)).json()
+    assert [(event["phase"], event["decision"]) for event in audit["items"]] == [
+        ("admission", "authorized"),
+        ("reservation", "permission_denied"),
+    ]
+    assert all(event["fencing_token"] is None for event in audit["items"])

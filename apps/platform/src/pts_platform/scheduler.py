@@ -1,7 +1,6 @@
 """Trusted scheduler preparation for shards that consume immutable parameter files."""
 
-from typing import Literal, Self
-from urllib.parse import urlsplit
+from typing import Self
 
 from pydantic import model_validator
 
@@ -9,8 +8,6 @@ from pts_platform.datasets.allocation import RowReader
 from pts_platform.datasets.execution import DatasetExecutionConfig
 from pts_platform.datasets.models import Contract, ReadPolicy
 from pts_platform.datasets.storage import DatasetStore
-from pts_platform.execution_authorization import ExecutionAuthorization, ExecutionEnvironment
-from pts_platform.http_spec.models import Snapshot, checksum
 from pts_platform.leases import (
     AccountDemand,
     DatasetDemand,
@@ -22,46 +19,7 @@ from pts_platform.leases import (
     Resources,
 )
 from pts_platform.leases.models import Id
-
-
-class DatasetExecutionPlan(Contract):
-    """The complete immutable input for the single HTTP snapshot plan."""
-
-    schema_version: Literal[1] = 1
-    snapshot: Snapshot
-    dataset: DatasetExecutionConfig
-
-    @model_validator(mode="after")
-    def unique_rows(self) -> Self:
-        if self.dataset.read_policy.mode != "unique":
-            raise ValueError("DATASET_POLICY_UNSUPPORTED")
-        return self
-
-    def authorization(
-        self, project_id: str, environment: ExecutionEnvironment
-    ) -> ExecutionAuthorization:
-        if (
-            self.snapshot.payload.spec.project_id != project_id
-            or self.dataset.dataset_ref.project_id != project_id
-        ):
-            raise LeaseError("PERMISSION_DENIED")
-        url = self.snapshot.payload.config.base_url
-        assert url is not None
-        target = urlsplit(url)
-        default_port = 443 if target.scheme == "https" else 80
-        origin = f"{target.scheme}://{target.hostname}"
-        if target.port is not None and target.port != default_port:
-            origin = f"{origin}:{target.port}"
-        return ExecutionAuthorization(
-            environment=environment,
-            plan_sha256=checksum(self.model_dump(mode="json")),
-            target_origins=(origin,),
-        )
-
-
-class DatasetExecutionAdmission(Contract):
-    environment: ExecutionEnvironment
-    plan: DatasetExecutionPlan
+from pts_platform.leases.plan import DatasetExecutionAdmission
 
 
 class RunnerDatasetInput(Contract):
@@ -111,20 +69,60 @@ def prepare_dataset_shard(
     chain_id: Id | None = None,
 ) -> RunnerDatasetInput:
     """Prepare a placement using a project already authorized by the control plane."""
-    if authorized_project != key.project_id or authorized_project != config.dataset_ref.project_id:
+    if authorized_project != key.project_id:
+        raise LeaseError("PERMISSION_DENIED")
+    request = _dataset_reservation(
+        store, config, key, node_id, resources, ttl_seconds, rows, accounts, chain_id
+    )
+    return RunnerDatasetInput(lease=ledger.reserve(request), read_policy=config.read_policy)
+
+
+def reserve_dataset_plan(
+    store: DatasetStore,
+    ledger: PostgresLeaseStore,
+    actor_member_id: Id,
+    submission: DatasetExecutionAdmission,
+    *,
+    key: LeaseKey,
+    node_id: str,
+    resources: Resources,
+    ttl_seconds: int,
+    rows: int,
+    accounts: AccountDemand | None = None,
+    chain_id: Id | None = None,
+) -> RunnerDatasetInput:
+    """Reserve a formal shard for the authenticated member supplied by trusted scheduling."""
+    config = submission.plan.dataset
+    submission.plan.authorization(key.project_id, submission.environment)
+    request = _dataset_reservation(
+        store, config, key, node_id, resources, ttl_seconds, rows, accounts, chain_id
+    )
+    lease = ledger.reserve_execution_plan(request, actor_member_id, submission)
+    return RunnerDatasetInput(lease=lease, read_policy=config.read_policy)
+
+
+def _dataset_reservation(
+    store: DatasetStore,
+    config: DatasetExecutionConfig,
+    key: LeaseKey,
+    node_id: str,
+    resources: Resources,
+    ttl_seconds: int,
+    rows: int,
+    accounts: AccountDemand | None,
+    chain_id: Id | None,
+) -> ReservationRequest:
+    if key.project_id != config.dataset_ref.project_id:
         raise LeaseError("PERMISSION_DENIED")
     if config.read_policy.mode != "unique":
         raise LeaseError("DATASET_POLICY_UNSUPPORTED")
-    metadata = store.read(authorized_project, config.dataset_ref).metadata
-    lease = ledger.reserve(
-        ReservationRequest(
-            key=key,
-            node_id=node_id,
-            resources=resources,
-            ttl_seconds=ttl_seconds,
-            dataset=DatasetDemand(metadata=metadata, rows=rows, read_policy=config.read_policy),
-            accounts=accounts,
-            chain_id=chain_id,
-        )
+    metadata = store.read(key.project_id, config.dataset_ref).metadata
+    return ReservationRequest(
+        key=key,
+        node_id=node_id,
+        resources=resources,
+        ttl_seconds=ttl_seconds,
+        dataset=DatasetDemand(metadata=metadata, rows=rows, read_policy=config.read_policy),
+        accounts=accounts,
+        chain_id=chain_id,
     )
-    return RunnerDatasetInput(lease=lease, read_policy=config.read_policy)
