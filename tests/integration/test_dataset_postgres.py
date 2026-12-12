@@ -23,7 +23,7 @@ from pts_platform.datasets.models import DatasetDefinition, ShardDemand
 from pts_platform.datasets.parser import DatasetError
 from pts_platform.datasets.storage import PostgresDatasetVersionStore
 from pts_platform.execution_authorization import ExecutionApproval
-from pts_platform.http_spec.models import HttpConfig, HttpRequestSpec, Layer, checksum
+from pts_platform.http_spec.models import Header, HttpConfig, HttpRequestSpec, Layer, checksum
 from pts_platform.http_spec.resolver import resolve_http
 from pts_platform.leases import (
     AccountDemand,
@@ -795,7 +795,7 @@ async def test_plan_admission_rechecks_role_after_body_and_requires_audit(
         assert result.status_code == 503
 
 
-def formal_submission(dsn, *, url="https://Shop.example:443/v1"):
+def formal_submission(dsn, *, url="https://Shop.example:443/v1", render=False):
     store = PostgresDatasetVersionStore(dsn)
     metadata = store.upload(
         "p1",
@@ -806,14 +806,32 @@ def formal_submission(dsn, *, url="https://Shop.example:443/v1"):
             format="csv",
             columns=[{"name": "account"}],
         ),
-        b"account\na\nb\n",
+        b"account\nskipped-a\nskipped-b\nold/alpha\nold bravo\n" if render else b"account\na\nb\n",
     )
-    submission = DatasetExecutionAdmission.model_validate(
-        {
-            "environment": "SIT",
-            "plan": admission_plan(metadata.ref.model_dump(mode="json"), url=url),
-        }
-    )
+    plan = admission_plan(metadata.ref.model_dump(mode="json"), url=url)
+    if render:
+        snapshot = resolve_http(
+            HttpRequestSpec(
+                project_id="p1",
+                request_id="orders",
+                method="POST",
+                path="/orders/${data.account}",
+                query=[{"name": "a", "value": "${data.account}"}],
+                body_json='{"account":"${data.account}"}',
+            ),
+            (
+                Layer(
+                    scope="environment",
+                    config=HttpConfig(
+                        base_url=url,
+                        headers=[Header(name="x-account", value="${data.account}")],
+                    ),
+                ),
+            ),
+        )
+        plan["snapshot"] = snapshot.model_dump(mode="json")
+        plan["dataset"]["read_policy"]["exhaustion"] = "stop_chain"
+    submission = DatasetExecutionAdmission.model_validate({"environment": "SIT", "plan": plan})
     approval = ExecutionApproval(
         project_id="p1", **submission.plan.authorization("p1", "SIT").model_dump()
     )
@@ -1135,7 +1153,7 @@ def formal_runner_binary(tmp_path_factory):
 
 
 @pytest.mark.parametrize(
-    "result", ["allowed", "revoked", "endpoint", "redirect", "revoked_between"]
+    "result", ["allowed", "revoked", "endpoint", "redirect", "revoked_between", "rendered"]
 )
 def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_binary, result):
     import ssl
@@ -1153,6 +1171,12 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
     hits = []
 
     class Target(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["content-length"]))
+            hits.append((self.path, dict(json.loads(body)), self.headers["x-account"]))
+            self.send_response(204)
+            self.end_headers()
+
         def do_GET(self):
             hits.append(self.path)
             if result == "revoked_between":
@@ -1192,10 +1216,27 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
 
     try:
         origin = f"http://shop.example:{target.server_port}"
-        submission, approval = formal_submission(scheduler_db, url=origin)
+        submission, approval = formal_submission(
+            scheduler_db, url=origin, render=result == "rendered"
+        )
         membership.replace_execution_approvals("p1", (approval,))
+        if result == "rendered":
+            prepare_shard(scheduler_db, submission.plan.dataset, shard="already-allocated")
+            PostgresDatasetVersionStore(scheduler_db).upload(
+                "p1",
+                DatasetDefinition(
+                    project_id="p1",
+                    dataset_id="orders",
+                    version=2,
+                    format="csv",
+                    columns=[{"name": "account"}],
+                ),
+                b"account\nnew-alpha\nnew-bravo\n",
+            )
         lease = reserve_formal(scheduler_db, store, submission).lease
         assert store.deliver_runner_command() == "delivered"
+        if result == "rendered":
+            assert store.deliver_runner_command() == "delivered"
         with psycopg.connect(scheduler_db) as db:
             db.execute("INSERT INTO runner_nodes VALUES ('peer', 'h', 10, 10, 10, 10, 10, 2)")
         with stub_channel("n1") as connection, stub_channel("n2") as peer_connection:
@@ -1244,6 +1285,7 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                         "Origin": origin,
                         "Endpoint": f"{allowed_ip}:{target.server_port}",
                         "Result": result,
+                        "Python": sys.executable,
                     }
                 )
             )
@@ -1253,7 +1295,11 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
-                env={**os.environ, "PTS_TEST_FORMAL_PLAN_RUNNER": str(config)},
+                env={
+                    **os.environ,
+                    "PTS_TEST_FORMAL_PLAN_RUNNER": str(config),
+                    "PTS_RUNNER_DATASET_DSN": scheduler_db,
+                },
             ) as runner:
 
                 def acked():
@@ -1272,13 +1318,22 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
             with pytest.raises(grpc.RpcError) as exc:
                 stub.AuthorizeConnection(rpc_request, timeout=3)
             assert exc.value.code() == grpc.StatusCode.NOT_FOUND
-        assert hits == (["/orders"] if result in {"allowed", "redirect", "revoked_between"} else [])
+        if result == "rendered":
+            assert hits == [
+                ("/orders/old%2Falpha?a=old%2Falpha", {"account": "old/alpha"}, "old/alpha"),
+                ("/orders/old%20bravo?a=old+bravo", {"account": "old bravo"}, "old bravo"),
+            ]
+        else:
+            assert hits == (
+                ["/orders"] if result in {"allowed", "redirect", "revoked_between"} else []
+            )
         decisions = {
             "allowed": ["execution_plan_invalid", "authorized"],
             "revoked": ["execution_not_approved"],
             "endpoint": [],
             "redirect": ["authorized"],
             "revoked_between": ["authorized", "execution_not_approved"],
+            "rendered": ["authorized", "authorized"],
         }
         assert [
             event.decision

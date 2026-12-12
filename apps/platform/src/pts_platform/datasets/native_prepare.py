@@ -13,8 +13,7 @@ from .models import Allocation, DatasetRef, ReadPolicy
 from .storage import PostgresDatasetVersionStore
 
 
-def main() -> None:
-    command = Parse(sys.stdin.read(), RunnerCommand())
+def allocated_input(command: RunnerCommand) -> tuple[DatasetExecutionConfig, Allocation]:
     key = command.lease.key
     data = command.dataset_input
     ref = DatasetRef(
@@ -41,10 +40,16 @@ def main() -> None:
         start_row=data.start_row,
         end_row=data.end_row,
     )
+    return config, allocation
+
+
+def main() -> None:
+    command = Parse(sys.stdin.read(), RunnerCommand())
+    config, allocation = allocated_input(command)
     store = PostgresDatasetVersionStore(os.environ["PTS_RUNNER_DATASET_DSN"])
-    reader = config.open_reader(store, key.project_id, allocation)
+    reader = config.open_reader(store, command.lease.key.project_id, allocation)
     rows = []
-    for _ in range(data.start_row, data.end_row):
+    for _ in range(allocation.start_row, allocation.end_row):
         row = reader.next_row()
         variables = row.as_variables()
         rows.append({"index": row.row_index, "values": list(variables.values())})

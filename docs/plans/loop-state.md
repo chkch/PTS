@@ -69,6 +69,8 @@
 
 - B01 / P04 交付正式计划的 mTLS 投递和独立 ACK。启用的 Gateway 向声明能力的节点发送固定快照和分片输入。Go Runner 使用本地可信端点表，按证书节点、命令、fencing token 和计划摘要逐连接重检；同一执行目录内的已领取命令重放时跳过再次执行。[正式投递规格](../specs/b01-p04-formal-runner-control/spec.md)
 
+- B01 / P04 交付正式 Runner 回调的固定快照渲染。按快照与计划摘要、项目和规范 origin 校验命令，从 PostgreSQL 固定版本读取已分配行段，准备有限的 GET 或 POST 请求及耗尽策略。请求使用已有逐连接授权和快照超时。[渲染规格](../specs/b01-p04-pinned-plan-rendering/spec.md)
+
 ## 验证结果
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
@@ -136,12 +138,14 @@
 
 - B01 / P04 使用 PostgreSQL 17.12、真实 mTLS Gateway 和 Go Runner 回环目标验证正式投递。覆盖旧 Runner 隔离、节点与 fencing token 绑定、摘要不符、ACK 后拒绝、暂存后和两次连接之间撤权、未获批地址及跳转拒绝。Go 竞态回归覆盖重启后已领取命令的隔离。
 
+- B01 / P04 固定渲染集成测试先因缺少准备入口失败。回环验证覆盖旧版本的非零起始行段、实际 POST 路径编码、查询参数、请求头和 JSON 正文、耗尽策略、计划篡改拒绝与租约取消。Go 竞态测试、Ruff 和 Python 构建通过。
+
 ## 待办
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
-- P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，配置共享成员目录与 PostgreSQL 审批。正式部署前升级到 `0012_formal_runner_receipts`，配置节点专用执行目录与可信 IP/端口表，接入固定快照渲染和参数驱动处理器，并验证端到端停流。
+- P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，升级到 `0012_formal_runner_receipts`，配置共享成员目录、PostgreSQL 审批、节点专用执行目录与可信 IP/端口表，接入正式工作负载的停流和回收对账。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
 
-从最新 `main` 开始，将 Go Runner 正式命令接入固定快照渲染与已分配参数读取，沿用逐连接授权并验证正常完成、耗尽、停流和故障回收。指定部署可用时，使用 S005-S 监督模式在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障和混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)
+从最新 `main` 开始，将 `PlanPreparer` 接入正式 Runner 的工作负载生命周期。让活动命令能在等待 ACK 期间响应停流，并接入完成、耗尽与故障后的停流对账。验证租约硬截止、断线和重启后无重复发流，以及凭停流证据或既有 TTL 回收流程释放资源。指定部署可用时，使用 S005-S 监督模式在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障和混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)

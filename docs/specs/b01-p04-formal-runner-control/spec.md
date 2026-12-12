@@ -9,4 +9,4 @@
 
 先升级 PostgreSQL 到 `0012_formal_runner_receipts`。Gateway 和命令 Worker 使用同一 `PTS_PROJECT_MEMBERS_FILE`。确认节点证书绑定后，可在 Gateway 设置 `--enable-formal-plans` 启用正式投递和连接授权。
 
-Go 调用方将设备侧信任的 `map[string][]netip.AddrPort` 传入 `FollowPlanCommands`。键使用计划的规范 origin，比如 `https://shop.example:8443`，值为预先配置的数字端点，比如 `192.0.2.20:8443`。调用期间配置须保持不变。处理器用回调提供的 `TargetClient` 发起目标请求，并在返回前关闭响应体。保留节点专用执行根目录，供同一账本的同一节点跨进程重启使用。完整的快照渲染、参数驱动负载和生产部署验收由后续切片交付。
+Go 调用方将设备侧信任的 `map[string][]netip.AddrPort` 传入 `FollowPlanCommands`。键使用计划的规范 origin，比如 `https://shop.example:8443`，值为预先配置的数字端点，比如 `192.0.2.20:8443`。调用期间配置须保持不变。处理器用回调提供的 `TargetClient` 发起目标请求，并在返回前关闭响应体。保留节点专用执行根目录，供同一账本的同一节点跨进程重启使用。[固定计划渲染](../b01-p04-pinned-plan-rendering/spec.md)说明回调如何准备分配行对应的 HTTP 请求。
