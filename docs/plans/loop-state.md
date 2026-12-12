@@ -65,6 +65,8 @@
 
 - B01 / P04 将完整固定计划和发起成员绑定到租约 fencing token。预留与命令暂存分别重检当前角色和 PostgreSQL 审批，并在写入事务内记录脱敏审计。正式命令可在内部按节点重放，当前 mTLS 流保持隔离。[正式预留规格](../specs/b01-p04-plan-reservation/spec.md)
 
+- B01 / P04 交付 Go Runner 的固定 origin 和 IP/端口连接检查。每次拨号前重新解析并固定已批准的数字地址，拒绝重定向。PostgreSQL 内部重检按节点、命令和 fencing token 校验暂存计划、当前成员权限、审批和租约，并记录连接阶段审计。[连接重检规格](../specs/b01-p04-runner-target-recheck/spec.md) · [PR #47](https://github.com/chkch/PTS/pull/47)
+
 ## 验证结果
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
@@ -128,12 +130,14 @@
 
 - B01 / P04 正式预留的首批 5 项契约因入口缺失先失败，随后 8 项新增契约通过。覆盖准入后撤权、审批与成员目录变化、计划损坏和冲突、预留及暂存回滚、跨节点隔离、命令重放和过期过滤。默认 Python 457 项通过、86 项跳过。PostgreSQL 17.12 集成回归 121 项通过、21 项依赖 ClickHouse 或 Native 部署的用例跳过。Ruff 和 Python 构建通过。
 
+- B01 / P04 连接重检契约先因缺少入口失败，随后 PostgreSQL 17.12 定向 7 项通过。覆盖暂存后审批和角色撤销、跨节点与错误 token、过期、停止、计划损坏及审计写入失败。Go 竞态测试通过，回环验证包含获准请求、混合 DNS 答案、错误端口、撤权、跳转和 TLS 证书拒绝。Ruff 和 Python 构建通过。[PR 检查](https://github.com/chkch/PTS/pull/47/checks)
+
 ## 待办
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
-- P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，配置共享成员目录与 PostgreSQL 审批。完成 Runner 连接时的 DNS、IP/端口和重定向重检后再开放正式执行。
+- P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，配置共享成员目录与 PostgreSQL 审批。部署连接阶段审计迁移。正式执行前须接通 mTLS 正式命令、连接授权回调和可信 IP/端口配置。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
 
-从最新 `main` 开始，完成 Runner 连接时的目标重检，覆盖 DNS 地址变化、最终 IP/端口和重定向，并在开启正式命令传输前重检暂存后的审批撤销。使用本地受控目标开展无实际流量的拒绝回归和授权发流验证。指定部署可用时，使用 S005-S 监督模式在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障和混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)
+从最新 `main` 开始，为正式命令接入 mTLS Runner 控制流、可信 IP/端口配置和逐连接授权回调。使用 PostgreSQL、Gateway 和回环目标联测暂存后撤权、未获批地址、重定向和授权请求。指定部署可用时，使用 S005-S 监督模式在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障和混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)

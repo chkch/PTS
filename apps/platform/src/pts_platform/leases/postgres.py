@@ -618,17 +618,20 @@ class PostgresLeaseStore:
         include_stop_requests: bool = True,
     ) -> tuple[RunnerCommand, ...]:
         """Read due, unacknowledged notifications as the registered target Runner."""
-        rows = self._pending_commands(
-            runner_id, limit, include_dataset_commands, include_stop_requests
-        )
+        with self._connect() as conn:
+            rows = self._pending_commands(
+                conn, runner_id, limit, include_dataset_commands, include_stop_requests
+            )
         return tuple(_runner_command(row) for row in rows)
 
     def list_staged_plan_commands(
         self, runner_id: str, *, limit: int = 128
     ) -> tuple[StagedDatasetCommand, ...]:
         """Replay formal commands internally while transport remains disabled."""
+        with self._connect() as conn:
+            rows = self._pending_commands(conn, runner_id, limit, True, False, formal=True)
         commands = []
-        for row in self._pending_commands(runner_id, limit, True, False, formal=True):
+        for row in rows:
             command = _runner_command(row)
             assert command.dataset_input is not None
             submission, _ = _bound_submission(
@@ -640,46 +643,123 @@ class PostgresLeaseStore:
             commands.append(StagedDatasetCommand(**command.model_dump(), submission=submission))
         return tuple(commands)
 
+    def recheck_staged_plan_command(
+        self, runner_id: str, command_id: int, fencing_token: int
+    ) -> StagedDatasetCommand:
+        """Reauthorize a specific formal command immediately before a trusted caller connects."""
+        if any(
+            type(value) is not int or not 1 <= value <= MAX_BIGINT
+            for value in (command_id, fencing_token)
+        ):
+            raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
+        with self._connect() as conn:
+            project = conn.execute(
+                """
+                SELECT project_id FROM resource_leases WHERE fencing_token = %s AND node_id = %s
+                """,
+                (fencing_token, runner_id),
+            ).fetchone()
+            if project is None:
+                raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
+            project_id = project["project_id"]
+            PostgresProjectMembership.lock_project(conn, project_id)
+            conn.execute(
+                "SELECT 1 FROM resource_leases WHERE fencing_token = %s FOR UPDATE",
+                (fencing_token,),
+            ).fetchone()
+            rows = self._pending_commands(
+                conn, runner_id, 1, True, False, formal=True, command_id=command_id
+            )
+            if not rows or rows[0]["fencing_token"] != fencing_token:
+                raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
+            row = rows[0]
+            decision: ExecutionDecision = "execution_plan_invalid"
+            staged = None
+            try:
+                command = _runner_command(row)
+                if command.dataset_input is None:
+                    raise LeaseError("EXECUTION_PLAN_INVALID")
+                submission, auth = _bound_submission(
+                    row,
+                    command.lease.key,
+                    command.dataset_input.allocation,
+                    command.dataset_input.read_policy,
+                )
+                staged = StagedDatasetCommand(**command.model_dump(), submission=submission)
+            except (ValueError, LeaseError):
+                pass
+            else:
+                decision = self._execution_decision(conn, project_id, row["actor_member_id"], auth)
+            PostgresProjectMembership.audit_execution(
+                conn,
+                project_id,
+                row["actor_member_id"],
+                row["environment"],
+                row["plan_sha256"],
+                decision,
+                "connection",
+                fencing_token,
+            )
+            if decision == "authorized":
+                now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+                if row["expires_at"] <= now:
+                    raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
+        if decision != "authorized":
+            raise LeaseError(decision.upper())
+        assert staged is not None
+        return staged
+
     def _pending_commands(
         self,
+        conn: Connection[DictRow],
         runner_id: str,
         limit: int,
         include_dataset_commands: bool,
         include_stop_requests: bool,
         *,
         formal: bool = False,
+        command_id: int | None = None,
     ) -> list[DictRow]:
-        with self._connect() as conn:
-            _require_registered(conn, runner_id)
-            return conn.execute(
-                """
-                SELECT e.event_id, e.event_type, l.project_id, l.run_id, l.shard_id,
-                       l.attempt, l.fencing_token, l.revision, l.expires_at,
-                       d.dataset_id, d.version, d.content_sha256, d.schema_sha256,
-                       d.start_row, d.end_row, d.read_policy, p.environment, p.plan_sha256, p.plan
-                FROM runner_commands c
-                JOIN outbox_events e ON e.event_id = c.event_id
-                JOIN resource_leases l
-                    ON l.fencing_token = e.fencing_token AND l.node_id = c.node_id
-                LEFT JOIN dataset_allocations d
-                    ON d.fencing_token = l.fencing_token
-                    AND e.event_type IN ('reserved', 'formal_reserved')
-                    AND d.read_policy IS NOT NULL
-                LEFT JOIN dataset_execution_plans p
-                    ON c.formal AND p.fencing_token = l.fencing_token
-                WHERE c.node_id = %s AND c.formal = %s
-                  AND c.acknowledged_at IS NULL AND NOT c.superseded
-                  AND (%s OR d.read_policy IS NULL)
-                  AND (
-                    e.event_type = 'closed'
-                    OR (e.event_type = 'stop_requested' AND %s AND l.status = 'active')
-                    OR (e.event_type IN ('reserved', 'formal_reserved') AND l.status = 'active'
-                        AND NOT l.stop_requested AND l.expires_at > statement_timestamp())
-                  )
-                ORDER BY c.event_id LIMIT %s
-                """,
-                (runner_id, formal, include_dataset_commands, include_stop_requests, limit),
-            ).fetchall()
+        _require_registered(conn, runner_id)
+        return conn.execute(
+            """
+            SELECT e.event_id, e.event_type, l.project_id, l.run_id, l.shard_id,
+                   l.attempt, l.fencing_token, l.revision, l.expires_at,
+                   d.dataset_id, d.version, d.content_sha256, d.schema_sha256,
+                   d.start_row, d.end_row, d.read_policy, p.environment, p.plan_sha256, p.plan,
+                   p.actor_member_id
+            FROM runner_commands c
+            JOIN outbox_events e ON e.event_id = c.event_id
+            JOIN resource_leases l
+                ON l.fencing_token = e.fencing_token AND l.node_id = c.node_id
+            LEFT JOIN dataset_allocations d
+                ON d.fencing_token = l.fencing_token
+                AND e.event_type IN ('reserved', 'formal_reserved')
+                AND d.read_policy IS NOT NULL
+            LEFT JOIN dataset_execution_plans p
+                ON c.formal AND p.fencing_token = l.fencing_token
+            WHERE c.node_id = %s AND c.formal = %s
+              AND c.acknowledged_at IS NULL AND NOT c.superseded
+              AND (%s::bigint IS NULL OR c.event_id = %s)
+              AND (%s OR d.read_policy IS NULL)
+              AND (
+                e.event_type = 'closed'
+                OR (e.event_type = 'stop_requested' AND %s AND l.status = 'active')
+                OR (e.event_type IN ('reserved', 'formal_reserved') AND l.status = 'active'
+                    AND NOT l.stop_requested AND l.expires_at > statement_timestamp())
+              )
+            ORDER BY c.event_id LIMIT %s
+            """,
+            (
+                runner_id,
+                formal,
+                command_id,
+                command_id,
+                include_dataset_commands,
+                include_stop_requests,
+                limit,
+            ),
+        ).fetchall()
 
     def ack_runner_command(self, runner_id: str, command_id: int) -> None:
         """Record receipt without modifying the lease or releasing any capacity."""
