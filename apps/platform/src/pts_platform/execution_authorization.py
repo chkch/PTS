@@ -1,0 +1,40 @@
+"""Contracts for project-scoped execution approval of an immutable plan."""
+
+import re
+from typing import Annotated, Literal
+
+from pydantic import Field, StrictStr, field_validator
+
+from pts_platform.datasets.models import ID, Contract, Digest
+
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_ORIGIN = re.compile(rf"(https?)://((?:{_LABEL}\.)+{_LABEL})(?::([1-9][0-9]{{0,4}}))?", re.ASCII)
+
+
+class ExecutionAuthorization(Contract):
+    environment: Literal["DEV", "SIT", "UAT", "PRE"]
+    plan_sha256: Digest
+    target_origins: Annotated[tuple[StrictStr, ...], Field(min_length=1, max_length=32)]
+
+    @field_validator("target_origins")
+    @classmethod
+    def canonical_origins(cls, origins: tuple[str, ...]) -> tuple[str, ...]:
+        for origin in origins:
+            match = _ORIGIN.fullmatch(origin)
+            if match is None:
+                raise ValueError("expected a canonical HTTP origin")
+            scheme, host, port = match.groups()
+            default_port = 443 if scheme == "https" else 80
+            if (
+                len(host) > 253
+                or not host.rsplit(".", 1)[1][0].isalpha()
+                or (port is not None and (int(port) > 65535 or int(port) == default_port))
+            ):
+                raise ValueError("expected a canonical HTTP origin")
+        if len(set(origins)) != len(origins):
+            raise ValueError("duplicate target origin")
+        return tuple(sorted(origins))
+
+
+class ExecutionApproval(ExecutionAuthorization):
+    project_id: ID

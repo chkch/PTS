@@ -561,3 +561,38 @@ async def test_membership_paginates_both_lists(managed_replicas, dataset_dsn):
             keys = [item[key] for item in first["items"] + second["items"]]
             assert len(keys) == total
             assert keys == sorted(set(keys))
+
+
+@pytest.fixture
+def execution_approval_file(tmp_path, monkeypatch):
+    approval = {
+        "environment": "UAT",
+        "plan_sha256": "a" * 64,
+        "target_origins": ["https://api.example.test"],
+    }
+    path = tmp_path / "execution-approvals.json"
+    path.write_text(json.dumps([{"project_id": "p1", **approval}]))
+    monkeypatch.setenv("PTS_EXECUTION_APPROVALS_FILE", str(path))
+    return approval
+
+
+@pytest.mark.anyio
+async def test_execution_authorization_uses_live_role_on_each_replica(
+    execution_approval_file, managed_replicas
+):
+    first, second = managed_replicas
+    url = f"{PROJECT}/execution-authorization"
+    admin = bearer(ADMIN_TOKEN)
+    operator = bearer("E" * 43)
+
+    async def check(client, headers):
+        response = await client.post(url, headers=headers, json=execution_approval_file)
+        return response.status_code
+
+    assert await check(first, admin) == 204
+    assert await check(second, operator) == 403
+    change = await first.put(f"{MEMBERS}/new", headers=admin, json={"role": "operator"})
+    assert change.status_code == 200
+    assert await check(second, operator) == 204
+    assert (await first.delete(f"{MEMBERS}/new", headers=admin)).status_code == 204
+    assert await check(second, operator) == 403

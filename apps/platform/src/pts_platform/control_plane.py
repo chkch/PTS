@@ -22,6 +22,7 @@ from pts_platform.datasets.storage import (
     PostgresDatasetVersionStore,
 )
 from pts_platform.datasets.upload import dataset_upload_router
+from pts_platform.execution_authorization import ExecutionApproval, ExecutionAuthorization
 from pts_platform.http_spec.models import strict_json
 from pts_platform.project_membership import (
     ManagedRole,
@@ -38,6 +39,7 @@ _BEARER = HTTPBearer(auto_error=False)
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _MAX_CONFIG_BYTES = 8 * 1024
 _MAX_ROLE_BYTES = 1024
+_MAX_EXECUTION_BYTES = 12 * 1024
 _CONFIG_ERRORS = {
     "PERMISSION_DENIED": 403,
     "DATASET_VERSION_NOT_FOUND": 404,
@@ -64,6 +66,7 @@ def create_control_plane(
     limits: DatasetLimits | None = None,
     members: tuple[ProjectMember, ...] = (),
     membership: PostgresProjectMembership | None = None,
+    execution_approvals: tuple[ExecutionApproval, ...] = (),
 ) -> FastAPI:
     """Mount parameter endpoints with operator-provisioned project roles."""
     managed_projects = {
@@ -128,6 +131,13 @@ def create_control_plane(
 
     authorize_upload = require_role("editor", "admin")
     authorize_config = require_role("editor", "operator", "admin")
+    authorize_execution = require_role("operator", "admin")
+    approved_targets = {
+        (approval.project_id, approval.environment, approval.plan_sha256): approval.target_origins
+        for approval in execution_approvals
+    }
+    if len(approved_targets) != len(execution_approvals):
+        raise ValueError("duplicate execution approval")
 
     app = FastAPI(title="PTS Control Plane")
     if membership is not None:
@@ -255,7 +265,47 @@ def create_control_plane(
             raise HTTPException(_CONFIG_ERRORS[code], detail={"code": code}) from None
         return config
 
+    @app.post(
+        "/api/v1/projects/{project_id}/execution-authorization",
+        status_code=204,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": ExecutionAuthorization.model_json_schema()}
+                },
+            }
+        },
+    )
+    async def execution_authorization(
+        request: Request,
+        authorized_project: Annotated[str, Depends(authorize_execution)],
+    ) -> Response:
+        submission = await _read_execution_authorization(request)
+        key = (authorized_project, submission.environment, submission.plan_sha256)
+        if approved_targets.get(key) != submission.target_origins:
+            raise HTTPException(403, detail={"code": "EXECUTION_NOT_APPROVED"})
+        return Response(status_code=204)
+
     return app
+
+
+async def _read_execution_authorization(request: Request) -> ExecutionAuthorization:
+    content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    encoding = request.headers.get("content-encoding", "identity").strip().lower()
+    if content_type != "application/json" or encoding != "identity":
+        raise HTTPException(415, detail={"code": "EXECUTION_AUTHORIZATION_FORMAT_UNSUPPORTED"})
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > _MAX_EXECUTION_BYTES:
+                raise HTTPException(413, detail={"code": "EXECUTION_AUTHORIZATION_LIMIT_EXCEEDED"})
+            body.extend(chunk)
+        return ExecutionAuthorization.model_validate(strict_json(body.decode("utf-8")))
+    except ClientDisconnect:
+        raise HTTPException(400, detail={"code": "EXECUTION_AUTHORIZATION_INTERRUPTED"}) from None
+    except (ValueError, RecursionError):
+        raise HTTPException(422, detail={"code": "EXECUTION_AUTHORIZATION_INVALID"}) from None
 
 
 async def _read_role_change(request: Request) -> MemberRoleChange:
@@ -303,4 +353,12 @@ def app_from_environment() -> FastAPI:
         store = DatasetVersionStore(Path(sqlite_path))
     membership_dsn = os.getenv("PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN")
     membership = PostgresProjectMembership(membership_dsn) if membership_dsn else None
-    return create_control_plane(store, writers, members=members, membership=membership)
+    approvals_file = os.getenv("PTS_EXECUTION_APPROVALS_FILE")
+    approvals = ()
+    if approvals_file:
+        approvals = TypeAdapter(tuple[ExecutionApproval, ...]).validate_python(
+            strict_json(Path(approvals_file).read_text(encoding="utf-8"))
+        )
+    return create_control_plane(
+        store, writers, members=members, membership=membership, execution_approvals=approvals
+    )
