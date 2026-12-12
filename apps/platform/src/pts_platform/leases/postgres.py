@@ -17,6 +17,7 @@ from .models import (
     MAX_BIGINT,
     AccountDemand,
     DatasetDemand,
+    DatasetExhaustion,
     LeaseError,
     LeaseGrant,
     LeaseKey,
@@ -267,6 +268,125 @@ def _event(conn: Connection[DictRow], fence: int, event_type: str) -> None:
     )
 
 
+def _lock_chain(conn: Connection[DictRow], project: str, chain_id: str) -> bool:
+    chain = conn.execute(
+        """
+        SELECT stopped FROM scheduled_chains
+        WHERE (project_id, chain_id) = (%s, %s) FOR UPDATE
+        """,
+        (project, chain_id),
+    ).fetchone()
+    return chain["stopped"]
+
+
+def _register_run(conn: Connection[DictRow], key: LeaseKey, chain_id: str | None) -> None:
+    chain_stopped = False
+    if chain_id is not None:
+        conn.execute(
+            """
+            INSERT INTO scheduled_chains (project_id, chain_id) VALUES (%s, %s)
+            ON CONFLICT DO NOTHING
+            """,
+            (key.project_id, chain_id),
+        )
+        chain_stopped = _lock_chain(conn, key.project_id, chain_id)
+    conn.execute(
+        """
+        INSERT INTO scheduled_runs (project_id, run_id, chain_id) VALUES (%s, %s, %s)
+        ON CONFLICT DO NOTHING
+        """,
+        (key.project_id, key.run_id, chain_id),
+    )
+    run = conn.execute(
+        """
+        SELECT chain_id, stopped FROM scheduled_runs
+        WHERE (project_id, run_id) = (%s, %s) FOR UPDATE
+        """,
+        (key.project_id, key.run_id),
+    ).fetchone()
+    if run["chain_id"] != chain_id:
+        raise LeaseError("CHAIN_MEMBERSHIP_CONFLICT")
+    if chain_stopped or run["stopped"]:
+        raise LeaseError("SCOPE_STOPPED")
+
+
+def _lock_completion_scope(conn: Connection[DictRow], key: LeaseKey) -> str | None:
+    run = conn.execute(
+        "SELECT chain_id FROM scheduled_runs WHERE (project_id, run_id) = (%s, %s)",
+        (key.project_id, key.run_id),
+    ).fetchone()
+    if run is None:
+        raise LeaseError("STALE_FENCE")
+    chain_id = run["chain_id"]
+    if chain_id is not None:
+        _lock_chain(conn, key.project_id, chain_id)
+    conn.execute(
+        "SELECT 1 FROM scheduled_runs WHERE (project_id, run_id) = (%s, %s) FOR UPDATE",
+        (key.project_id, key.run_id),
+    )
+    return chain_id
+
+
+def _request_scope_stop(
+    conn: Connection[DictRow], key: LeaseKey, chain_id: str | None, action: DatasetExhaustion
+) -> None:
+    stopped_chain = chain_id if action == "stop_chain" else None
+    if stopped_chain is not None:
+        conn.execute(
+            "UPDATE scheduled_chains SET stopped = true WHERE (project_id, chain_id) = (%s, %s)",
+            (key.project_id, stopped_chain),
+        )
+    else:
+        conn.execute(
+            "UPDATE scheduled_runs SET stopped = true WHERE (project_id, run_id) = (%s, %s)",
+            (key.project_id, key.run_id),
+        )
+    conn.execute(
+        """
+        WITH pending AS (
+            UPDATE resource_leases l SET stop_requested = true
+            FROM scheduled_runs r
+            WHERE (l.project_id, l.run_id) = (r.project_id, r.run_id)
+              AND r.project_id = %s
+              AND ((%s::text IS NULL AND r.run_id = %s) OR r.chain_id = %s)
+              AND l.status = 'active' AND NOT l.stop_requested
+            RETURNING l.fencing_token
+        )
+        INSERT INTO outbox_events (fencing_token, event_type)
+        SELECT fencing_token, 'stop_requested' FROM pending
+        """,
+        (key.project_id, stopped_chain, key.run_id, stopped_chain),
+    )
+
+
+def _finish_lease(
+    conn: Connection[DictRow],
+    row: DictRow,
+    *,
+    stopped: bool,
+    exhaustion: DatasetExhaustion | None = None,
+) -> LeaseGrant:
+    if row["status"] != "active":
+        return _grant(conn, row)
+    now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+    if not stopped and now < row["expires_at"] + RECLAIM_BUFFER:
+        raise LeaseError("LEASE_NOT_RECLAIMABLE")
+    fence = row["fencing_token"]
+    updated = conn.execute(
+        """
+        UPDATE resource_leases SET status = %s, closed_at = %s, dataset_exhaustion = %s
+        WHERE fencing_token = %s RETURNING *
+        """,
+        ("stopped" if stopped else "expired", now, exhaustion, fence),
+    ).fetchone()
+    conn.execute(
+        "UPDATE account_leases SET status = 'quarantined' WHERE fencing_token = %s",
+        (fence,),
+    )
+    _event(conn, fence, "closed")
+    return _grant(conn, updated)
+
+
 def _require_registered(conn: Connection[DictRow], runner_id: str) -> None:
     if (
         conn.execute(
@@ -278,17 +398,18 @@ def _require_registered(conn: Connection[DictRow], runner_id: str) -> None:
 
 
 def _stage_runner_command(conn: Connection[DictRow], event: OutboxEvent) -> None:
-    if event.event_type == "closed":
+    if event.event_type != "reserved":
         conn.execute(
             """
-            UPDATE runner_commands
-            SET superseded = true
-            WHERE event_id = (
-                SELECT event_id FROM outbox_events
-                WHERE fencing_token = %s AND event_type = 'reserved'
-            ) AND acknowledged_at IS NULL
+            UPDATE runner_commands AS command SET superseded = true
+            FROM outbox_events AS earlier
+            WHERE command.event_id = earlier.event_id AND command.acknowledged_at IS NULL
+              AND earlier.fencing_token = %s AND (
+                  earlier.event_type = 'reserved'
+                  OR (%s AND earlier.event_type = 'stop_requested')
+              )
             """,
-            (event.lease.fencing_token,),
+            (event.lease.fencing_token, event.event_type == "closed"),
         )
     conn.execute(
         """
@@ -346,7 +467,13 @@ class PostgresLeaseStore:
             )
             if event.event_type == "reserved":
                 now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
-                eligible = event.lease.status == "active" and event.lease.expires_at > now
+                eligible = (
+                    event.lease.status == "active"
+                    and event.lease.expires_at > now
+                    and not row["stop_requested"]
+                )
+            elif event.event_type == "stop_requested":
+                eligible = event.lease.status == "active"
             else:
                 eligible = event.lease.status in ("stopped", "expired")
 
@@ -380,7 +507,12 @@ class PostgresLeaseStore:
         return self.deliver_next_event(_stage_runner_command)
 
     def list_runner_commands(
-        self, runner_id: str, *, limit: int = 128, include_dataset_commands: bool = True
+        self,
+        runner_id: str,
+        *,
+        limit: int = 128,
+        include_dataset_commands: bool = True,
+        include_stop_requests: bool = True,
     ) -> tuple[RunnerCommand, ...]:
         """Read due, unacknowledged notifications as the registered target Runner."""
         with self._connect() as conn:
@@ -400,11 +532,15 @@ class PostgresLeaseStore:
                     AND d.read_policy IS NOT NULL
                 WHERE c.node_id = %s AND c.acknowledged_at IS NULL AND NOT c.superseded
                   AND (%s OR d.read_policy IS NULL)
-                  AND (e.event_type = 'closed'
-                       OR (l.status = 'active' AND l.expires_at > statement_timestamp()))
+                  AND (
+                    e.event_type = 'closed'
+                    OR (e.event_type = 'stop_requested' AND %s AND l.status = 'active')
+                    OR (e.event_type = 'reserved' AND l.status = 'active'
+                        AND NOT l.stop_requested AND l.expires_at > statement_timestamp())
+                  )
                 ORDER BY c.event_id LIMIT %s
                 """,
-                (runner_id, include_dataset_commands, limit),
+                (runner_id, include_dataset_commands, include_stop_requests, limit),
             )
             return tuple(_runner_command(row) for row in rows)
 
@@ -417,7 +553,7 @@ class PostgresLeaseStore:
             # Serialize the first dataset ACK with renewals, stops and command staging.
             dataset_lease = conn.execute(
                 """
-                SELECT l.status, l.expires_at
+                SELECT l.status, l.expires_at, l.stop_requested, l.dataset_exhaustion
                 FROM runner_commands c
                 JOIN outbox_events e ON e.event_id = c.event_id
                 JOIN resource_leases l
@@ -434,6 +570,10 @@ class PostgresLeaseStore:
                 if dataset_lease and dataset_lease["status"] == "active"
                 else None
             )
+            # A proven completion or cancellation can overtake an in-flight receipt.
+            lease_stopping = dataset_lease and (
+                dataset_lease["stop_requested"] or dataset_lease["dataset_exhaustion"] is not None
+            )
             row = conn.execute(
                 """
                 UPDATE runner_commands
@@ -443,7 +583,7 @@ class PostgresLeaseStore:
                        OR (NOT superseded AND %s > clock_timestamp()))
                 RETURNING event_id
                 """,
-                (command_id, runner_id, dataset_lease is None, active_deadline),
+                (command_id, runner_id, dataset_lease is None or lease_stopping, active_deadline),
             ).fetchone()
             if row is None:
                 if dataset_lease is not None:
@@ -511,6 +651,7 @@ class PostgresLeaseStore:
         digest = sha256(request.model_dump_json().encode()).hexdigest()
         shard = _shard(key)
         with self._connect() as conn:
+            _register_run(conn, key, request.chain_id)
             conn.execute(
                 "INSERT INTO lease_shards VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", shard
             )
@@ -606,6 +747,8 @@ class PostgresLeaseStore:
             now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
             if row["status"] != "active" or row["expires_at"] <= now:
                 raise LeaseError("LEASE_EXPIRED")
+            if row["stop_requested"]:
+                raise LeaseError("SCOPE_STOPPED")
             if renewal.revision == row["revision"] and renewal.ttl_seconds == row["ttl_seconds"]:
                 return _grant(conn, row)
             if renewal.revision != row["revision"] + 1:
@@ -624,15 +767,63 @@ class PostgresLeaseStore:
         """Release capacity after the trusted caller has verified traffic stopped."""
         return self._close(key, fence, stopped=True)
 
-    def confirm_runner_stopped(self, runner_id: str, key: LeaseKey, fence: int) -> LeaseGrant:
+    def confirm_runner_stopped(
+        self,
+        runner_id: str,
+        key: LeaseKey,
+        fence: int,
+        *,
+        exhaustion: DatasetExhaustion | None = None,
+    ) -> LeaseGrant:
         """Apply confirmed local termination from the caller's trusted Runner identity."""
         if not isinstance(runner_id, str) or not runner_id:
             raise LeaseError("RUNNER_NOT_REGISTERED")
-        return self._close(key, fence, stopped=True, runner_id=runner_id)
+        if exhaustion is None:
+            return self._close(key, fence, stopped=True, runner_id=runner_id)
+        with self._connect() as conn:
+            _require_registered(conn, runner_id)
+            # Reserve and completion take scope locks before lease locks.
+            chain_id = _lock_completion_scope(conn, key)
+            row = _owned(conn, key, fence)
+            if row["node_id"] != runner_id:
+                raise LeaseError("RUNNER_LEASE_MISMATCH")
+            dataset = conn.execute(
+                "SELECT read_policy ->> 'exhaustion' AS action FROM dataset_allocations "
+                "WHERE fencing_token = %s",
+                (fence,),
+            ).fetchone()
+            if exhaustion not in ("stop_run", "stop_chain") or (
+                dataset is None or dataset["action"] != exhaustion
+            ):
+                raise LeaseError("DATASET_EXHAUSTION_MISMATCH")
+            if row["status"] != "active" or row["stop_requested"]:
+                return _finish_lease(conn, row, stopped=True)
+            grant = _finish_lease(conn, row, stopped=True, exhaustion=exhaustion)
+            _request_scope_stop(conn, key, chain_id, exhaustion)
+            return grant
 
     def reap_expired(self, key: LeaseKey, fence: int) -> LeaseGrant:
         """Release capacity after the Runner's TTL and the buffer elapsed."""
         return self._close(key, fence, stopped=False)
+
+    def reap_next_dataset_lease(self) -> bool:
+        """Reclaim one expired P04 lease or lease evicted by its execution scope."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT l.* FROM resource_leases l
+                LEFT JOIN dataset_allocations d USING (fencing_token)
+                WHERE l.status = 'active' AND l.expires_at <= statement_timestamp() - %s
+                  AND (l.stop_requested OR d.read_policy IS NOT NULL)
+                ORDER BY l.expires_at, l.fencing_token
+                LIMIT 1 FOR UPDATE OF l SKIP LOCKED
+                """,
+                (RECLAIM_BUFFER,),
+            ).fetchone()
+            if row is None:
+                return False
+            _finish_lease(conn, row, stopped=False)
+            return True
 
     def _close(
         self, key: LeaseKey, fence: int, *, stopped: bool, runner_id: str | None = None
@@ -643,24 +834,7 @@ class PostgresLeaseStore:
             row = _owned(conn, key, fence)
             if runner_id is not None and row["node_id"] != runner_id:
                 raise LeaseError("RUNNER_LEASE_MISMATCH")
-            if row["status"] != "active":
-                return _grant(conn, row)
-            now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
-            if not stopped and now < row["expires_at"] + RECLAIM_BUFFER:
-                raise LeaseError("LEASE_NOT_RECLAIMABLE")
-            updated = conn.execute(
-                """
-                UPDATE resource_leases SET status = %s, closed_at = %s
-                WHERE fencing_token = %s RETURNING *
-                """,
-                ("stopped" if stopped else "expired", now, fence),
-            ).fetchone()
-            conn.execute(
-                "UPDATE account_leases SET status = 'quarantined' WHERE fencing_token = %s",
-                (fence,),
-            )
-            _event(conn, fence, "closed")
-            return _grant(conn, updated)
+            return _finish_lease(conn, row, stopped=stopped)
 
     def confirm_accounts_clean(self, key: LeaseKey, fence: int) -> None:
         """Unquarantine accounts only after reconciling all of this attempt's accounts."""

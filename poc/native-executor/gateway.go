@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"time"
 
 	"github.com/chkch/PTS/poc/native-executor/runnerpb"
 	"google.golang.org/grpc"
@@ -63,6 +64,10 @@ func (g *RunnerGateway) Reconcile(
 		return errors.New("gateway returned a mismatched Runner ID")
 	}
 
+	return g.reconcileOpenLeases(ctx, local)
+}
+
+func (g *RunnerGateway) reconcileOpenLeases(ctx context.Context, local *Executor) error {
 	var cursor int64
 	for {
 		page, err := g.client.ListOpenLeases(ctx, &runnerpb.ListOpenLeasesRequest{
@@ -106,9 +111,17 @@ func (g *RunnerGateway) confirmKnownStop(
 	if err != nil {
 		return fmt.Errorf("check local stop for lease %d: %w", token, err)
 	}
+	var exhaustion runnerpb.DatasetExhaustion
+	switch confirmation.DatasetExhaustion {
+	case "stop_run":
+		exhaustion = runnerpb.DatasetExhaustion_DATASET_EXHAUSTION_STOP_RUN
+	case "stop_chain":
+		exhaustion = runnerpb.DatasetExhaustion_DATASET_EXHAUSTION_STOP_CHAIN
+	}
 	_, err = g.client.ConfirmStopped(ctx, &runnerpb.ConfirmStoppedRequest{
-		Key:          lease.GetKey(),
-		FencingToken: int64(confirmation.FencingToken),
+		Key:               lease.GetKey(),
+		FencingToken:      int64(confirmation.FencingToken),
+		DatasetExhaustion: exhaustion,
 	})
 	if err != nil {
 		return fmt.Errorf("confirm stop for lease %d: %w", token, err)
@@ -144,22 +157,40 @@ func (g *RunnerGateway) followCommands(
 	if err := g.Reconcile(ctx, local, registration); err != nil {
 		return err
 	}
-	session, cancel := context.WithCancel(ctx)
-	defer cancel()
+	session, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	stream, err := g.client.Connect(session)
 	if err != nil {
 		return fmt.Errorf("open Runner control stream: %w", err)
 	}
 	ready := &runnerpb.RunnerEvent{Event: &runnerpb.RunnerEvent_Ready{Ready: &emptypb.Empty{}}}
+	ready.Capabilities = []runnerpb.RunnerCapability{runnerpb.RunnerCapability_RUNNER_CAPABILITY_STOP_REQUEST_V1}
 	if handle != nil {
-		ready.Capabilities = []runnerpb.RunnerCapability{runnerpb.RunnerCapability_RUNNER_CAPABILITY_DATASET_INPUT_V1}
+		ready.Capabilities = append(ready.Capabilities, runnerpb.RunnerCapability_RUNNER_CAPABILITY_DATASET_INPUT_V1)
 	}
 	if err := stream.Send(ready); err != nil {
 		return fmt.Errorf("open Runner control session: %w", err)
 	}
 
+	if handle != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if err := g.followCompletions(session, local); err != nil && session.Err() == nil {
+				cancel(err)
+			}
+		}()
+		defer func() {
+			cancel(nil)
+			<-done
+		}()
+	}
+
 	for {
 		command, err := stream.Recv()
+		if cause := context.Cause(session); cause != nil {
+			return cause
+		}
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -187,6 +218,25 @@ func (g *RunnerGateway) followCommands(
 	}
 }
 
+// Reconcile terminal work even when the Gateway has no commands to send.
+func (g *RunnerGateway) followCompletions(ctx context.Context, local *Executor) error {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := g.reconcileOpenLeases(bounded, local)
+			cancel()
+			if err != nil {
+				return err
+			}
+		}
+	}
+}
+
 func (g *RunnerGateway) applyCommand(
 	ctx context.Context, local *Executor, command *runnerpb.RunnerCommand,
 ) error {
@@ -194,10 +244,14 @@ func (g *RunnerGateway) applyCommand(
 	switch command.GetNoticeType() {
 	case runnerpb.LeaseNoticeType_LEASE_NOTICE_TYPE_RESERVED:
 		return g.confirmKnownStop(ctx, local, lease)
-	case runnerpb.LeaseNoticeType_LEASE_NOTICE_TYPE_CLOSED:
+	case runnerpb.LeaseNoticeType_LEASE_NOTICE_TYPE_CLOSED,
+		runnerpb.LeaseNoticeType_LEASE_NOTICE_TYPE_STOP_REQUESTED:
 		_, err := local.StopLease(ctx, uint64(lease.GetFencingToken()))
 		if errors.Is(err, ErrNotFound) {
 			return nil
+		}
+		if err == nil && command.GetNoticeType() == runnerpb.LeaseNoticeType_LEASE_NOTICE_TYPE_STOP_REQUESTED {
+			return g.confirmKnownStop(ctx, local, lease)
 		}
 		return err
 	default:

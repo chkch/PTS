@@ -52,11 +52,19 @@ message ListOpenLeasesResponse {
 message ConfirmStoppedRequest {
   LeaseKey key = 1;
   int64 fencing_token = 2;
+  DatasetExhaustion dataset_exhaustion = 3;
+}
+
+enum DatasetExhaustion {
+  DATASET_EXHAUSTION_UNSPECIFIED = 0;
+  DATASET_EXHAUSTION_STOP_RUN = 1;
+  DATASET_EXHAUSTION_STOP_CHAIN = 2;
 }
 
 enum RunnerCapability {
   RUNNER_CAPABILITY_UNSPECIFIED = 0;
   RUNNER_CAPABILITY_DATASET_INPUT_V1 = 1;
+  RUNNER_CAPABILITY_STOP_REQUEST_V1 = 2;
 }
 
 message RunnerEvent {
@@ -72,6 +80,7 @@ enum LeaseNoticeType {
   LEASE_NOTICE_TYPE_UNSPECIFIED = 0;
   LEASE_NOTICE_TYPE_RESERVED = 1;
   LEASE_NOTICE_TYPE_CLOSED = 2;
+  LEASE_NOTICE_TYPE_STOP_REQUESTED = 3;
 }
 
 message DatasetReference {

@@ -19,11 +19,12 @@ def run_worker(store: PostgresLeaseStore, stop: Event, *, poll_interval: float =
     while not stop.is_set():
         try:
             outcome = store.deliver_runner_command()
+            reclaimed = store.reap_next_dataset_lease()
         except psycopg.OperationalError:
             logger.warning("PostgreSQL temporarily unavailable during Runner command delivery")
             stop.wait(max(1.0, poll_interval))
         else:
-            if outcome == "empty":
+            if outcome == "empty" and not reclaimed:
                 stop.wait(poll_interval)
 
 
