@@ -8,7 +8,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import Field, TypeAdapter
+from pydantic import Field, StrictStr, TypeAdapter
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse
@@ -23,6 +23,7 @@ from pts_platform.datasets.storage import (
 )
 from pts_platform.datasets.upload import dataset_upload_router
 from pts_platform.execution_authorization import ExecutionApproval, ExecutionAuthorization
+from pts_platform.http_spec.draft import DraftError, HttpRequestDraft, parse_http_request_draft
 from pts_platform.http_spec.models import strict_json
 from pts_platform.leases import LeaseError
 from pts_platform.leases.plan import DatasetExecutionAdmission
@@ -46,6 +47,7 @@ _MAX_CONFIG_BYTES = 8 * 1024
 _MAX_ROLE_BYTES = 1024
 _MAX_EXECUTION_BYTES = 12 * 1024
 _MAX_ADMISSION_BYTES = 64 * 1024
+_MAX_DRAFT_BYTES = 64 * 1024
 _CONFIG_ERRORS = {
     "PERMISSION_DENIED": 403,
     "DATASET_VERSION_NOT_FOUND": 404,
@@ -59,6 +61,11 @@ class ProjectWriter(Contract):
     projects: Annotated[tuple[ID, ...], Field(min_length=1)]
 
 
+class HttpDraftImport(Contract):
+    request_id: ID
+    source: StrictStr
+
+
 def create_control_plane(
     store: DatasetStore,
     writers: tuple[ProjectWriter, ...],
@@ -68,7 +75,7 @@ def create_control_plane(
     membership: PostgresProjectMembership | None = None,
     execution_approvals: tuple[ExecutionApproval, ...] = (),
 ) -> FastAPI:
-    """Mount parameter endpoints with operator-provisioned project roles."""
+    """Mount control-plane endpoints with operator-provisioned project roles."""
     managed_projects = {
         project
         for member in members
@@ -134,7 +141,7 @@ def create_control_plane(
 
         return authorize
 
-    authorize_upload = require_role("editor", "admin")
+    authorize_write = require_role("editor", "admin")
     authorize_config = require_role("editor", "operator", "admin")
     authorize_execution = require_role("operator", "admin")
     approved_targets = {
@@ -236,7 +243,7 @@ def create_control_plane(
             request: Request,
             actor: Annotated[ProjectMember, Depends(require_operator)],
         ) -> Response:
-            submission = await _read_execution_request(
+            submission = await _read_json_request(
                 request,
                 DatasetExecutionAdmission,
                 _MAX_ADMISSION_BYTES,
@@ -269,8 +276,34 @@ def create_control_plane(
             return await run_in_threadpool(membership.execution_audit, project_id, after)
 
     app.include_router(
-        dataset_upload_router(store, authorize_upload, limits=limits), prefix="/api/v1"
+        dataset_upload_router(store, authorize_write, limits=limits), prefix="/api/v1"
     )
+
+    @app.post(
+        "/api/v1/projects/{project_id}/http-request-drafts",
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": HttpDraftImport.model_json_schema()}},
+            }
+        },
+    )
+    async def import_http_draft(
+        request: Request,
+        response: Response,
+        authorized_project: Annotated[str, Depends(authorize_write)],
+    ) -> HttpRequestDraft:
+        submission = await _read_json_request(
+            request, HttpDraftImport, _MAX_DRAFT_BYTES, "HTTP_REQUEST_DRAFT"
+        )
+        try:
+            draft = parse_http_request_draft(
+                authorized_project, submission.request_id, submission.source
+            )
+        except DraftError as exc:
+            raise HTTPException(422, detail={"code": str(exc)}) from None
+        response.headers["Cache-Control"] = "no-store"
+        return draft
 
     @app.post(
         "/api/v1/projects/{project_id}/dataset-execution-config",
@@ -334,7 +367,7 @@ def create_control_plane(
         request: Request,
         authorized_project: Annotated[str, Depends(authorize_execution)],
     ) -> Response:
-        submission = await _read_execution_request(
+        submission = await _read_json_request(
             request, ExecutionAuthorization, _MAX_EXECUTION_BYTES, "EXECUTION_AUTHORIZATION"
         )
         if not is_approved(authorized_project, submission):
@@ -344,7 +377,7 @@ def create_control_plane(
     return app
 
 
-async def _read_execution_request[Submission: Contract](
+async def _read_json_request[Submission: Contract](
     request: Request, model: type[Submission], limit: int, error_prefix: str
 ) -> Submission:
     content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()

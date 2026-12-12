@@ -75,6 +75,8 @@
 
 - P15 / P16 交付跨主机脱敏证据清单和离线预检入口，覆盖部署版本、独立主机与拓扑、授权目标、正常停流与硬截止、重连对账和旧 token 隔离。指定部署的齐全清单进入人工复核，单机模拟留作对照。[跨主机脱敏清单与离线预检](../specs/p15-p16-offline-evidence/spec.md)
 
+- B02 交付项目授权的 URL/cURL 请求草稿 REST 入口。解析 HTTP(S) URL 和有限 cURL 语法，返回现有 S002 请求与 API 层配置。拒绝文件读取、Shell 语法和明文敏感 Header，错误仅返回固定码。[草稿规格](../specs/b02-http-request-draft/spec.md)
+
 ## 验证结果
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
@@ -152,12 +154,18 @@
 
 - P15 / P16 从命令行执行 26 项预检契约。实现前因入口缺失失败，实现后全部通过，覆盖各必填字段、单机模拟、主机代号相同、畸形或重复字段及错误输出脱敏。默认 Python 回归 489 项通过、108 项缺少数据库配置的集成用例跳过。Ruff 和 Python 构建通过。
 
+- B02 控制面草稿契约先因路由缺失返回 404，随后 41 项入口用例通过。覆盖 S002 渲染、项目权限、输入上限、错误脱敏及无进程、DNS 或目标连接。默认 Python 回归 530 项通过，108 项数据库或部署用例跳过。Ruff 和 Python 构建通过。
+
 ## 待办
+
+- FR02 待接入草稿编辑、敏感 Header 的 SecretRef 绑定、受控调试和资产保存。P02 的 60 秒配置与实际请求/断言验收保留 `NOT_RUN`。
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
 - P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，升级到 `0012_formal_runner_receipts`，配置共享成员目录、PostgreSQL 审批、节点专用执行目录与可信 IP/端口表，同时部署支持租约停流标志的 Gateway 和 Go Runner。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
+
+跨主机部署待确认期间，继续 B02 的受控单请求调试纵切。沿用项目权限与 S002 草稿契约，先在本机 Mock 验证请求和脱敏结果。[草稿规格](../specs/b02-http-request-draft/spec.md)
 
 指定非生产部署及授权目标确认后，在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据。按清单填写脱敏代号，用 `python3 scripts/runner-evidence-preflight.py <清单.json>` 预检，再复核证据并推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 整栈验收。[跨主机脱敏清单与离线预检](../specs/p15-p16-offline-evidence/spec.md) · [验收追踪](V1.2-traceability.md)
