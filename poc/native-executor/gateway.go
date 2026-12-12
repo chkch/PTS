@@ -84,6 +84,14 @@ func (g *RunnerGateway) reconcileOpenLeases(ctx context.Context, local *Executor
 				return errors.New("gateway returned an invalid open lease")
 			}
 			last = token
+			if lease.GetStopRequested() {
+				r, err := local.lookup(leaseRunID(uint64(token)))
+				if err == nil && r.cancelPlan != nil {
+					if err := local.Stop(ctx, leaseRunID(uint64(token)), uint64(token)); err != nil {
+						return err
+					}
+				}
+			}
 			if err := g.confirmKnownStop(ctx, local, lease); err != nil {
 				return err
 			}
@@ -176,7 +184,7 @@ func (g *RunnerGateway) followCommands(
 		return fmt.Errorf("open Runner control session: %w", err)
 	}
 
-	if handle != nil {
+	if handle != nil || handlePlan != nil {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -190,9 +198,37 @@ func (g *RunnerGateway) followCommands(
 		}()
 	}
 
+	receive := stream.Recv
+	if handlePlan != nil {
+		// Keep reading while formal work is running so a lost stream
+		// cancels the active command even while its receipt is pending.
+		commands := make(chan *runnerpb.RunnerCommand)
+		go func() {
+			for {
+				command, err := stream.Recv()
+				if err != nil {
+					cancel(err)
+					return
+				}
+				select {
+				case commands <- command:
+				case <-session.Done():
+					return
+				}
+			}
+		}()
+		receive = func() (*runnerpb.RunnerCommand, error) {
+			select {
+			case command := <-commands:
+				return command, nil
+			case <-session.Done():
+				return nil, context.Cause(session)
+			}
+		}
+	}
 	for {
-		command, err := stream.Recv()
-		if cause := context.Cause(session); cause != nil {
+		command, err := receive()
+		if cause := context.Cause(session); cause != nil && !errors.Is(cause, io.EOF) {
 			return cause
 		}
 		if errors.Is(err, io.EOF) {
@@ -215,6 +251,12 @@ func (g *RunnerGateway) followCommands(
 			err = handleDatasetCommand(session, command, handle)
 		} else {
 			err = g.applyCommand(session, local, command)
+		}
+		if cause := context.Cause(session); cause != nil {
+			if errors.Is(cause, io.EOF) {
+				return nil
+			}
+			return cause
 		}
 		if err != nil {
 			return fmt.Errorf("apply Runner command %d: %w", id, err)

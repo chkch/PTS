@@ -1153,12 +1153,26 @@ def formal_runner_binary(tmp_path_factory):
 
 
 @pytest.mark.parametrize(
-    "result", ["allowed", "revoked", "endpoint", "redirect", "revoked_between", "rendered"]
+    "result",
+    [
+        "allowed",
+        "revoked",
+        "endpoint",
+        "redirect",
+        "revoked_between",
+        "rendered",
+        "lifecycle",
+        "stop_pending",
+        "workload_failure",
+        "deadline",
+        "disconnect",
+        "restart",
+    ],
 )
 def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_binary, result):
     import ssl
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    from threading import Thread
+    from threading import Event, Thread
 
     import grpc
     from google.protobuf.empty_pb2 import Empty
@@ -1169,12 +1183,24 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
     from runner_tls import certificates
 
     hits = []
+    socket_closed = Event()
+    stalled = result in {"stop_pending", "deadline", "disconnect", "restart"}
+    managed = stalled or result in {"lifecycle", "workload_failure"}
+    rendered = managed or result == "rendered"
 
     class Target(BaseHTTPRequestHandler):
         def do_POST(self):
             body = self.rfile.read(int(self.headers["content-length"]))
             hits.append((self.path, dict(json.loads(body)), self.headers["x-account"]))
-            self.send_response(204)
+            if stalled:
+                self.connection.settimeout(12)
+                try:
+                    if self.connection.recv(1) == b"":
+                        socket_closed.set()
+                except TimeoutError:
+                    pass
+                return
+            self.send_response(500 if result == "workload_failure" else 204)
             self.end_headers()
 
         def do_GET(self):
@@ -1195,18 +1221,22 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
     catalog = {"qa": {"p1": "operator"}}
     store = PostgresLeaseStore(scheduler_db, execution_members=lambda: catalog)
     membership = PostgresProjectMembership(scheduler_db)
-    server, port = create_server(
-        PostgresLeaseStore(scheduler_db, execution_members=lambda: catalog),
-        "127.0.0.1:0",
-        server_key=pairs["server"][0],
-        server_chain=pairs["server"][1],
-        runner_ca=ca,
-        certificate_nodes={
-            hashlib.sha256(ssl.PEM_cert_to_DER_cert(pairs[cert][1].decode())).hexdigest(): node
-            for cert, node in (("n1", "n"), ("n2", "peer"))
-        },
-        formal_enabled=True,
-    )
+
+    def start_gateway(address):
+        return create_server(
+            PostgresLeaseStore(scheduler_db, execution_members=lambda: catalog),
+            address,
+            server_key=pairs["server"][0],
+            server_chain=pairs["server"][1],
+            runner_ca=ca,
+            certificate_nodes={
+                hashlib.sha256(ssl.PEM_cert_to_DER_cert(pairs[cert][1].decode())).hexdigest(): node
+                for cert, node in (("n1", "n"), ("n2", "peer"))
+            },
+            formal_enabled=True,
+        )
+
+    server, port = start_gateway("127.0.0.1:0")
     server.start()
 
     def stub_channel(cert):
@@ -1216,11 +1246,9 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
 
     try:
         origin = f"http://shop.example:{target.server_port}"
-        submission, approval = formal_submission(
-            scheduler_db, url=origin, render=result == "rendered"
-        )
+        submission, approval = formal_submission(scheduler_db, url=origin, render=rendered)
         membership.replace_execution_approvals("p1", (approval,))
-        if result == "rendered":
+        if rendered:
             prepare_shard(scheduler_db, submission.plan.dataset, shard="already-allocated")
             PostgresDatasetVersionStore(scheduler_db).upload(
                 "p1",
@@ -1234,8 +1262,15 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                 b"account\nnew-alpha\nnew-bravo\n",
             )
         lease = reserve_formal(scheduler_db, store, submission).lease
+        if result == "deadline":
+            with psycopg.connect(scheduler_db) as db:
+                db.execute(
+                    "UPDATE resource_leases SET expires_at = clock_timestamp() + interval '4 sec' "
+                    "WHERE fencing_token = %s",
+                    (lease.fencing_token,),
+                )
         assert store.deliver_runner_command() == "delivered"
-        if result == "rendered":
+        if rendered:
             assert store.deliver_runner_command() == "delivered"
         with psycopg.connect(scheduler_db) as db:
             db.execute("INSERT INTO runner_nodes VALUES ('peer', 'h', 10, 10, 10, 10, 10, 2)")
@@ -1289,40 +1324,118 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                     }
                 )
             )
-            with subprocess.Popen(
-                [str(formal_runner_binary), "-test.run=^TestFormalPlanDeploymentRunner$"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                env={
-                    **os.environ,
-                    "PTS_TEST_FORMAL_PLAN_RUNNER": str(config),
-                    "PTS_RUNNER_DATASET_DSN": scheduler_db,
-                },
-            ) as runner:
+
+            def start_runner():
+                return subprocess.Popen(
+                    [str(formal_runner_binary), "-test.run=^TestFormalPlanDeploymentRunner$"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    env={
+                        **os.environ,
+                        "PTS_TEST_FORMAL_PLAN_RUNNER": str(config),
+                        "PTS_RUNNER_DATASET_DSN": scheduler_db,
+                    },
+                )
+
+            with start_runner() as runner:
+
+                def receipt_recorded():
+                    with psycopg.connect(scheduler_db) as db:
+                        return db.execute(
+                            "SELECT acknowledged_at IS NOT NULL FROM runner_commands "
+                            "WHERE event_id = %s AND formal",
+                            (command.command_id,),
+                        ).fetchone()[0]
 
                 def acked():
                     if runner.poll() is not None:
                         pytest.fail(runner.communicate()[0])
-                    return not store.list_staged_plan_commands("n")
+                    return (
+                        receipt_recorded() if managed else not store.list_staged_plan_commands("n")
+                    )
+
+                def lease_open():
+                    return any(
+                        item.fencing_token == lease.fencing_token
+                        for item in store.reconcile_runner("n")
+                    )
+
+                def confirmed():
+                    if runner.poll() is not None and runner.returncode:
+                        pytest.fail(runner.communicate()[0])
+                    return not lease_open()
 
                 try:
-                    eventually("formal command ACK", acked, timeout=10)
-                    output, _ = runner.communicate(input="\n", timeout=8)
-                    assert runner.returncode == 0, output
+                    if stalled:
+                        eventually("in-flight HTTP request", lambda: bool(hits), timeout=8)
+                        assert store.list_staged_plan_commands("n")
+                    if result == "stop_pending":
+                        with psycopg.connect(scheduler_db) as db:
+                            db.execute(
+                                "UPDATE resource_leases SET stop_requested = true "
+                                "WHERE fencing_token = %s",
+                                (lease.fencing_token,),
+                            )
+                    if result == "disconnect":
+                        server.stop(0).wait(timeout=3)
+                        server, _ = start_gateway(f"127.0.0.1:{port}")
+                        server.start()
+                    if result == "restart":
+                        runner.kill()
+                        runner.wait(timeout=3)
+                        assert not store.reap_next_dataset_lease()
+                        with start_runner() as restarted:
+                            try:
+                                eventually("replay skipped", receipt_recorded, timeout=5)
+                                assert lease_open()
+                                output, _ = restarted.communicate(input="\n", timeout=8)
+                                assert restarted.returncode == 0, output
+                            finally:
+                                if restarted.poll() is None:
+                                    restarted.kill()
+                        with psycopg.connect(scheduler_db) as db:
+                            db.execute(
+                                "UPDATE resource_leases SET expires_at = "
+                                "clock_timestamp() - interval '6 sec' WHERE fencing_token = %s",
+                                (lease.fencing_token,),
+                            )
+                        assert store.reap_next_dataset_lease()
+                    elif managed:
+                        eventually(
+                            "formal stop confirmation",
+                            confirmed,
+                            timeout=6,
+                        )
+                        with psycopg.connect(scheduler_db) as db:
+                            assert db.execute(
+                                "SELECT dataset_exhaustion FROM resource_leases "
+                                "WHERE fencing_token = %s",
+                                (lease.fencing_token,),
+                            ).fetchone() == (("stop_chain" if result == "lifecycle" else None),)
+                    if result != "restart":
+                        if result not in {"deadline", "disconnect"}:
+                            eventually("formal command ACK", acked, timeout=10)
+                        output, _ = runner.communicate(input="\n", timeout=8)
+                        assert runner.returncode == 0, output
                 finally:
                     if runner.poll() is None:
                         runner.kill()
 
+            if stalled:
+                assert socket_closed.wait(2)
             with pytest.raises(grpc.RpcError) as exc:
                 stub.AuthorizeConnection(rpc_request, timeout=3)
             assert exc.value.code() == grpc.StatusCode.NOT_FOUND
-        if result == "rendered":
-            assert hits == [
-                ("/orders/old%2Falpha?a=old%2Falpha", {"account": "old/alpha"}, "old/alpha"),
-                ("/orders/old%20bravo?a=old+bravo", {"account": "old bravo"}, "old bravo"),
-            ]
+        if rendered:
+            assert (
+                hits
+                == [
+                    ("/orders/old%2Falpha?a=old%2Falpha", {"account": "old/alpha"}, "old/alpha"),
+                    ("/orders/old%20bravo?a=old+bravo", {"account": "old bravo"}, "old bravo"),
+                ][: 1 if stalled or result == "workload_failure" else 2]
+            )
         else:
             assert hits == (
                 ["/orders"] if result in {"allowed", "redirect", "revoked_between"} else []
@@ -1334,6 +1447,12 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
             "redirect": ["authorized"],
             "revoked_between": ["authorized", "execution_not_approved"],
             "rendered": ["authorized", "authorized"],
+            "lifecycle": ["authorized", "authorized"],
+            "stop_pending": ["authorized"],
+            "workload_failure": ["authorized"],
+            "deadline": ["authorized"],
+            "disconnect": ["authorized"],
+            "restart": ["authorized"],
         }
         assert [
             event.decision

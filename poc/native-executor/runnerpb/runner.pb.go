@@ -370,6 +370,7 @@ type OpenLease struct {
 	FencingToken  int64                  `protobuf:"varint,2,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
 	Revision      int64                  `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
 	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	StopRequested bool                   `protobuf:"varint,5,opt,name=stop_requested,json=stopRequested,proto3" json:"stop_requested,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -430,6 +431,13 @@ func (x *OpenLease) GetExpiresAt() *timestamppb.Timestamp {
 		return x.ExpiresAt
 	}
 	return nil
+}
+
+func (x *OpenLease) GetStopRequested() bool {
+	if x != nil {
+		return x.StopRequested
+	}
+	return false
 }
 
 type ListOpenLeasesRequest struct {
@@ -1106,13 +1114,14 @@ const file_pts_platform_runner_proto_runner_proto_rawDesc = "" +
 	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x15\n" +
 	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12\x19\n" +
 	"\bshard_id\x18\x03 \x01(\tR\ashardId\x12\x18\n" +
-	"\aattempt\x18\x04 \x01(\x03R\aattempt\"\xba\x01\n" +
+	"\aattempt\x18\x04 \x01(\x03R\aattempt\"\xe1\x01\n" +
 	"\tOpenLease\x121\n" +
 	"\x03key\x18\x01 \x01(\v2\x1f.performance.runner.v1.LeaseKeyR\x03key\x12#\n" +
 	"\rfencing_token\x18\x02 \x01(\x03R\ffencingToken\x12\x1a\n" +
 	"\brevision\x18\x03 \x01(\x03R\brevision\x129\n" +
 	"\n" +
-	"expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"G\n" +
+	"expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12%\n" +
+	"\x0estop_requested\x18\x05 \x01(\bR\rstopRequested\"G\n" +
 	"\x15ListOpenLeasesRequest\x12.\n" +
 	"\x13after_fencing_token\x18\x01 \x01(\x03R\x11afterFencingToken\"\x8b\x01\n" +
 	"\x16ListOpenLeasesResponse\x128\n" +

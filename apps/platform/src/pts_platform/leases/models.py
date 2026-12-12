@@ -95,6 +95,7 @@ class RunnerLease(Contract):
     fencing_token: BigPositive
     revision: BigCount
     expires_at: datetime
+    stop_requested: bool = False
 
 
 class LeaseGrant(Contract):
