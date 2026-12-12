@@ -81,8 +81,8 @@ func (p *DatasetPreparer) Prepare(ctx context.Context, command *runnerpb.RunnerC
 
 // DatasetRow contains the original zero-based row index and values in schema order.
 type DatasetRow struct {
-	Index  int64
-	Values []json.RawMessage
+	Index  int64             `json:"index"`
+	Values []json.RawMessage `json:"values"`
 }
 
 type DatasetExhausted struct {

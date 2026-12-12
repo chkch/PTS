@@ -19,12 +19,16 @@ func leaseRunID(token uint64) string {
 
 // PrepareLease binds a local run to the database-issued fence and deadline.
 func (e *Executor) PrepareLease(spec Spec) (string, error) {
+	return e.prepareLease(spec, nil)
+}
+
+func (e *Executor) prepareLease(spec Spec, dataset *DatasetReader) (string, error) {
 	if spec.RunID != "" || spec.FencingToken == 0 || spec.FencingToken > math.MaxInt64 {
 		return "", ErrInvalid
 	}
 	spec.RunID = leaseRunID(spec.FencingToken)
 	// The PostgreSQL ledger issues the initial lease at revision zero.
-	if err := e.prepare(spec); err != nil {
+	if err := e.prepare(spec, dataset); err != nil {
 		return "", err
 	}
 	return spec.RunID, nil

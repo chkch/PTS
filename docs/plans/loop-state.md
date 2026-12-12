@@ -53,6 +53,8 @@
 
 - P04 交付 Go Native 参数执行准备。按固定版本和两个摘要读取 PostgreSQL 中的参数文件，只交付已分配行段。支持任意精度种子的随机顺序、耗尽动作和同进程 mTLS 重放时保留游标。[执行准备规格](../specs/p04-native-dataset-preparation/spec.md)
 
+- P04 将固定参数行经标准输入交付受监督的 Go Native 工作负载，运行结果保留 `stop_run` 或 `stop_chain` 耗尽动作。未确认命令重放沿用工作负载及游标。Runner 进程重启后使用原节点执行根目录，拒绝再次启动已领取的 fencing token。[工作负载规格](../specs/p04-native-dataset-workload/spec.md)
+
 ## 验证结果
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
@@ -104,12 +106,14 @@
 
 - P04 Go 定向契约先因准备入口缺失失败，实现后通过。真实 PostgreSQL 17.12 与 mTLS 回归覆盖固定旧版本、内容和结构摘要不匹配、非零起始行、大整数种子、ACK 前断线续读和耗尽动作。Go 竞态测试、Ruff 和 Python 构建通过。
 
+- P04 Go 受监督工作负载定向契约先因入口缺失失败，实现后通过。PostgreSQL 17.12、mTLS Gateway 和 HTTP 目标回归核对了固定旧版本的非零起始行段、ACK 前断线后的续租与无重复请求、耗尽结果、Runner 暂停期间的硬截止停流，以及重启后相同 fencing token 的隔离。Python 本地回归 481 项通过，15 项需要 ClickHouse 或容器拓扑的用例跳过。Go 竞态测试、Ruff 和 Python 构建通过。
+
 ## 待办
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
-- P04 仍需将已准备的参数行接入受监督的 Native 工作负载，并完成整栈验证和进程重启边界验证。部署迁移后先更新 Gateway，再为配置了本地参数准备的 Runner 启用能力和参数调度。B01 仍需补齐成员管理、审计与正式执行授权。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。
+- P04 仍需把 Native 耗尽结果接入整链调度和停流对账，覆盖正常完成与重启后隔离的账本收尾。部署迁移后先更新 Gateway，再为配置了本地参数准备和监督进程的 Runner 启用能力和参数调度。B01 仍需补齐成员管理、审计与正式执行授权。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
 
 ## 下一轮入口
 
-从最新 `main` 开始，把 P04 已准备的参数行接入受监督的 Native 工作负载，验证实际请求值对应固定版本和分配区间、耗尽动作生效，以及断线重放和到期停流。定义进程重启后的参数消费边界。指定部署可用时，使用 S005-S 监督模式在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障和混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)
+从最新 `main` 开始，把 Native 工作负载的耗尽结果接入整链调度与停流对账，验证 `stop_run` 与 `stop_chain` 的调度范围，以及完成、重连和重启后隔离的账本收尾。指定部署可用时，使用 S005-S 监督模式在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障和混合部署证据，推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 验收。[验收追踪](V1.2-traceability.md)

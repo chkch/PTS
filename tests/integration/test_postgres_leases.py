@@ -1313,6 +1313,170 @@ def test_native_runner_receives_dataset_and_acks_replay(db, tmp_path, monkeypatc
         assert store.get(grant.key).status == "active"
 
 
+@pytest.mark.parametrize("scenario", ["replay", "expiry", "restart"])
+def test_native_dataset_workload_consumes_allocated_rows(db, tmp_path, monkeypatch, scenario):
+    import json
+    import sys
+    from datetime import UTC, datetime
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from queue import Queue
+    from signal import SIGCONT, SIGSTOP
+    from threading import Event, Thread
+    from time import sleep
+
+    from runner_deployment import Deployment, eventually, process_active
+
+    go = os.getenv("PTS_TEST_GO")
+    if not go:
+        pytest.skip("PTS_TEST_GO is required for the native deployment regression")
+    store = PostgresLeaseStore(db)
+    deployment = Deployment(go, ROOT / "poc/native-executor", tmp_path, store)
+    monkeypatch.setenv("PTS_TEST_DATASET_PYTHON", sys.executable)
+    monkeypatch.setenv("PTS_RUNNER_DATASET_DSN", db)
+    # A trusted workload calls a real HTTP target for each row and stops at the
+    # terminal record. EOF before the terminal record fails the workload.
+    (tmp_path / "dataset_workload.py").write_text(
+        """\
+import json
+import os
+import sys
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+Path("workload.pid").write_text(str(os.getpid()))
+columns = json.loads(next(sys.stdin))["columns"]
+for line in sys.stdin:
+    record = json.loads(line)
+    if "exhaustion" in record:
+        assert record["exhaustion"] == "stop_chain"
+        sys.exit(0)
+    data = dict(zip(columns, record["values"], strict=True), index=record["index"])
+    request = Request(sys.argv[1], json.dumps(data).encode(), method="POST")
+    with urlopen(request, timeout=25) as response:
+        assert response.status == 204
+sys.exit(1)
+""",
+        encoding="utf-8",
+    )
+    versions = PostgresDatasetVersionStore(db)
+    definition = DatasetDefinition(
+        project_id="p", dataset_id="native-workload", version=1, format="csv", columns=COLUMNS
+    )
+    metadata = versions.upload("p", definition, b"account\nold-0\nold-1\nold-2\nold-3\n")
+    versions.upload("p", definition.model_copy(update={"version": 2}), b"account\nnew\n")
+    reservation = request("dataset-workload")
+    demand = DatasetDemand(
+        metadata=metadata, rows=2, read_policy=ReadPolicy(exhaustion="stop_chain")
+    )
+    store.reserve(
+        request("prior", node="n2").model_copy(
+            update={"dataset": demand.model_copy(update={"rows": 1})}
+        )
+    )
+    assert store.deliver_runner_command() == "delivered"
+
+    traffic = Queue()
+    release = Event()
+
+    class Target(BaseHTTPRequestHandler):
+        def do_POST(self):
+            record = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            traffic.put(record)
+            if record["index"] == 1:
+                release.wait(timeout=25)
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Target) as server, deployment.gateway():
+        server_thread = Thread(target=server.serve_forever)
+        server_thread.start()
+        try:
+            grant = store.reserve(
+                reservation.model_copy(
+                    update={"dataset": demand, "ttl_seconds": 7 if scenario == "expiry" else 20}
+                )
+            )
+            assert grant.allocation.start_row == 1
+            assert store.deliver_runner_command() == "delivered"
+            target = f"http://127.0.0.1:{server.server_port}"
+            fence = grant.fencing_token
+            pid_file = tmp_path / "dataset-workload" / f"lease-{fence}" / "workload.pid"
+            with deployment.runner("dataset-workload", dataset=True, workload_host=target) as (
+                runner,
+                log,
+                _,
+            ):
+
+                def output():
+                    return log.read_text(encoding="utf-8")
+
+                eventually(
+                    "Runner did not start dataset workload",
+                    lambda: "disconnected before ACK" in output(),
+                )
+                assert traffic.get(timeout=5) == {"index": 1, "account": "old-1"}
+                pid = int(pid_file.read_text(encoding="ascii"))
+                assert process_active(pid)
+
+                def acknowledged():
+                    return query(
+                        db,
+                        "SELECT c.acknowledged_at IS NOT NULL FROM runner_commands c "
+                        "JOIN outbox_events e USING (event_id) WHERE e.fencing_token = %s",
+                        (fence,),
+                    ) == [(True,)]
+
+                assert not acknowledged()
+                if scenario == "restart":
+                    runner.kill()
+                    runner.wait(timeout=5)
+                    eventually(
+                        "crashed Runner workload still running", lambda: not process_active(pid)
+                    )
+                else:
+                    if scenario == "replay":
+                        store.renew(grant.key, fence, revision=1, ttl_seconds=24)
+                    runner.stdin.write("resume\n" if scenario == "replay" else "wait\n")
+                    runner.stdin.flush()
+                    if scenario == "replay":
+                        eventually("replayed workload did not ACK", acknowledged)
+                        release.set()
+                        assert traffic.get(timeout=5) == {"index": 2, "account": "old-2"}
+                    else:
+                        runner.send_signal(SIGSTOP)
+                        try:
+                            remaining = (grant.expires_at - datetime.now(UTC)).total_seconds()
+                            assert remaining > 0
+                            sleep(remaining + 0.4)
+                            assert runner.poll() is None
+                            assert not process_active(pid)
+                        finally:
+                            runner.send_signal(SIGCONT)
+                    assert runner.wait(timeout=12) == 0, output()
+                    expected = "COMPLETED stop_chain" if scenario == "replay" else "EXPIRED"
+                    assert f"dataset finished {expected}" in output()
+                    assert not process_active(pid)
+            if scenario == "restart":
+                with deployment.runner("dataset-workload", dataset=True, workload_host=target) as (
+                    restarted,
+                    log,
+                    _,
+                ):
+                    assert restarted.wait(timeout=5) == 0, log.read_text(encoding="utf-8")
+                    assert "dataset restart blocked" in log.read_text(encoding="utf-8")
+                    assert int(pid_file.read_text(encoding="ascii")) == pid
+                assert not acknowledged()
+                assert store.get(grant.key).status == "active"
+            assert traffic.empty()
+        finally:
+            release.set()
+            server.shutdown()
+            server_thread.join()
+
+
 def test_native_deployment_stops_and_reconciles(db, tmp_path):
     from contextlib import ExitStack
     from datetime import UTC, datetime

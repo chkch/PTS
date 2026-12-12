@@ -48,22 +48,26 @@ type Spec struct {
 }
 
 type Status struct {
-	RunID         string
-	State         State
-	FencingToken  uint64
-	Revision      uint64
-	LeaseDeadline time.Time
-	ExitCode      int
+	RunID             string
+	State             State
+	FencingToken      uint64
+	Revision          uint64
+	LeaseDeadline     time.Time
+	ExitCode          int
+	DatasetExhaustion string
 }
 
 type run struct {
-	mu     sync.Mutex
-	spec   Spec
-	status Status
-	cmd    *exec.Cmd
-	watch  *supervisedProcess
-	wake   chan struct{}
-	done   chan struct{}
+	mu        sync.Mutex
+	spec      Spec
+	status    Status
+	cmd       *exec.Cmd
+	watch     *supervisedProcess
+	dataset   *DatasetReader
+	input     *os.File
+	inputDone <-chan datasetDelivery
+	wake      chan struct{}
+	done      chan struct{}
 }
 
 type Executor struct {
@@ -102,17 +106,21 @@ func New(root string) (*Executor, error) {
 func (e *Executor) Root() string { return e.root }
 
 func validSpec(s Spec) bool {
-	if !runIDPattern.MatchString(s.RunID) || !filepath.IsAbs(s.Executable) ||
-		s.FencingToken == 0 || len(s.Args) > 128 ||
-		time.Until(s.LeaseDeadline) <= 0 || time.Until(s.LeaseDeadline) > 30*time.Second {
+	return runIDPattern.MatchString(s.RunID) && s.FencingToken > 0 &&
+		time.Until(s.LeaseDeadline) > 0 && time.Until(s.LeaseDeadline) <= 30*time.Second &&
+		validExecutable(s.Executable, s.Args)
+}
+
+func validExecutable(executable string, args []string) bool {
+	if !filepath.IsAbs(executable) || len(args) > 128 {
 		return false
 	}
-	info, err := os.Stat(s.Executable)
+	info, err := os.Stat(executable)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 		return false
 	}
 	total := 0
-	for _, arg := range s.Args {
+	for _, arg := range args {
 		if strings.ContainsRune(arg, 0) || len(arg) > 4096 {
 			return false
 		}
@@ -125,10 +133,10 @@ func (e *Executor) Prepare(s Spec) error {
 	if s.Revision == 0 {
 		return ErrInvalid
 	}
-	return e.prepare(s)
+	return e.prepare(s, nil)
 }
 
-func (e *Executor) prepare(s Spec) error {
+func (e *Executor) prepare(s Spec, dataset *DatasetReader) error {
 	if !validSpec(s) {
 		return ErrInvalid
 	}
@@ -148,7 +156,7 @@ func (e *Executor) prepare(s Spec) error {
 		return err
 	}
 	s.Args = append([]string(nil), s.Args...)
-	r := &run{spec: s, status: Status{RunID: s.RunID, State: Prepared,
+	r := &run{spec: s, dataset: dataset, status: Status{RunID: s.RunID, State: Prepared,
 		FencingToken: s.FencingToken, Revision: s.Revision, LeaseDeadline: s.LeaseDeadline,
 		ExitCode: -1}, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	e.runs[s.RunID] = r
@@ -205,6 +213,18 @@ func (e *Executor) Start(id string, token uint64) error {
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var input *os.File
+	if r.dataset != nil {
+		var readEnd *os.File
+		readEnd, input, err = os.Pipe()
+		if err != nil {
+			r.status.State = Failed
+			close(r.done)
+			return ErrStart
+		}
+		defer readEnd.Close()
+		cmd.Stdin = readEnd
+	}
 	var watch *supervisedProcess
 	if e.supervisorPath == "" {
 		err = cmd.Start()
@@ -212,6 +232,9 @@ func (e *Executor) Start(id string, token uint64) error {
 		watch, err = startSupervised(cmd, r.status.LeaseDeadline)
 	}
 	if err != nil {
+		if input != nil {
+			_ = input.Close()
+		}
 		r.status.State = Failed
 		close(r.done)
 		return ErrStart
@@ -219,6 +242,14 @@ func (e *Executor) Start(id string, token uint64) error {
 	r.cmd = cmd
 	r.watch = watch
 	r.status.State = Running
+	if input != nil {
+		done := make(chan datasetDelivery, 1)
+		r.input, r.inputDone = input, done
+		go func() {
+			defer input.Close()
+			done <- r.dataset.deliver(input)
+		}()
+	}
 	go r.waitProcess()
 	go r.monitor()
 	return nil
@@ -236,6 +267,13 @@ func (r *run) waitProcess() {
 	killGroup(r.cmd.Process.Pid, syscall.SIGKILL)
 	exitCode := r.cmd.ProcessState.ExitCode()
 	succeeded := err == nil
+	var delivery datasetDelivery
+	if r.input != nil {
+		// A workload may exit before reading the entire input. Unblock any
+		// pending write before reporting local termination.
+		_ = r.input.Close()
+		delivery = <-r.inputDone
+	}
 	r.mu.Lock()
 	if r.watch != nil {
 		exitCode = r.watch.exitCode()
@@ -243,10 +281,11 @@ func (r *run) waitProcess() {
 	}
 	if r.status.State == Running {
 		switch {
-		case exitCode == supervisor.ExpiredExitCode:
+		case exitCode == supervisor.ExpiredExitCode || errors.Is(delivery.err, context.DeadlineExceeded):
 			r.status.State = Expired
-		case succeeded:
+		case succeeded && delivery.err == nil:
 			r.status.State = Completed
+			r.status.DatasetExhaustion = delivery.exhaustion
 		default:
 			r.status.State = Failed
 		}

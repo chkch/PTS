@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/chkch/PTS/poc/native-executor/runnerpb"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -73,6 +76,12 @@ func TestDeploymentRunnerProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 		fmt.Println("reconciled")
+	}
+	if config.Dataset && config.WorkloadHost != "" {
+		gateway := connect()
+		defer gateway.Close()
+		testDeploymentDatasetWorkload(t, ctx, gateway, local, registration, config.WorkloadHost)
+		return
 	}
 	if config.Dataset {
 		gateway := connect()
@@ -201,4 +210,81 @@ func TestDeploymentRunnerProcess(t *testing.T) {
 	}
 	<-finished
 	reconcile()
+}
+
+func testDeploymentDatasetWorkload(
+	t *testing.T, ctx context.Context, gateway *RunnerGateway, local *Executor,
+	registration *runnerpb.RegisterRequest, target string,
+) {
+	python := os.Getenv("PTS_TEST_DATASET_PYTHON")
+	preparer, err := NewDatasetPreparer(python)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workload, err := NewDatasetWorkload(local, preparer, python,
+		filepath.Join(filepath.Dir(local.Root()), "dataset_workload.py"), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disconnected := errors.New("disconnect before workload ACK")
+	var id string
+	err = gateway.FollowDatasetCommands(ctx, local, registration, func(ctx context.Context, cmd *runnerpb.RunnerCommand) error {
+		if err := workload.Handle(ctx, cmd); err != nil {
+			return err
+		}
+		id = leaseRunID(uint64(cmd.GetLease().GetFencingToken()))
+		return disconnected
+	})
+	if errors.Is(err, ErrConflict) {
+		fmt.Println("dataset restart blocked")
+		return
+	}
+	if !errors.Is(err, disconnected) {
+		t.Fatalf("expected disconnect after start: %v", err)
+	}
+	fmt.Println("dataset disconnected before ACK")
+
+	input := bufio.NewScanner(os.Stdin)
+	if !input.Scan() {
+		t.Fatal("expected a dataset test control command")
+	}
+	switch input.Text() {
+	case "resume":
+		session, cancel := context.WithCancel(ctx)
+		defer cancel()
+		followed := make(chan error, 1)
+		go func() {
+			followed <- gateway.FollowDatasetCommands(session, local, registration,
+				func(ctx context.Context, cmd *runnerpb.RunnerCommand) error {
+					if err := workload.Handle(ctx, cmd); err != nil {
+						return err
+					}
+					status, err := local.Status(id)
+					if err != nil {
+						return err
+					}
+					lease := cmd.GetLease()
+					if status.Revision != 1 || lease.GetRevision() != 1 ||
+						!status.LeaseDeadline.Equal(lease.GetExpiresAt().AsTime()) {
+						return errors.New("replay did not update the supervised lease")
+					}
+					return nil
+				})
+		}()
+		defer func() {
+			cancel()
+			if err := <-followed; err != nil && !errors.Is(err, context.Canceled) &&
+				grpcstatus.Code(err) != codes.Canceled {
+				t.Errorf("follow dataset replay: %v", err)
+			}
+		}()
+	case "wait":
+	default:
+		t.Fatalf("unknown dataset test control command %q", input.Text())
+	}
+	status, err := local.Wait(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("dataset finished %s %s\n", status.State, status.DatasetExhaustion)
 }
