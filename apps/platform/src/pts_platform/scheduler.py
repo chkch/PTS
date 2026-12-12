@@ -1,6 +1,7 @@
 """Trusted scheduler preparation for shards that consume immutable parameter files."""
 
-from typing import Self
+from typing import Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import model_validator
 
@@ -8,6 +9,8 @@ from pts_platform.datasets.allocation import RowReader
 from pts_platform.datasets.execution import DatasetExecutionConfig
 from pts_platform.datasets.models import Contract, ReadPolicy
 from pts_platform.datasets.storage import DatasetStore
+from pts_platform.execution_authorization import ExecutionAuthorization, ExecutionEnvironment
+from pts_platform.http_spec.models import Snapshot, checksum
 from pts_platform.leases import (
     AccountDemand,
     DatasetDemand,
@@ -19,6 +22,46 @@ from pts_platform.leases import (
     Resources,
 )
 from pts_platform.leases.models import Id
+
+
+class DatasetExecutionPlan(Contract):
+    """The complete immutable input for the single HTTP snapshot plan."""
+
+    schema_version: Literal[1] = 1
+    snapshot: Snapshot
+    dataset: DatasetExecutionConfig
+
+    @model_validator(mode="after")
+    def unique_rows(self) -> Self:
+        if self.dataset.read_policy.mode != "unique":
+            raise ValueError("DATASET_POLICY_UNSUPPORTED")
+        return self
+
+    def authorization(
+        self, project_id: str, environment: ExecutionEnvironment
+    ) -> ExecutionAuthorization:
+        if (
+            self.snapshot.payload.spec.project_id != project_id
+            or self.dataset.dataset_ref.project_id != project_id
+        ):
+            raise LeaseError("PERMISSION_DENIED")
+        url = self.snapshot.payload.config.base_url
+        assert url is not None
+        target = urlsplit(url)
+        default_port = 443 if target.scheme == "https" else 80
+        origin = f"{target.scheme}://{target.hostname}"
+        if target.port is not None and target.port != default_port:
+            origin = f"{origin}:{target.port}"
+        return ExecutionAuthorization(
+            environment=environment,
+            plan_sha256=checksum(self.model_dump(mode="json")),
+            target_origins=(origin,),
+        )
+
+
+class DatasetExecutionAdmission(Contract):
+    environment: ExecutionEnvironment
+    plan: DatasetExecutionPlan
 
 
 class RunnerDatasetInput(Contract):

@@ -9,10 +9,11 @@ from pts_platform.datasets.models import ID, Contract, Digest
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _ORIGIN = re.compile(rf"(https?)://((?:{_LABEL}\.)+{_LABEL})(?::([1-9][0-9]{{0,4}}))?", re.ASCII)
+ExecutionEnvironment = Literal["DEV", "SIT", "UAT", "PRE"]
 
 
 class ExecutionAuthorization(Contract):
-    environment: Literal["DEV", "SIT", "UAT", "PRE"]
+    environment: ExecutionEnvironment
     plan_sha256: Digest
     target_origins: Annotated[tuple[StrictStr, ...], Field(min_length=1, max_length=32)]
 

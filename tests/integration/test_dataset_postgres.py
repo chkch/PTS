@@ -20,6 +20,8 @@ from pts_platform.datasets.execution import DatasetExecutionConfig
 from pts_platform.datasets.models import ShardDemand
 from pts_platform.datasets.parser import DatasetError
 from pts_platform.datasets.storage import PostgresDatasetVersionStore
+from pts_platform.http_spec.models import HttpConfig, HttpRequestSpec, Layer, checksum
+from pts_platform.http_spec.resolver import resolve_http
 from pts_platform.leases import (
     AccountDemand,
     LeaseError,
@@ -596,3 +598,193 @@ async def test_execution_authorization_uses_live_role_on_each_replica(
     assert await check(second, operator) == 204
     assert (await first.delete(f"{MEMBERS}/new", headers=admin)).status_code == 204
     assert await check(second, operator) == 403
+
+
+ADMISSION = f"{PROJECT}/dataset-execution-admission"
+EXECUTION_AUDIT = f"{PROJECT}/execution-audit-logs"
+
+
+def admission_plan(ref, *, project="p1", url="https://Shop.example:443/v1", path="/orders"):
+    snapshot = resolve_http(
+        HttpRequestSpec(project_id=project, request_id="orders", path=path),
+        (Layer(scope="environment", config=HttpConfig(base_url=url)),),
+    )
+    return {
+        "schema_version": 1,
+        "snapshot": snapshot.model_dump(mode="json"),
+        "dataset": DatasetExecutionConfig(dataset_ref=ref).model_dump(mode="json"),
+    }
+
+
+def configure_admission(monkeypatch, tmp_path, plan, origin="https://shop.example"):
+    approvals = tmp_path / "execution-approvals.json"
+    approvals.write_text(
+        json.dumps(
+            [
+                {
+                    "project_id": "p1",
+                    "environment": "SIT",
+                    "plan_sha256": checksum(plan),
+                    "target_origins": [origin],
+                }
+            ]
+        )
+    )
+    monkeypatch.setenv("PTS_EXECUTION_APPROVALS_FILE", str(approvals))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "origin,status,decision",
+    [
+        ("https://shop.example", 204, "authorized"),
+        ("https://different.example", 403, "execution_not_approved"),
+        ("https://shop.example:8443", 204, "authorized"),
+    ],
+)
+async def test_plan_admission_derives_approval_and_persists_decision(
+    origin, status, decision, managed_replicas, dataset_dsn, tmp_path, monkeypatch
+):
+    first, second = managed_replicas
+    uploaded = await first.put(f"{UPLOAD}/1", headers=CSV, content=b"account\na\n")
+    ref = uploaded.json()["ref"]
+    url = (
+        "https://Shop.example:8443/v1"
+        if origin.endswith(":8443")
+        else "https://Shop.example:443/v1"
+    )
+    plan = admission_plan(ref, url=url)
+    configure_admission(monkeypatch, tmp_path, plan, origin)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_from_environment()), base_url="http://third"
+    ) as third:
+        result = await third.post(
+            ADMISSION, headers=OPERATOR_AUTH, json={"environment": "SIT", "plan": plan}
+        )
+        assert result.status_code == status
+        assert "shop.example" not in result.text
+        changed = {
+            **plan,
+            "dataset": {
+                **plan["dataset"],
+                "read_policy": {
+                    **plan["dataset"]["read_policy"],
+                    "order": "random",
+                    "seed": 8,
+                },
+            },
+        }
+        assert (
+            await third.post(
+                ADMISSION, headers=OPERATOR_AUTH, json={"environment": "SIT", "plan": changed}
+            )
+        ).status_code == 403
+        assert (
+            await third.post(
+                ADMISSION,
+                headers=OPERATOR_AUTH,
+                json={"environment": "SIT", "plan": plan, "plan_sha256": checksum(plan)},
+            )
+        ).status_code == 422
+        invalid = {**plan, "snapshot": {**plan["snapshot"], "digest": "a" * 64}}
+        assert (
+            await third.post(
+                ADMISSION, headers=OPERATOR_AUTH, json={"environment": "SIT", "plan": invalid}
+            )
+        ).status_code == 422
+        assert (
+            await third.post(
+                ADMISSION, headers=OPERATOR_AUTH, json={"environment": "PRO", "plan": plan}
+            )
+        ).status_code == 422
+
+    assert (await second.get(EXECUTION_AUDIT, headers=OPERATOR_AUTH)).status_code == 403
+    assert (await second.get(EXECUTION_AUDIT, headers=bearer("D" * 43))).status_code == 403
+    page = await second.get(EXECUTION_AUDIT, headers=bearer(ADMIN_TOKEN))
+    assert page.status_code == 200
+    entry, rejected = page.json()["items"]
+    assert (entry["actor_member_id"], entry["plan_sha256"], entry["decision"]) == (
+        "qa",
+        checksum(plan),
+        decision,
+    )
+    assert rejected["decision"] == "execution_not_approved"
+    assert "shop.example" not in page.text
+    with psycopg.connect(dataset_dsn) as db:
+        for table in ("resource_leases", "outbox_events", "runner_commands"):
+            assert db.execute(
+                sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))
+            ).fetchone() == (0,)
+
+
+@pytest.mark.anyio
+async def test_plan_admission_rejects_foreign_assets_and_changed_snapshot(
+    managed_replicas, tmp_path, monkeypatch
+):
+    first, second = managed_replicas
+    uploaded = await first.put(f"{UPLOAD}/1", headers=CSV, content=b"account\na\n")
+    ref = uploaded.json()["ref"]
+    configure_admission(monkeypatch, tmp_path, admission_plan(ref))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_from_environment()), base_url="http://third"
+    ) as third:
+        for plan, code in (
+            (admission_plan(ref, project="p2"), "PERMISSION_DENIED"),
+            (admission_plan({**ref, "project_id": "p2"}), "PERMISSION_DENIED"),
+            (admission_plan(ref, path="/different"), "EXECUTION_NOT_APPROVED"),
+        ):
+            result = await third.post(
+                ADMISSION, headers=OPERATOR_AUTH, json={"environment": "SIT", "plan": plan}
+            )
+            assert result.status_code == 403
+            assert result.json()["detail"]["code"] == code
+    page = await second.get(EXECUTION_AUDIT, headers=bearer(ADMIN_TOKEN))
+    (item,) = page.json()["items"]
+    assert item["decision"] == "execution_not_approved"
+    next_page = await second.get(
+        EXECUTION_AUDIT, headers=bearer(ADMIN_TOKEN), params={"after": item["event_id"]}
+    )
+    assert next_page.json() == {"items": [], "next_after": None}
+
+
+@pytest.mark.anyio
+async def test_plan_admission_rechecks_role_after_body_and_requires_audit(
+    managed_replicas, dataset_dsn, tmp_path, monkeypatch
+):
+    first, second = managed_replicas
+    uploaded = await first.put(f"{UPLOAD}/1", headers=CSV, content=b"account\na\n")
+    plan = admission_plan(uploaded.json()["ref"])
+    configure_admission(monkeypatch, tmp_path, plan)
+    payload = {"environment": "SIT", "plan": plan}
+    admin = bearer(ADMIN_TOKEN)
+
+    async def revoke_after_body_starts():
+        assert (await first.delete(f"{MEMBERS}/qa", headers=admin)).status_code == 204
+        yield json.dumps(payload).encode()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_from_environment()), base_url="http://third"
+    ) as third:
+        result = await third.post(
+            ADMISSION,
+            headers={**OPERATOR_AUTH, "Content-Type": "application/json"},
+            content=revoke_after_body_starts(),
+        )
+        assert result.status_code == 403
+        assert result.json()["detail"]["code"] == "PERMISSION_DENIED"
+        result = await third.post(
+            ADMISSION,
+            headers=OPERATOR_AUTH,
+            content=revoke_after_body_starts(),
+        )
+        assert result.status_code == 403
+        page = await second.get(EXECUTION_AUDIT, headers=admin)
+        assert [item["decision"] for item in page.json()["items"]] == ["permission_denied"]
+
+        assert (
+            await first.put(f"{MEMBERS}/qa", headers=admin, json={"role": "operator"})
+        ).is_success
+        with psycopg.connect(dataset_dsn) as db:
+            db.execute("ALTER TABLE project_execution_audit ADD CHECK (false) NOT VALID")
+        result = await third.post(ADMISSION, headers=OPERATOR_AUTH, json=payload)
+        assert result.status_code == 503

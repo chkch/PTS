@@ -24,7 +24,9 @@ from pts_platform.datasets.storage import (
 from pts_platform.datasets.upload import dataset_upload_router
 from pts_platform.execution_authorization import ExecutionApproval, ExecutionAuthorization
 from pts_platform.http_spec.models import strict_json
+from pts_platform.leases import LeaseError
 from pts_platform.project_membership import (
+    ExecutionAuditPage,
     ManagedRole,
     MemberGrant,
     MemberPage,
@@ -34,12 +36,14 @@ from pts_platform.project_membership import (
     ProjectMembershipUnavailable,
     ProjectRole,
 )
+from pts_platform.scheduler import DatasetExecutionAdmission
 
 _BEARER = HTTPBearer(auto_error=False)
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _MAX_CONFIG_BYTES = 8 * 1024
 _MAX_ROLE_BYTES = 1024
 _MAX_EXECUTION_BYTES = 12 * 1024
+_MAX_ADMISSION_BYTES = 64 * 1024
 _CONFIG_ERRORS = {
     "PERMISSION_DENIED": 403,
     "DATASET_VERSION_NOT_FOUND": 404,
@@ -113,18 +117,23 @@ def create_control_plane(
 
     Authenticated = Annotated[ProjectMember | ProjectWriter, Depends(authenticate)]
 
+    async def check_role(
+        project_id: str, principal: ProjectMember | ProjectWriter, *allowed_roles: ProjectRole
+    ) -> None:
+        if isinstance(principal, ProjectWriter):
+            role = "editor" if project_id in principal.projects else None
+        else:
+            role = principal.project_roles.get(project_id)
+            if membership is not None and role != "admin":
+                role = await run_in_threadpool(
+                    membership.role, project_id, principal.member_id, role
+                )
+        if role not in allowed_roles:
+            raise HTTPException(403, detail={"code": "PERMISSION_DENIED"})
+
     def require_role(*allowed_roles: ProjectRole):
         async def authorize(project_id: str, principal: Authenticated) -> str:
-            if isinstance(principal, ProjectWriter):
-                role = "editor" if project_id in principal.projects else None
-            else:
-                role = principal.project_roles.get(project_id)
-                if membership is not None and role != "admin":
-                    role = await run_in_threadpool(
-                        membership.role, project_id, principal.member_id, role
-                    )
-            if role not in allowed_roles:
-                raise HTTPException(403, detail={"code": "PERMISSION_DENIED"})
+            await check_role(project_id, principal, *allowed_roles)
             return project_id
 
         return authorize
@@ -138,6 +147,10 @@ def create_control_plane(
     }
     if len(approved_targets) != len(execution_approvals):
         raise ValueError("duplicate execution approval")
+
+    def is_approved(project_id: str, authorization: ExecutionAuthorization) -> bool:
+        key = (project_id, authorization.environment, authorization.plan_sha256)
+        return approved_targets.get(key) == authorization.target_origins
 
     app = FastAPI(title="PTS Control Plane")
     if membership is not None:
@@ -215,6 +228,50 @@ def create_control_plane(
         ) -> MembershipAuditPage:
             return await run_in_threadpool(membership.audit, project_id, after)
 
+        async def require_operator(project_id: str, principal: Authenticated) -> ProjectMember:
+            if not isinstance(principal, ProjectMember):
+                raise HTTPException(403, detail={"code": "PERMISSION_DENIED"})
+            await check_role(project_id, principal, "operator", "admin")
+            return principal
+
+        @app.post("/api/v1/projects/{project_id}/dataset-execution-admission", status_code=204)
+        async def dataset_execution_admission(
+            project_id: ID,
+            request: Request,
+            actor: Annotated[ProjectMember, Depends(require_operator)],
+        ) -> Response:
+            submission = await _read_execution_request(
+                request,
+                DatasetExecutionAdmission,
+                _MAX_ADMISSION_BYTES,
+                "DATASET_EXECUTION_ADMISSION",
+            )
+            try:
+                authorization = submission.plan.authorization(project_id, submission.environment)
+            except LeaseError as exc:
+                raise HTTPException(403, detail={"code": exc.code}) from None
+            except ValueError:
+                raise HTTPException(
+                    422, detail={"code": "DATASET_EXECUTION_ADMISSION_INVALID"}
+                ) from None
+            decision = await run_in_threadpool(
+                membership.record_execution_decision,
+                project_id,
+                actor.member_id,
+                actor.project_roles.get(project_id),
+                authorization,
+                is_approved(project_id, authorization),
+            )
+            if decision != "authorized":
+                raise HTTPException(403, detail={"code": decision.upper()})
+            return Response(status_code=204)
+
+        @app.get("/api/v1/projects/{project_id}/execution-audit-logs")
+        async def list_execution_audit(
+            project_id: str, _admin: Admin, after: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0
+        ) -> ExecutionAuditPage:
+            return await run_in_threadpool(membership.execution_audit, project_id, after)
+
     app.include_router(
         dataset_upload_router(store, authorize_upload, limits=limits), prefix="/api/v1"
     )
@@ -281,31 +338,34 @@ def create_control_plane(
         request: Request,
         authorized_project: Annotated[str, Depends(authorize_execution)],
     ) -> Response:
-        submission = await _read_execution_authorization(request)
-        key = (authorized_project, submission.environment, submission.plan_sha256)
-        if approved_targets.get(key) != submission.target_origins:
+        submission = await _read_execution_request(
+            request, ExecutionAuthorization, _MAX_EXECUTION_BYTES, "EXECUTION_AUTHORIZATION"
+        )
+        if not is_approved(authorized_project, submission):
             raise HTTPException(403, detail={"code": "EXECUTION_NOT_APPROVED"})
         return Response(status_code=204)
 
     return app
 
 
-async def _read_execution_authorization(request: Request) -> ExecutionAuthorization:
+async def _read_execution_request[Submission: Contract](
+    request: Request, model: type[Submission], limit: int, error_prefix: str
+) -> Submission:
     content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     encoding = request.headers.get("content-encoding", "identity").strip().lower()
     if content_type != "application/json" or encoding != "identity":
-        raise HTTPException(415, detail={"code": "EXECUTION_AUTHORIZATION_FORMAT_UNSUPPORTED"})
+        raise HTTPException(415, detail={"code": f"{error_prefix}_FORMAT_UNSUPPORTED"})
     body = bytearray()
     try:
         async for chunk in request.stream():
-            if len(body) + len(chunk) > _MAX_EXECUTION_BYTES:
-                raise HTTPException(413, detail={"code": "EXECUTION_AUTHORIZATION_LIMIT_EXCEEDED"})
+            if len(body) + len(chunk) > limit:
+                raise HTTPException(413, detail={"code": f"{error_prefix}_LIMIT_EXCEEDED"})
             body.extend(chunk)
-        return ExecutionAuthorization.model_validate(strict_json(body.decode("utf-8")))
+        return model.model_validate(strict_json(body.decode("utf-8")))
     except ClientDisconnect:
-        raise HTTPException(400, detail={"code": "EXECUTION_AUTHORIZATION_INTERRUPTED"}) from None
+        raise HTTPException(400, detail={"code": f"{error_prefix}_INTERRUPTED"}) from None
     except (ValueError, RecursionError):
-        raise HTTPException(422, detail={"code": "EXECUTION_AUTHORIZATION_INVALID"}) from None
+        raise HTTPException(422, detail={"code": f"{error_prefix}_INVALID"}) from None
 
 
 async def _read_role_change(request: Request) -> MemberRoleChange:
