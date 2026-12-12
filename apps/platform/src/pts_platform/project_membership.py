@@ -25,7 +25,7 @@ ProjectRole = Literal["editor", "operator", "viewer", "admin"]
 ExecutionDecision = Literal[
     "authorized", "permission_denied", "execution_not_approved", "execution_plan_invalid"
 ]
-ExecutionPhase = Literal["admission", "reservation", "staging"]
+ExecutionPhase = Literal["admission", "reservation", "staging", "connection"]
 PAGE_SIZE = 100
 
 

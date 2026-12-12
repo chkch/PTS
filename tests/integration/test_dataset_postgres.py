@@ -1015,3 +1015,84 @@ async def test_successful_admission_does_not_survive_revocation_at_reservation(
         ("reservation", "permission_denied"),
     ]
     assert all(event["fencing_token"] is None for event in audit["items"])
+
+
+@pytest.mark.parametrize(
+    "change", ["none", "approval", "role", "expired", "stopped", "plan", "audit_failure"]
+)
+def test_formal_connect_recheck_after_staging(scheduler_db, change):
+    dsn = scheduler_db
+    membership = PostgresProjectMembership(dsn)
+    catalog = {"qa": {"p1": "operator"}}
+    worker = PostgresLeaseStore(dsn, execution_members=lambda: catalog)
+    gateway = PostgresLeaseStore(dsn, execution_members=lambda: catalog)
+    submission, approval = formal_submission(dsn)
+    membership.replace_execution_approvals("p1", (approval,))
+    lease = reserve_formal(dsn, worker, submission).lease
+    with psycopg.connect(dsn) as db:
+        db.execute("INSERT INTO runner_nodes VALUES ('other', 'h', 10, 10, 10, 10, 10, 2)")
+    for node in ("n", "other"):
+        worker.register_runner(
+            RunnerRegistration(node_id=node, node_name=node, agent_version="dev")
+        )
+    assert worker.deliver_runner_command() == "delivered"
+    (command,) = worker.list_staged_plan_commands("n")
+    assert gateway.list_runner_commands("n") == ()
+    with pytest.raises(LeaseError, match="RUNNER_COMMAND_NOT_FOUND"):
+        gateway.recheck_staged_plan_command("other", command.command_id, lease.fencing_token)
+    with pytest.raises(LeaseError, match="RUNNER_COMMAND_NOT_FOUND"):
+        gateway.recheck_staged_plan_command("n", command.command_id, lease.fencing_token + 1)
+
+    if change == "approval":
+        membership.replace_execution_approvals("p1", ())
+    elif change == "role":
+        membership.change("p1", "admin", "qa", "operator", None)
+    elif change in {"expired", "stopped", "plan", "audit_failure"}:
+        with psycopg.connect(dsn) as db:
+            if change == "expired":
+                db.execute(
+                    "UPDATE resource_leases SET expires_at = clock_timestamp() - interval '1 sec'"
+                )
+            elif change == "stopped":
+                db.execute("UPDATE resource_leases SET stop_requested = true")
+            elif change == "plan":
+                db.execute(
+                    "UPDATE dataset_execution_plans SET plan = "
+                    "jsonb_set(plan, '{schema_version}', '2')"
+                )
+            else:
+                db.execute("ALTER TABLE project_execution_audit ADD CHECK (phase <> 'connection')")
+
+    if change == "audit_failure":
+        with pytest.raises(psycopg.errors.CheckViolation):
+            gateway.recheck_staged_plan_command("n", command.command_id, lease.fencing_token)
+    elif change == "none":
+        assert (
+            gateway.recheck_staged_plan_command("n", command.command_id, lease.fencing_token)
+            == command
+        )
+    else:
+        error = {
+            "approval": "EXECUTION_NOT_APPROVED",
+            "role": "PERMISSION_DENIED",
+            "expired": "RUNNER_COMMAND_NOT_FOUND",
+            "stopped": "RUNNER_COMMAND_NOT_FOUND",
+            "plan": "EXECUTION_PLAN_INVALID",
+        }[change]
+        with pytest.raises(LeaseError, match=error):
+            gateway.recheck_staged_plan_command("n", command.command_id, lease.fencing_token)
+    audit = membership.execution_audit("p1", 0).items
+    if change in {"expired", "stopped", "audit_failure"}:
+        assert audit[-1].phase == "staging"
+    else:
+        assert audit[-1].phase == "connection"
+        assert audit[-1].fencing_token == lease.fencing_token
+        assert (
+            audit[-1].decision
+            == {
+                "none": "authorized",
+                "approval": "execution_not_approved",
+                "role": "permission_denied",
+                "plan": "execution_plan_invalid",
+            }[change]
+        )
