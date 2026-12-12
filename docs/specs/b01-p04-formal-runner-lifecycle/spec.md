@@ -6,3 +6,6 @@
 - Gateway 和 Go Runner 同时更新，以便等待 ACK 时能读取持久停流请求。使用节点专用执行目录和配套的 lease-supervisor 二进制创建 NewSupervised 执行器，再调用 FollowPreparedPlans。独立监督进程管理准备器和 HTTP 工作进程所在的专属进程组。Runner 通过继承的私有套接字处理每次解析和 mTLS 授权，工作进程使用原有的目标策略校验地址并持有目标连接。
 
 正式 HTTP 批次的硬截止按命令中已持久化的绝对时间计算。回环验收在 Mock 收到首行后暂停 Runner，并在恢复前观察对端连接关闭，确认暂停期间没有 ACK。恢复对账后检查只收到一行且没有耗尽结果。该断言只覆盖单机 Native 路径。
+
+- 叠加故障回归在确认 Runner 已暂停后停止 mTLS Gateway，同时保留回环 HTTP 连接。Mock 在租约硬截止起 500 毫秒内观察到 EOF，专属进程组停止。Gateway 离线且 Runner 仍暂停时，正式命令无 ACK、租约保持打开、同分片的后继 attempt 被拒绝。
+- Runner 恢复后，旧会话可先观察到 Gateway 不可用或本地租约截止。调用方在 Gateway 恢复后以同一 Executor 再次调用 `FollowPreparedPlans`，按本地停流证据对账。原租约关闭一次，无耗尽结果，Mock 只收到首行。后继正式 attempt 获得更大的 fencing token。旧连接授权被拒绝，旧 token 无法确认后继 attempt 停流，原停流确认的重复提交保持幂等。

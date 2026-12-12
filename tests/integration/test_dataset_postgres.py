@@ -808,7 +808,9 @@ def formal_submission(dsn, *, url="https://Shop.example:443/v1", render=False):
             format="csv",
             columns=[{"name": "account"}],
         ),
-        b"account\nskipped-a\nskipped-b\nold/alpha\nold bravo\n" if render else b"account\na\nb\n",
+        b"account\nskipped-a\nskipped-b\nold/alpha\nold bravo\nspare-a\nspare-b\n"
+        if render
+        else b"account\na\nb\n",
     )
     plan = admission_plan(metadata.ref.model_dump(mode="json"), url=url)
     if render:
@@ -840,13 +842,13 @@ def formal_submission(dsn, *, url="https://Shop.example:443/v1", render=False):
     return submission, approval
 
 
-def reserve_formal(dsn, ledger, submission):
+def reserve_formal(dsn, ledger, submission, *, attempt=1):
     return reserve_dataset_plan(
         PostgresDatasetVersionStore(dsn),
         ledger,
         "qa",
         submission,
-        key=LeaseKey(project_id="p1", run_id="r", shard_id="s1", attempt=1),
+        key=LeaseKey(project_id="p1", run_id="r", shard_id="s1", attempt=attempt),
         node_id="n",
         resources=Resources(cpu_millicores=1, memory_bytes=1),
         ttl_seconds=30,
@@ -1174,6 +1176,7 @@ def formal_runner_binary(tmp_path_factory):
         "workload_failure",
         "deadline",
         "paused_deadline",
+        "paused_disconnect",
         "disconnect",
         "restart",
     ],
@@ -1194,7 +1197,8 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
     hits = []
     socket_closed = Event()
     closed_at = []
-    stalled = result in {"stop_pending", "deadline", "paused_deadline", "disconnect", "restart"}
+    paused = result in {"paused_deadline", "paused_disconnect"}
+    stalled = paused or result in {"stop_pending", "deadline", "disconnect", "restart"}
     managed = stalled or result in {"lifecycle", "workload_failure"}
     rendered = managed or result == "rendered"
 
@@ -1273,7 +1277,7 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                 b"account\nnew-alpha\nnew-bravo\n",
             )
         lease = reserve_formal(scheduler_db, store, submission).lease
-        if result in {"deadline", "paused_deadline"}:
+        if paused or result == "deadline":
             with psycopg.connect(scheduler_db) as db:
                 deadline = (
                     db.execute(
@@ -1324,6 +1328,7 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                 membership.replace_execution_approvals("p1", ())
 
             config = tmp_path / "formal.json"
+            session_ended = config.with_name(config.name + ".session-ended")
             allowed_ip = "127.0.0.2" if result == "endpoint" else "127.0.0.1"
             config.write_text(
                 json.dumps(
@@ -1387,7 +1392,7 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                     if stalled:
                         eventually("in-flight HTTP request", lambda: bool(hits), timeout=8)
                         assert store.list_staged_plan_commands("n")
-                    if result == "paused_deadline":
+                    if paused:
                         runner.send_signal(signal.SIGSTOP)
                         try:
                             stopped = eventually(
@@ -1404,6 +1409,11 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                             ]
                             members = [pid for pid, _, g in processes if g == group]
                             assert len(members) >= 2 and all(map(process_active, members))
+                            if result == "paused_disconnect":
+                                assert server.stop(0).wait(timeout=3), "Gateway did not stop"
+                                with pytest.raises(grpc.RpcError) as exc:
+                                    stub.ListOpenLeases(wire.ListOpenLeasesRequest(), timeout=1)
+                                assert exc.value.code() == grpc.StatusCode.UNAVAILABLE
                             assert time.time() < deadline
                             assert socket_closed.wait(max(0, deadline + 0.5 - time.time())), (
                                 "Mock connection remained open beyond TTL with Runner paused"
@@ -1416,6 +1426,9 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                                 timeout=max(0.001, deadline + 0.5 - time.time()),
                             )
                             assert lease_open() and not receipt_recorded()
+                            if result == "paused_disconnect":
+                                with pytest.raises(LeaseError, match="SHARD_BUSY"):
+                                    reserve_formal(scheduler_db, store, submission, attempt=2)
                             print(
                                 f"paused Runner: Mock EOF at TTL +{lag:.3f}s; group {group} stopped"
                             )
@@ -1428,8 +1441,16 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                                 "WHERE fencing_token = %s",
                                 (lease.fencing_token,),
                             )
-                    if result == "disconnect":
-                        server.stop(0).wait(timeout=3)
+                    if result in {"disconnect", "paused_disconnect"}:
+                        if result == "disconnect":
+                            server.stop(0).wait(timeout=3)
+                        else:
+                            eventually(
+                                "original control session returned with Gateway offline",
+                                session_ended.is_file,
+                                timeout=4,
+                            )
+                            assert lease_open() and not receipt_recorded()
                         server, _ = start_gateway(f"127.0.0.1:{port}")
                         server.start()
                     if result == "restart":
@@ -1465,7 +1486,7 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
                                 (lease.fencing_token,),
                             ).fetchone() == (("stop_chain" if result == "lifecycle" else None),)
                     if result != "restart":
-                        if result not in {"deadline", "paused_deadline", "disconnect"}:
+                        if not paused and result not in {"deadline", "disconnect"}:
                             eventually("formal command ACK", acked, timeout=10)
                         output, _ = runner.communicate(input="\n", timeout=8)
                         assert runner.returncode == 0, output
@@ -1476,8 +1497,34 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
             if stalled:
                 assert socket_closed.wait(2)
             with pytest.raises(grpc.RpcError) as exc:
-                stub.AuthorizeConnection(rpc_request, timeout=3)
+                stub.AuthorizeConnection(rpc_request, timeout=3, wait_for_ready=True)
             assert exc.value.code() == grpc.StatusCode.NOT_FOUND
+            if result == "paused_disconnect":
+                assert store.get(lease.key).status == "stopped"
+                successor = reserve_formal(scheduler_db, store, submission, attempt=2).lease
+                assert successor.fencing_token > lease.fencing_token
+                old_stop = wire.ConfirmStoppedRequest(
+                    key=wire.LeaseKey(project_id="p1", run_id="r", shard_id="s1", attempt=1),
+                    fencing_token=lease.fencing_token,
+                )
+                stub.ConfirmStopped(old_stop, timeout=3)
+                old_stop.key.attempt = successor.key.attempt
+                with pytest.raises(grpc.RpcError) as exc:
+                    stub.ConfirmStopped(old_stop, timeout=3)
+                assert exc.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+                assert exc.value.details() == "STALE_FENCE"
+                open_leases = stub.ListOpenLeases(wire.ListOpenLeasesRequest(), timeout=3).leases
+                (open_lease,) = [
+                    item for item in open_leases if item.key.shard_id == lease.key.shard_id
+                ]
+                assert open_lease.key == old_stop.key
+                assert open_lease.fencing_token == successor.fencing_token
+                with psycopg.connect(scheduler_db) as db:
+                    assert db.execute(
+                        "SELECT count(*) FROM outbox_events "
+                        "WHERE event_type = 'closed' AND fencing_token = %s",
+                        (lease.fencing_token,),
+                    ).fetchone() == (1,)
         if rendered:
             assert (
                 hits
@@ -1502,6 +1549,7 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
             "workload_failure": ["authorized"],
             "deadline": ["authorized"],
             "paused_deadline": ["authorized"],
+            "paused_disconnect": ["authorized"],
             "disconnect": ["authorized"],
             "restart": ["authorized"],
         }
