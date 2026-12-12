@@ -15,7 +15,11 @@ from starlette.requests import ClientDisconnect
 from pts_platform.datasets.execution import DatasetExecutionConfig
 from pts_platform.datasets.models import ID, Contract, DatasetLimits, Digest
 from pts_platform.datasets.parser import DatasetError
-from pts_platform.datasets.storage import DatasetVersionStore
+from pts_platform.datasets.storage import (
+    DatasetStore,
+    DatasetVersionStore,
+    PostgresDatasetVersionStore,
+)
 from pts_platform.datasets.upload import dataset_upload_router
 from pts_platform.http_spec.models import strict_json
 
@@ -36,7 +40,7 @@ class ProjectWriter(Contract):
 
 
 def create_control_plane(
-    store: DatasetVersionStore,
+    store: DatasetStore,
     writers: tuple[ProjectWriter, ...],
     *,
     limits: DatasetLimits | None = None,
@@ -124,7 +128,16 @@ def create_control_plane(
 
 
 def app_from_environment() -> FastAPI:
-    """ASGI factory using an operator-owned grant file and a persistent SQLite path."""
+    """ASGI factory using an operator-owned grant file and a configured dataset store."""
     grants = Path(os.environ["PTS_PROJECT_WRITERS_FILE"]).read_bytes()
     writers = TypeAdapter(tuple[ProjectWriter, ...]).validate_json(grants)
-    return create_control_plane(DatasetVersionStore(Path(os.environ["PTS_DATASET_DB"])), writers)
+    sqlite_path = os.getenv("PTS_DATASET_DB", "")
+    postgres_dsn = os.getenv("PTS_DATASET_POSTGRES_DSN", "")
+    if bool(sqlite_path) == bool(postgres_dsn):
+        raise ValueError("configure exactly one of PTS_DATASET_DB or PTS_DATASET_POSTGRES_DSN")
+    store: DatasetStore
+    if postgres_dsn:
+        store = PostgresDatasetVersionStore(postgres_dsn)
+    else:
+        store = DatasetVersionStore(Path(sqlite_path))
+    return create_control_plane(store, writers)
