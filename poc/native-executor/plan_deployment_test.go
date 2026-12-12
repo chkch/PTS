@@ -17,6 +17,7 @@ import (
 	"github.com/chkch/PTS/poc/native-executor/runnerpb"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestFormalPlanDeploymentRunner(t *testing.T) {
@@ -26,6 +27,7 @@ func TestFormalPlanDeploymentRunner(t *testing.T) {
 	}
 	var config struct {
 		Gateway, ServerCA, Certificate, Key, Root, Origin, Endpoint, Result string
+		Python                                                              string
 	}
 	content, err := os.ReadFile(configPath)
 	if err != nil {
@@ -76,6 +78,48 @@ func TestFormalPlanDeploymentRunner(t *testing.T) {
 			// Supply a controlled DNS answer without altering the host resolver.
 			target.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
 				return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+			}
+			if config.Result == "rendered" {
+				preparer, err := NewPlanPreparer(config.Python)
+				if err != nil {
+					return err
+				}
+				canceled, cancel := context.WithCancel(bounded)
+				cancel()
+				if _, err := preparer.Prepare(canceled, command); !errors.Is(err, context.Canceled) {
+					return errors.New("canceled lease allowed preparation")
+				}
+				for _, change := range []func(*runnerpb.RunnerCommand){
+					func(c *runnerpb.RunnerCommand) { c.FormalPlan.PlanSha256 = strings.Repeat("0", 64) },
+					func(c *runnerpb.RunnerCommand) { c.FormalPlan.SnapshotJson = []byte(`{}`) },
+					func(c *runnerpb.RunnerCommand) { c.FormalPlan.TargetOrigin = "http://elsewhere.example" },
+					func(c *runnerpb.RunnerCommand) { c.DatasetInput.ReadPolicy.Exhaustion = "stop_run" },
+				} {
+					altered := proto.CloneOf(command)
+					change(altered)
+					if _, err := preparer.Prepare(bounded, altered); !errors.Is(err, errPreparePlan) {
+						return errors.New("altered plan allowed preparation")
+					}
+				}
+				batch, err := preparer.Prepare(bounded, command)
+				if err != nil {
+					return err
+				}
+				if batch.Exhaustion != "stop_chain" || len(batch.Rows) != 2 ||
+					batch.Rows[0].Index != 2 || batch.Rows[1].Index != 3 {
+					return errors.New("incorrect prepared row indices or exhaustion policy")
+				}
+				for _, row := range batch.Rows {
+					response, err := row.Do(bounded, target)
+					if err != nil {
+						return err
+					}
+					response.Body.Close()
+					if response.StatusCode != http.StatusNoContent {
+						return errors.New("unexpected rendered HTTP status")
+					}
+				}
+				return nil
 			}
 			request, err := http.NewRequestWithContext(bounded, http.MethodGet, config.Origin+"/orders", nil)
 			if err != nil {

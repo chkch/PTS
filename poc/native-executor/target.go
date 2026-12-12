@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // TargetClient sends a single request per connection under a trusted origin and endpoint policy.
@@ -75,6 +76,10 @@ func targetPort(u *url.URL) (uint16, bool) {
 
 // Do never forwards a redirect. The caller must close the body on success.
 func (c *TargetClient) Do(req *http.Request) (*http.Response, error) {
+	return c.do(req, 0)
+}
+
+func (c *TargetClient) do(req *http.Request, connectTimeout time.Duration) (*http.Response, error) {
 	port, ok := targetPort(req.URL)
 	if !ok || req.URL.Scheme != c.scheme || !strings.EqualFold(req.URL.Hostname(), c.host) ||
 		port != c.port || (req.Host != "" && req.Host != req.URL.Host) ||
@@ -85,7 +90,7 @@ func (c *TargetClient) Do(req *http.Request) (*http.Response, error) {
 		return nil, errTargetDenied
 	}
 	if c.scope == nil {
-		return c.roundTrip(req)
+		return c.roundTrip(req, connectTimeout)
 	}
 	if err := c.scope.Err(); err != nil {
 		if req.Body != nil {
@@ -99,7 +104,7 @@ func (c *TargetClient) Do(req *http.Request) (*http.Response, error) {
 		stop()
 		cancel()
 	}
-	response, err := c.roundTrip(req.WithContext(ctx))
+	response, err := c.roundTrip(req.WithContext(ctx), connectTimeout)
 	if err != nil {
 		release()
 		return nil, err
@@ -118,13 +123,20 @@ func (body *scopedResponseBody) Close() error {
 	return body.ReadCloser.Close()
 }
 
-func (c *TargetClient) roundTrip(req *http.Request) (*http.Response, error) {
+func (c *TargetClient) roundTrip(req *http.Request, connectTimeout time.Duration) (*http.Response, error) {
 	transport := &http.Transport{
-		DisableKeepAlives: true,
+		DisableKeepAlives:   true,
+		TLSHandshakeTimeout: connectTimeout,
 		DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
 			// The transport detaches dialing from the request deadline to support pooling.
 			// Every dial here belongs to exactly one request.
-			return c.dial(req.Context(), network, address)
+			ctx := req.Context()
+			if connectTimeout > 0 {
+				bounded, cancel := context.WithTimeout(ctx, connectTimeout)
+				defer cancel()
+				ctx = bounded
+			}
+			return c.dial(ctx, network, address)
 		},
 	}
 	resp, err := transport.RoundTrip(req)

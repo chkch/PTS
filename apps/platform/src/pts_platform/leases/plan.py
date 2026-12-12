@@ -26,9 +26,7 @@ class DatasetExecutionPlan(Contract):
             raise ValueError("DATASET_POLICY_UNSUPPORTED")
         return self
 
-    def authorization(
-        self, project_id: str, environment: ExecutionEnvironment
-    ) -> ExecutionAuthorization:
+    def target_origin(self, project_id: str) -> str:
         if (
             self.snapshot.payload.spec.project_id != project_id
             or self.dataset.dataset_ref.project_id != project_id
@@ -41,6 +39,12 @@ class DatasetExecutionPlan(Contract):
         origin = f"{target.scheme}://{target.hostname}"
         if target.port is not None and target.port != default_port:
             origin = f"{origin}:{target.port}"
+        return origin
+
+    def authorization(
+        self, project_id: str, environment: ExecutionEnvironment
+    ) -> ExecutionAuthorization:
+        origin = self.target_origin(project_id)
         return ExecutionAuthorization(
             environment=environment,
             plan_sha256=checksum(self.model_dump(mode="json")),
