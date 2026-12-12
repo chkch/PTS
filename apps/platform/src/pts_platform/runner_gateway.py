@@ -3,9 +3,11 @@
 import argparse
 import json
 import os
+import re
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from threading import BoundedSemaphore, Event
 
@@ -21,6 +23,8 @@ from pts_platform.leases import (
     RunnerLease,
     RunnerRegistration,
 )
+from pts_platform.leases.plan import StagedDatasetCommand
+from pts_platform.project_membership import MemberCatalogUnavailable, execution_member_roles
 from pts_platform.runner_identity import RunnerCertificates
 from pts_platform.runner_proto import runner_pb2 as wire
 from pts_platform.runner_proto import runner_pb2_grpc as rpc
@@ -36,6 +40,9 @@ _LEASE_STATUS = {
     "DATASET_EXHAUSTION_MISMATCH": grpc.StatusCode.FAILED_PRECONDITION,
     "RUNNER_COMMAND_NOT_FOUND": grpc.StatusCode.NOT_FOUND,
     "RUNNER_COMMAND_STALE": grpc.StatusCode.FAILED_PRECONDITION,
+    "PERMISSION_DENIED": grpc.StatusCode.PERMISSION_DENIED,
+    "EXECUTION_NOT_APPROVED": grpc.StatusCode.PERMISSION_DENIED,
+    "EXECUTION_PLAN_INVALID": grpc.StatusCode.FAILED_PRECONDITION,
 }
 _NOTICE = {
     "reserved": wire.LEASE_NOTICE_TYPE_RESERVED,
@@ -59,6 +66,8 @@ def _ledger_errors(context):
         context.abort(_LEASE_STATUS.get(exc.code, grpc.StatusCode.INTERNAL), exc.code)
     except psycopg.Error:
         context.abort(grpc.StatusCode.UNAVAILABLE, "LEASE_STORE_UNAVAILABLE")
+    except MemberCatalogUnavailable:
+        context.abort(grpc.StatusCode.UNAVAILABLE, "MEMBER_CATALOG_UNAVAILABLE")
 
 
 def _open_lease(lease: RunnerLease) -> wire.OpenLease:
@@ -72,9 +81,12 @@ def _open_lease(lease: RunnerLease) -> wire.OpenLease:
 
 
 class _Gateway(rpc.RunnerGatewayServicer):
-    def __init__(self, store: PostgresLeaseStore, identities: RunnerCertificates):
+    def __init__(
+        self, store: PostgresLeaseStore, identities: RunnerCertificates, formal_enabled: bool
+    ):
         self._store = store
         self._identities = identities
+        self._formal_enabled = formal_enabled
         self._control_slots = BoundedSemaphore(MAX_CONTROL_STREAMS)
 
     def Register(self, request, context):
@@ -124,6 +136,22 @@ class _Gateway(rpc.RunnerGatewayServicer):
             )
         return Empty()
 
+    def AuthorizeConnection(self, request, context):
+        node = self._identities.require_node(context)
+        if not self._formal_enabled:
+            context.abort(grpc.StatusCode.PERMISSION_DENIED, "FORMAL_PLAN_DISABLED")
+        if (
+            request.command_id <= 0
+            or request.fencing_token <= 0
+            or re.fullmatch(r"[0-9a-f]{64}", request.plan_sha256) is None
+        ):
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "INVALID_CONNECTION_AUTHORIZATION")
+        with _ledger_errors(context):
+            self._store.recheck_staged_plan_command(
+                node, request.command_id, request.fencing_token, plan_sha256=request.plan_sha256
+            )
+        return Empty()
+
     def Connect(self, request_iterator, context):
         node = self._identities.require_node(context)
         if not self._control_slots.acquire(blocking=False):
@@ -134,6 +162,9 @@ class _Gateway(rpc.RunnerGatewayServicer):
                 context.abort(grpc.StatusCode.INVALID_ARGUMENT, "RUNNER_CONTROL_READY_REQUIRED")
             dataset_capable = wire.RUNNER_CAPABILITY_DATASET_INPUT_V1 in ready.capabilities
             stop_capable = wire.RUNNER_CAPABILITY_STOP_REQUEST_V1 in ready.capabilities
+            formal_capable = (
+                self._formal_enabled and wire.RUNNER_CAPABILITY_FORMAL_PLAN_V1 in ready.capabilities
+            )
             done = Event()
             if not context.add_callback(done.set):
                 return
@@ -145,6 +176,8 @@ class _Gateway(rpc.RunnerGatewayServicer):
                         include_dataset_commands=dataset_capable,
                         include_stop_requests=stop_capable,
                     )
+                    if formal_capable and not commands:
+                        commands = self._store.list_staged_plan_commands(node, limit=1)
                     if not commands:
                         done.wait(CONTROL_POLL_SECONDS)
                         continue
@@ -171,6 +204,19 @@ class _Gateway(rpc.RunnerGatewayServicer):
                         )
                         if policy.seed is not None:
                             message.dataset_input.read_policy.seed = str(policy.seed)
+                    formal = isinstance(command, StagedDatasetCommand)
+                    if formal:
+                        submission = command.submission
+                        authorization = submission.plan.authorization(
+                            command.lease.key.project_id, submission.environment
+                        )
+                        message.formal_plan.CopyFrom(
+                            wire.FormalPlan(
+                                plan_sha256=authorization.plan_sha256,
+                                target_origin=authorization.target_origins[0],
+                                snapshot_json=submission.plan.snapshot.model_dump_json().encode(),
+                            )
+                        )
                     yield message
                     receipt = next(request_iterator, None)
                     if receipt is None:
@@ -179,7 +225,7 @@ class _Gateway(rpc.RunnerGatewayServicer):
                         context.abort(
                             grpc.StatusCode.INVALID_ARGUMENT, "RUNNER_COMMAND_ACK_MISMATCH"
                         )
-                    self._store.ack_runner_command(node, command.command_id)
+                    self._store.ack_runner_command(node, command.command_id, formal=formal)
         finally:
             self._control_slots.release()
 
@@ -192,6 +238,7 @@ def create_server(
     server_chain: bytes,
     runner_ca: bytes,
     certificate_nodes: Mapping[str, str],
+    formal_enabled: bool = False,
 ) -> tuple[grpc.Server, int]:
     identities = RunnerCertificates(certificate_nodes)
     credentials = grpc.ssl_server_credentials(
@@ -202,7 +249,7 @@ def create_server(
         options=(("grpc.max_receive_message_length", 16 * 1024),),
         maximum_concurrent_rpcs=MAX_CONTROL_STREAMS + 16,
     )
-    rpc.add_RunnerGatewayServicer_to_server(_Gateway(store, identities), server)
+    rpc.add_RunnerGatewayServicer_to_server(_Gateway(store, identities, formal_enabled), server)
     port = server.add_secure_port(address, credentials)
     return server, port
 
@@ -214,14 +261,26 @@ def main() -> None:
     parser.add_argument("--server-chain", type=Path, required=True)
     parser.add_argument("--runner-ca", type=Path, required=True)
     parser.add_argument("--certificate-nodes", type=Path, required=True)
+    parser.add_argument("--enable-formal-plans", action="store_true")
     args = parser.parse_args()
+    catalog = None
+    if args.enable_formal_plans:
+        members_file = os.getenv("PTS_PROJECT_MEMBERS_FILE")
+        if not members_file:
+            parser.error("--enable-formal-plans requires PTS_PROJECT_MEMBERS_FILE")
+        try:
+            execution_member_roles(members_file)
+        except MemberCatalogUnavailable:
+            parser.error("could not read PTS_PROJECT_MEMBERS_FILE")
+        catalog = partial(execution_member_roles, members_file)
     server, _ = create_server(
-        PostgresLeaseStore(os.environ["PTS_POSTGRES_DSN"]),
+        PostgresLeaseStore(os.environ["PTS_POSTGRES_DSN"], execution_members=catalog),
         args.listen,
         server_key=args.server_key.read_bytes(),
         server_chain=args.server_chain.read_bytes(),
         runner_ca=args.runner_ca.read_bytes(),
         certificate_nodes=json.loads(args.certificate_nodes.read_text(encoding="utf-8")),
+        formal_enabled=args.enable_formal_plans,
     )
     server.start()
     try:

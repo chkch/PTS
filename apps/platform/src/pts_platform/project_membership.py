@@ -44,6 +44,18 @@ def read_project_members(path: str) -> tuple[ProjectMember, ...]:
     return members
 
 
+class MemberCatalogUnavailable(Exception):
+    pass
+
+
+def execution_member_roles(path: str) -> dict[str, dict[str, ProjectRole]]:
+    try:
+        members = read_project_members(path)
+    except (OSError, ValueError):
+        raise MemberCatalogUnavailable from None
+    return {member.member_id: member.project_roles for member in members}
+
+
 class MemberRoleChange(Contract):
     role: ManagedRole
 
