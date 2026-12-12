@@ -106,7 +106,7 @@
 
 - P04 Go 定向契约先因准备入口缺失失败，实现后通过。真实 PostgreSQL 17.12 与 mTLS 回归覆盖固定旧版本、内容和结构摘要不匹配、非零起始行、大整数种子、ACK 前断线续读和耗尽动作。Go 竞态测试、Ruff 和 Python 构建通过。
 
-- P04 Go 受监督工作负载定向契约先因入口缺失失败，实现后通过。PostgreSQL 17.12、mTLS Gateway 和 HTTP 目标回归核对了固定旧版本的非零起始行段、ACK 前断线后的续租与无重复请求、耗尽结果、Runner 暂停期间的硬截止停流，以及重启后相同 fencing token 的隔离。Go 竞态测试、Ruff 和 Python 构建通过。
+- P04 Go 受监督工作负载定向契约先因入口缺失失败，实现后通过。PostgreSQL 17.12、mTLS Gateway 和 HTTP 目标回归核对了固定旧版本的非零起始行段、ACK 前断线后的续租与无重复请求、耗尽结果、Runner 暂停期间的硬截止停流，以及重启后相同 fencing token 的隔离。Python 本地回归 481 项通过，15 项需要 ClickHouse 或容器拓扑的用例跳过。Go 竞态测试、Ruff 和 Python 构建通过。
 
 ## 待办
 
