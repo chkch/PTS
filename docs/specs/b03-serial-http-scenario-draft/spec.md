@@ -67,3 +67,11 @@ PTS_TEST_CHROMIUM=/absolute/path/to/chromium \
 按步骤顺序先检查当前步骤的引用，再登记该步的声明。引用只能指向已在前序步骤声明的变量。同一步首次声明、后续声明、缺少声明或非完整事务引用均在草稿校验和保存入口返回 422 / `HTTP_SCENARIO_DRAFT_INVALID`。选择器只保存文本，两种入口只做静态检查。
 
 校验、保存、读回及固定草稿快照逐步保留非空映射。映射参与各自的规范 JSON 摘要。空映射与省略等价，历史无变量草稿、快照及精确重试保留原摘要。快照模型独立验证同一顺序约束。
+
+## 离线准备下一串行步骤
+
+内部入口 `prepare_next_serial_step` 接收已校验的 `SerialHttpScenarioSnapshot`，以及从第一步起按快照顺序排列的连续合成响应。每个 `SerialHttpStepResponse` 由调用方提供 `succeeded`（该步是否成功）和可选 UTF-8 JSON 正文 `body`。空前缀准备第一步，全部步骤成功完成后返回 `None`。响应超过快照步数时拒绝该前缀。
+
+成功响应只在该步骤声明了 `extract` 时解析正文。选择器沿用 `$.data.id` 形式，从 JSON 根对象逐层取字段，每段采用前述 ASCII 名称语法，区分大小写。选中的 JSON 值保留原类型。缺失字段、非对象中间节点或 `null` 均视为缺值，空字符串、`false` 和 `0` 保留原值。同名变量取最近一次成功提取。仅按下一步的 `variables` 映射，把值绑定至该步的参数名。准备结果包含固定发布快照和本次调用的临时参数。发布草稿当前只接受字面量请求，参数在此阶段保留于独立映射中。
+
+`stop_transaction` 遇到前序失败立即返回 `SERIAL_STEP_FAILED`。选择器不受支持、提取所需正文缺失或非法、字段缺值分别返回 `SERIAL_EXTRACT_SELECTOR_UNSUPPORTED`、`SERIAL_EXTRACT_BODY_INVALID`、`SERIAL_VARIABLE_MISSING`。错误均阻止本次前缀准备任何后续步骤，返回固定错误码。响应正文和准备参数不出现在对象 `repr` 中，也不写日志或持久化。入口仅做内存准备，供合成响应回归使用。FR05 保留 `IN_PROGRESS`，P05 实际串行业务及指定环境验收保留 `NOT_RUN`。

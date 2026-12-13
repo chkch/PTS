@@ -19,7 +19,12 @@ from psycopg.conninfo import make_conninfo
 from pts_platform.control_plane import app_from_environment
 from pts_platform.http_spec.assets import PublishedSnapshot
 from pts_platform.http_spec.models import Snapshot
-from pts_platform.http_spec.scenarios import SerialHttpScenarioSnapshot
+from pts_platform.http_spec.runtime import PreparationError
+from pts_platform.http_spec.scenarios import (
+    SerialHttpScenarioSnapshot,
+    SerialHttpStepResponse,
+    prepare_next_serial_step,
+)
 from pts_platform.version_storage import PostgresVersionRows, SQLiteVersionRows, VersionTable
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1156,3 +1161,89 @@ async def test_serial_scenario_rejects_unbound_variables(storage, forbid_target_
         retry = await api.put(url, headers=AUTH, json=empty)
         assert retry.status_code == 200
         assert retry.content == saved.content
+
+
+@pytest.mark.parametrize(
+    ("selector", "succeeded", "body", "error"),
+    [
+        ("$.data.id", True, b'{"data":{"id":0}}', None),
+        ("$.data.id", True, b'{"data":{"id":false}}', None),
+        ("$.data.id", True, b'{"data":{"id":""}}', None),
+        ("$.data.id", True, b'{"data":{"id":{"label":"synthetic-marker"}}}', None),
+        ("$.data.id", False, b'{"data":{"id":"synthetic-marker"}}', "SERIAL_STEP_FAILED"),
+        ("$.data.id", True, None, "SERIAL_EXTRACT_BODY_INVALID"),
+        ("$.data.id", True, b'{"data":"synthetic-marker"', "SERIAL_EXTRACT_BODY_INVALID"),
+        ("$.data.id", True, b'{"data":{"other":"synthetic-marker"}}', "SERIAL_VARIABLE_MISSING"),
+        ("$.data.id", True, b'{"data":{"id":null}}', "SERIAL_VARIABLE_MISSING"),
+        ("$.data.id", True, b'{"data":["synthetic-marker"]}', "SERIAL_VARIABLE_MISSING"),
+        (
+            "$.data[0]",
+            True,
+            b'{"data":["synthetic-marker"]}',
+            "SERIAL_EXTRACT_SELECTOR_UNSUPPORTED",
+        ),
+    ],
+    ids=[
+        "zero",
+        "false",
+        "empty-string",
+        "object",
+        "stop-transaction",
+        "no-body",
+        "malformed-json",
+        "missing-key",
+        "null",
+        "non-object",
+        "unsupported-selector",
+    ],
+)
+async def test_prepare_next_serial_step_from_saved_snapshot(
+    storage, forbid_target_connections, selector, succeeded, body, error
+):
+    url = f"{SCENARIO_VERSION}/9"
+    async with client() as api:
+        produce = await _scenario_asset(api, "produce", 1)
+        consume = await _scenario_asset(api, "consume", 1)
+        draft = {
+            "mode": "serial",
+            "steps": [
+                {**produce, "extract": {"sample_id": selector, "unused": "$.data"}},
+                {**consume, "variables": {"id": "${txn.sample_id}"}},
+                consume,
+            ],
+        }
+        saved = await api.put(url, headers=AUTH, json=draft)
+        assert saved.status_code == 200
+        params = {"content_sha256": saved.json()["content_sha256"]}
+    async with client() as restarted:
+        result = await restarted.get(f"{url}/snapshot", headers=AUTH, params=params)
+        assert result.status_code == 200
+        snapshot = SerialHttpScenarioSnapshot.model_validate_json(result.content)
+
+    first = prepare_next_serial_step(snapshot, ())
+    assert first.snapshot.payload.publication.model_dump() == produce
+    assert first.parameters == {}
+    previous = SerialHttpStepResponse(succeeded=succeeded, body=body)
+    assert "synthetic-marker" not in repr(previous)
+    empty = SerialHttpStepResponse(succeeded=True)
+    if error:
+        # A later synthetic success cannot bypass a failed prefix, even for a step with no inputs.
+        for prefix in ((previous,), (previous, empty)):
+            with pytest.raises(PreparationError) as stopped:
+                prepare_next_serial_step(snapshot, prefix)
+            assert str(stopped.value) == error
+    else:
+        prepared = prepare_next_serial_step(snapshot, (previous,))
+        assert prepared.snapshot.payload.publication.model_dump() == consume
+        value = json.loads(body)["data"]["id"]
+        assert prepared.parameters == {"id": value}
+        assert type(prepared.parameters["id"]) is type(value)
+        assert "synthetic-marker" not in repr(prepared)
+        assert prepare_next_serial_step(snapshot, (previous, empty)).parameters == {}
+        assert prepare_next_serial_step(snapshot, (previous, empty, empty)) is None
+        with pytest.raises(PreparationError, match="^SERIAL_RESPONSE_PREFIX_INVALID$"):
+            prepare_next_serial_step(snapshot, (previous, empty, empty, empty))
+    assert (
+        snapshot.model_dump_json()
+        == SerialHttpScenarioSnapshot.model_validate_json(result.content).model_dump_json()
+    )

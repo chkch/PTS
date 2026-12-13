@@ -1,11 +1,13 @@
-"""Validation and immutable version storage for serial HTTP scenario drafts."""
+"""Serial HTTP scenario drafts, immutable snapshots, and offline preparation."""
 
 import hashlib
+import re
 import sqlite3
+from dataclasses import dataclass, field
 from typing import Annotated, Literal, Self
 
 import psycopg
-from pydantic import Field, StrictStr, model_validator
+from pydantic import Field, JsonValue, StrictStr, model_validator
 
 from pts_platform.version_storage import VersionKey, VersionRow, VersionRows
 
@@ -16,6 +18,7 @@ from .assets import (
     PublishedSnapshot,
 )
 from .models import ID, Contract, Digest, Positive, canonical, checksum, strict_json
+from .runtime import PreparationError
 
 
 class HttpScenarioDraftVersionError(ValueError):
@@ -27,6 +30,7 @@ VariableName = Annotated[StrictStr, Field(pattern=rf"^{_VARIABLE_NAME}$")]
 ExtractSelector = Annotated[StrictStr, Field(pattern=r"\S")]
 TransactionReference = Annotated[StrictStr, Field(pattern=rf"^\$\{{txn\.{_VARIABLE_NAME}\}}$")]
 _TXN_PREFIX = "${txn."
+_OBJECT_SELECTOR = re.compile(rf"\$\.(?:{_VARIABLE_NAME}\.)*{_VARIABLE_NAME}")
 
 
 class SerialHttpScenarioVariables(Contract):
@@ -38,11 +42,15 @@ class SerialHttpScenarioVariables(Contract):
     )
 
 
+def _transaction_name(reference: str) -> str:
+    return reference[len(_TXN_PREFIX) : -1]
+
+
 def _check_variable_order(steps: tuple[SerialHttpScenarioVariables, ...]) -> None:
     declared: set[str] = set()
     for step in steps:
         for reference in step.variables.values():
-            if reference[len(_TXN_PREFIX) : -1] not in declared:
+            if _transaction_name(reference) not in declared:
                 raise ValueError("transaction variable must be declared by an earlier step")
         declared.update(step.extract)
 
@@ -114,6 +122,67 @@ class SerialHttpScenarioSnapshot(Contract):
         if self.digest != checksum(self.payload.model_dump(mode="json")):
             raise ValueError("scenario snapshot digest mismatch")
         return self
+
+
+@dataclass(frozen=True)
+class SerialHttpStepResponse:
+    """Caller-supplied outcome and synthetic body for a completed step."""
+
+    succeeded: bool
+    body: bytes | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class PreparedSerialHttpStep:
+    snapshot: PublishedSnapshot
+    parameters: dict[str, JsonValue] = field(repr=False)
+
+
+def _extract_value(value: JsonValue, selector: str) -> JsonValue:
+    if _OBJECT_SELECTOR.fullmatch(selector) is None:
+        raise PreparationError("SERIAL_EXTRACT_SELECTOR_UNSUPPORTED")
+    for key in selector[2:].split("."):
+        if not isinstance(value, dict) or key not in value:
+            raise PreparationError("SERIAL_VARIABLE_MISSING")
+        value = value[key]
+    if value is None:
+        raise PreparationError("SERIAL_VARIABLE_MISSING")
+    return value
+
+
+def prepare_next_serial_step(
+    snapshot: SerialHttpScenarioSnapshot, responses: tuple[SerialHttpStepResponse, ...]
+) -> PreparedSerialHttpStep | None:
+    """Bind parameters for the next fixed step from an ordered, offline response prefix."""
+    steps = snapshot.payload.steps
+    completed = len(responses)
+    if completed > len(steps):
+        raise PreparationError("SERIAL_RESPONSE_PREFIX_INVALID")
+
+    transaction: dict[str, JsonValue] = {}
+    for step, response in zip(steps[:completed], responses, strict=True):
+        if not response.succeeded:
+            # The snapshot contract permits only stop_transaction.
+            raise PreparationError("SERIAL_STEP_FAILED")
+        if step.extract:
+            try:
+                body = strict_json((response.body or b"").decode("utf-8"))
+            except (ValueError, RecursionError):
+                raise PreparationError("SERIAL_EXTRACT_BODY_INVALID") from None
+            for name, selector in step.extract.items():
+                transaction[name] = _extract_value(body, selector)
+
+    if completed == len(steps):
+        return None
+    next_step = steps[completed]
+    try:
+        parameters = {
+            name: transaction[_transaction_name(reference)]
+            for name, reference in next_step.variables.items()
+        }
+    except KeyError:
+        raise PreparationError("SERIAL_VARIABLE_MISSING") from None
+    return PreparedSerialHttpStep(next_step.snapshot, parameters)
 
 
 def validate_serial_http_scenario(
