@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import selectors
 import socket
 import sqlite3
@@ -27,19 +26,6 @@ SYNTHETIC = "synthetic-private-browser-value"
 PROJECT = "p02"
 NAMESPACE = "p02-browser"
 TARGET_PATH = f"/v1/verify?namespace={NAMESPACE}"
-
-
-@pytest.fixture(scope="module")
-def chromium():
-    executable = os.environ.get("PTS_TEST_CHROMIUM")
-    if not executable:
-        pytest.skip("set PTS_TEST_CHROMIUM to run the real browser regression")
-    from playwright.sync_api import sync_playwright
-
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(executable_path=executable)
-        yield browser
-        browser.close()
 
 
 @pytest.fixture

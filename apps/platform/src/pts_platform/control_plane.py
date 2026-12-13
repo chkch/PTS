@@ -32,7 +32,7 @@ from pts_platform.http_spec.assets import (
     HttpPublishedVersion,
     PublishedSnapshot,
 )
-from pts_platform.http_spec.browser import http_debug_browser
+from pts_platform.http_spec.browser import http_debug_browser, http_scenario_browser
 from pts_platform.http_spec.debug import (
     HttpDebugError,
     HttpDebugFixture,
@@ -559,6 +559,7 @@ def create_control_plane(
             return result
 
         if scenario_versions is not None:
+            app.include_router(http_scenario_browser)
             scenario_version_path = f"{scenario_draft_path}/{{scenario_id}}/versions/{{version}}"
 
             async def scenario_version_key(

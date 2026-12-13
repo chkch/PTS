@@ -17,3 +17,23 @@
 `GET` 在同一路径读取该项目和场景的指定版本，校验存储摘要及草稿结构。读取使用保存的引用，无需查询最新 API 或重新解析发布记录。保存和读取成功均返回 200、`Cache-Control: no-store` 及 `project_id`、`scenario_id`、`version`、`status: draft`、`content_sha256` 和 `draft`。完全相同的内容重试返回原结果。相同键提交另一份有效草稿（包括改变步骤顺序）返回 409 和 `HTTP_SCENARIO_DRAFT_VERSION_CONFLICT`，保留首个提交。缺失、损坏或场景存储不可用分别返回 404 / `HTTP_SCENARIO_DRAFT_VERSION_NOT_FOUND`、500 / `HTTP_SCENARIO_DRAFT_VERSION_CORRUPT` 或 503 / `HTTP_SCENARIO_DRAFT_STORAGE_UNAVAILABLE`。发布校验失败沿用校验入口状态和固定错误码。
 
 SQLite 与 PostgreSQL 沿用已存在的不可变版本行模型。PostgreSQL 部署先应用 `0015_http_scenario_drafts`。在隔离的两种存储上通过控制面入口验证精确重试、并发冲突、跨项目引用及访问拒绝、错误提交留空、目标 API 更新后原引用与顺序不变，以及控制面重启后固定版本读回。
+
+## 项目内浏览器编辑
+
+在已配置固定版本存储的控制面打开 `/projects/{project_id}/http-scenario-drafts`。项目由路径确定。为每一步输入已发布请求 ID、固定版本和 64 位小写十六进制摘要。页面先用同项目发布查询核验完整引用，成功后才追加。列表按提交顺序显示项目、请求、版本和摘要。允许相同引用重复出现，可逐步上移、下移或移除，保存时要求 1–100 步。
+
+保存调用同项目场景版本 PUT，成功后以响应的实际顺序、固定引用和场景摘要更新显示。修改步骤会清除已保存提示。已占用的版本仍遵守不可变版本规则。保存或读取成功后将场景 ID 和版本留在页面查询参数。刷新后重新输入项目访问令牌，点击「读取固定版本」以 GET 恢复同一草稿。请求和读回均须保留最多 128 位的整数版本。
+
+所有 API 调用同源，沿用项目编辑权限。访问令牌只在当前页面使用和发送于授权头。错误只显示固定提示，页面仅展示引用数据，不解析或展示请求配置和秘密。流程范围限于草稿编辑，全程零目标请求。
+
+### 浏览器验收
+
+使用实际控制面、临时 SQLite、合成项目和真实 Chromium。先验证页面在基线缺失。覆盖已发布引用的精确核验、重复加入、调序、版本保存、版本冲突、刷新后按同一版本读回，并核验整数精度及响应顺序。匿名、只读与跨项目请求须拒绝，失败响应不得展示后端详细内容。浏览器连接限制到本地控制面，合成目标 DNS 与连接须为零。
+
+本轮在 Chromium 156、Playwright 1.66.0 和 Uvicorn 0.56.0 上验证。基线 `d12757e` 的两项用例因页面返回 404 失败，接入后两项通过。
+
+```sh
+PTS_TEST_CHROMIUM=/absolute/path/to/chromium \
+  uv run --locked --with playwright==1.66.0 --with uvicorn==0.56.0 \
+  pytest -q tests/browser/test_b03_scenario_draft.py
+```

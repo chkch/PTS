@@ -119,6 +119,8 @@
 
 - B03 交付同项目的串行 HTTP 场景草稿固定版本 PUT 和 GET。保存复用 #75 的校验，并按原顺序持久化每步发布的项目、请求、版本与摘要。SQLite 和 PostgreSQL 支持精确重试及同键冲突保护。PostgreSQL 使用迁移 `0015_http_scenario_drafts`。[保存与读取规格](../specs/b03-serial-http-scenario-draft/spec.md#保存与固定版本读取)
 
+- B03 交付项目内串行场景草稿编辑页 `/projects/{project_id}/http-scenario-drafts`。按请求 ID、精确版本和摘要核验并添加已发布引用，支持重复、调序、移除及固定版本保存。刷新后页面保留场景定位，重新提供授权可读回原版本及摘要。[浏览器规格](../specs/b03-serial-http-scenario-draft/spec.md#项目内浏览器编辑)
+
 ## 验证结果
 
 - 核对 #54 main 的 Linux/macOS 两组冒烟门槛及每平台 16 条用例结果，读回保存文件并验证 SHA-256 和仓库引用。#50 和 #53 的等效冒烟归档已跳过。[发布证据](../poc/foundation-49040617555.md)
@@ -244,6 +246,8 @@
 
 - B03 固定版本的三项 SQLite 入口用例在基线 `fda2594` 因缺少路由返回 404。通过实际控制面工厂和合成数据验证精确重试、并发冲突、跨项目拒绝、拒绝后无写入、旧引用与步骤顺序保留。测试探针禁止目标 DNS 和连接。独立回环 ASGI 服务分别在临时 SQLite 文件和隔离 PostgreSQL 17.12 schema 中重启，固定版本读取及精确重试的响应与原保存逐字节相同，尝试用更新的发布引用覆盖原场景版本返回 409。HTTP 资产回归 50 项通过，2 项孤立发布记录用例因 PostgreSQL 外键约束跳过。默认回归 637 项通过、225 项跳过，Ruff 与 Python 构建通过。[保存与读取规格](../specs/b03-serial-http-scenario-draft/spec.md#保存与固定版本读取)
 
+- B03 的两项 Chromium 用例在 `d12757e` 因编辑页 404 失败，接入后两项通过。真实控制面与临时 SQLite 验证重复引用、调序、128 位精确版本、冲突后的原版本恢复、匿名及项目越权拒绝。网络探针记录零目标 DNS 查询或连接，页面未展示合成请求配置和秘密。默认回归 637 项通过、227 项跳过，Ruff、JS 语法及 Python 构建通过。[复跑命令](../specs/b03-serial-http-scenario-draft/spec.md#浏览器验收)
+
 ## 待办
 
 - Foundation 49040617555 的原 ZIP 核验因 Cloud 下载代理返回 403 阻塞，最早于 2026-12-19 23:33:08 UTC 到期。现有持久结果来自 CI 作业，整体验收沿用追踪矩阵状态。[发布证据](../poc/foundation-49040617555.md#原-zip-来源)
@@ -253,12 +257,12 @@
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
 - P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，升级到 `0012_formal_runner_receipts`，配置共享成员目录、PostgreSQL 审批、节点专用执行目录与可信 IP/端口表，同时部署支持租约停流标志的 Gateway 和 Go Runner。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
-- FR05 还需补齐场景编辑入口、链路执行、变量传递、独立链路、并行与漏斗。P05 登录、下单、查询、撤单和失败处理的整链验收保留 `NOT_RUN`。
+- FR05 还需补齐链路执行、变量传递、独立链路、并行与漏斗。P05 登录、下单、查询、撤单和失败处理的整链验收保留 `NOT_RUN`。
 
 ## 下一轮入口
 
-B03 后继产品入口是项目内的串行场景草稿编辑页。从同项目已发布 HTTP API 选择固定版本，支持重复添加和调整步骤顺序，调用固定版本 PUT 保存，刷新后用同一版本 GET 恢复并展示引用与摘要。
+B03 下一轮从 [`SerialHttpScenarioDraft`](../../apps/platform/src/pts_platform/http_spec/scenarios.py) 与[固定草稿 API 回归](../../tests/integration/test_http_draft_assets.py)开始，为串行步骤制定失败处理的数据契约及离线用例。
 
-P02 独立团队成员验收待参与人员与单独授权明确后开始。按[浏览器调试验收步骤](../specs/p02-browser-http-debug/spec.md#任务与验收)使用受控 Mock 和合成参数。从打开页面计时，到配置完成且可发送时停止，核验 V1.2 的 ≤60 秒要求。另报打开页面到结果出现的用时，并独立核对实际请求和断言。B03 UI、正式发布快照执行、真实目标与跨主机验证另行授权。
+P02 独立团队成员验收待参与人员与单独授权明确后开始。按[浏览器调试验收步骤](../specs/p02-browser-http-debug/spec.md#任务与验收)使用受控 Mock 和合成参数。从打开页面计时，到配置完成且可发送时停止，核验 V1.2 的 ≤60 秒要求。另报打开页面到结果出现的用时，并独立核对实际请求和断言。正式发布快照执行、真实目标与跨主机验证另行授权。
 
 指定非生产部署及授权目标确认后，在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据。按清单填写脱敏代号，用 `python3 scripts/runner-evidence-preflight.py <清单.json>` 预检，再复核证据并推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 整栈验收。[跨主机脱敏清单与离线预检](../specs/p15-p16-offline-evidence/spec.md) · [验收追踪](V1.2-traceability.md)
