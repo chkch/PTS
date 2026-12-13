@@ -5,6 +5,7 @@ import json
 import os
 import selectors
 import socket
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -382,4 +383,197 @@ def test_draft_controls_preserve_authorization_and_redact_denials(browser_page, 
     expect(source).to_have_value("")
     expect(save).to_be_disabled()
     assert SYNTHETIC not in page.locator("body").inner_text()
+    assert mock_verification(admin) == {"received": 0, "matched": 0, "mismatched": 0}
+
+
+def test_publish_selected_saved_version_only_after_confirmation(browser_page, setup, tmp_path):
+    from playwright.sync_api import expect
+
+    origin, mock_origin, admin = setup
+    page = browser_page
+    publish = page.get_by_role("button", name="发布固定版本")
+    confirm = page.get_by_label("已核对内容摘要")
+    assert publish.count() == 1
+
+    page.get_by_label("项目 ID").fill(PROJECT)
+    page.get_by_label("项目访问令牌").fill(EDITOR)
+    page.get_by_label("请求 ID").fill("selected")
+    version = page.get_by_label("固定版本")
+    source = page.get_by_label("URL 或 cURL")
+    read = page.get_by_role("button", name="读取固定版本")
+    save = page.get_by_role("button", name="保存草稿")
+    expect(publish).to_be_disabled()
+    first, second = "9007199254740993", "9007199254740994"
+    base = f"{origin}/api/v1/projects/{PROJECT}/apis/selected/versions"
+    path = f"{base}/{first}/publication"
+    target = f"{mock_origin}{TARGET_PATH}&token={SYNTHETIC}"
+
+    def save_version(number):
+        version.fill(number)
+        with page.expect_response(f"{base}/{number}") as saved:
+            save.click()
+        assert saved.value.status == 200
+        return saved.value.json()["content_sha256"]
+
+    def read_first():
+        version.fill(first)
+        with page.expect_response(f"{base}/{first}") as loaded:
+            read.click()
+        assert loaded.value.status == 200
+        assert loaded.value.json()["content_sha256"] == digest
+        expect(confirm).not_to_be_checked()
+        expect(publish).to_be_disabled()
+
+    source.fill(target)
+    page.get_by_role("button", name="导入").click()
+    digest = save_version(first)
+    expect(confirm).to_be_enabled()
+    expect(publish).to_be_disabled()
+    source.fill(mock_origin + TARGET_PATH)
+    page.get_by_role("button", name="导入").click()
+    next_digest = save_version(second)
+    assert next_digest != digest
+    read_first()
+    expect(page.locator("#publication-selection")).to_have_text(
+        f"所选草稿 · 项目 {PROJECT} · 请求 selected · 版本 {first} · {digest}"
+    )
+    confirm.check()
+    expect(publish).to_be_enabled()
+
+    for field, original, changed in [
+        (version, first, second),
+        (page.get_by_label("请求 ID"), "selected", "different"),
+        (page.get_by_label("项目 ID"), PROJECT, "other"),
+        (page.get_by_label("项目访问令牌"), EDITOR, VIEWER),
+        (source, "", f"{mock_origin}{TARGET_PATH}"),
+    ]:
+        field.fill(changed)
+        expect(publish).to_be_disabled()
+        field.fill(original)
+        expect(publish).to_be_disabled()
+        read_first()
+        confirm.check()
+
+    source.fill(f"{mock_origin}{TARGET_PATH}")
+    read_first()
+    confirm.check()
+    with page.expect_response(
+        f"{origin}/api/v1/projects/{PROJECT}/http-request-drafts"
+    ) as imported:
+        page.get_by_role("button", name="导入").click()
+    assert imported.value.status == 200
+    expect(publish).to_be_disabled()
+    read_first()
+
+    params = {"content_sha256": digest}
+    headers = {"Authorization": f"Bearer {EDITOR}"}
+    assert page.request.get(path, params=params, headers=headers).status == 404
+
+    confirm.check()
+    reference = dict(
+        project_id=PROJECT,
+        request_id="selected",
+        version=int(first),
+        content_sha256=digest,
+        status="published",
+    )
+    for _ in range(2):
+        with page.expect_response(path) as published:
+            publish.click()
+        response = published.value
+        assert response.request.method == "PUT"
+        assert response.request.post_data_json == params
+        assert response.status == 200
+        assert response.json() == reference
+        expect(page.get_by_role("status")).to_have_text(
+            f"已发布 · 项目 {PROJECT} · 请求 selected · 版本 {first} · {digest}"
+        )
+
+    assert page.request.get(path, params=params, headers=headers).json() == reference
+    assert (
+        page.request.get(
+            f"{base}/{second}/publication",
+            params={"content_sha256": next_digest},
+            headers=headers,
+        ).status
+        == 404
+    )
+    with sqlite3.connect(tmp_path / "datasets.sqlite") as database:
+        assert database.execute(
+            "SELECT project_id, request_id, version, content_sha256, content "
+            "FROM http_api_publications"
+        ).fetchall() == [(PROJECT, "selected", first, digest, b"")]
+    assert target not in page.locator("body").inner_text()
+    assert SYNTHETIC not in page.locator("body").inner_text()
+    assert mock_verification(admin) == {"received": 0, "matched": 0, "mismatched": 0}
+
+
+def test_publication_denials_require_rechecking_the_saved_digest(browser_page, setup, tmp_path):
+    from playwright.sync_api import expect
+
+    origin, mock_origin, admin = setup
+    page = browser_page
+    publish = page.get_by_role("button", name="发布固定版本")
+    confirm = page.get_by_label("已核对内容摘要")
+    assert publish.count() == 1
+
+    page.get_by_label("项目 ID").fill(PROJECT)
+    page.get_by_label("项目访问令牌").fill(EDITOR)
+    page.get_by_label("请求 ID").fill("publish-denials")
+    page.get_by_label("URL 或 cURL").fill(mock_origin + TARGET_PATH)
+    page.get_by_role("button", name="导入").click()
+    base = f"{origin}/api/v1/projects/{PROJECT}/apis/publish-denials/versions/1"
+    path = f"{base}/publication"
+    with page.expect_response(base) as saved:
+        page.get_by_role("button", name="保存草稿").click()
+    assert saved.value.status == 200
+    digest = saved.value.json()["content_sha256"]
+
+    wrong_digest = "0" * 64 if digest != "0" * 64 else "1" * 64
+    for overrides, status, code, message in [
+        (
+            {"post_data": json.dumps({"content_sha256": wrong_digest})},
+            409,
+            "HTTP_REQUEST_DRAFT_REF_MISMATCH",
+            "草稿摘要不匹配。请重新读取固定版本并核对摘要。",
+        ),
+        (
+            {"headers": {"authorization": f"Bearer {VIEWER}", "content-type": "application/json"}},
+            403,
+            "PERMISSION_DENIED",
+            "当前凭据没有此项目的编辑权限。",
+        ),
+        (
+            {"url": path.replace(f"/projects/{PROJECT}/", "/projects/other/")},
+            403,
+            "PERMISSION_DENIED",
+            "当前凭据没有此项目的编辑权限。",
+        ),
+    ]:
+        # Forward to the real control plane with the rejected digest, role or project.
+        def send_rejected_publication(route, *, overrides=overrides):
+            response = route.fetch(**overrides)
+            route.fulfill(response=response)
+
+        page.route(path, send_rejected_publication, times=1)
+        confirm.check()
+        with page.expect_response(path) as rejected:
+            publish.click()
+        assert rejected.value.status == status
+        assert rejected.value.json()["detail"]["code"] == code
+        expect(page.get_by_role("status")).to_have_text(message)
+        expect(publish).to_be_disabled()
+        expect(confirm).not_to_be_checked()
+        with page.expect_response(base) as loaded:
+            page.get_by_role("button", name="读取固定版本").click()
+        assert loaded.value.status == 200
+
+    assert (
+        page.request.get(
+            path, params={"content_sha256": digest}, headers={"Authorization": f"Bearer {EDITOR}"}
+        ).status
+        == 404
+    )
+    with sqlite3.connect(tmp_path / "datasets.sqlite") as database:
+        assert database.execute("SELECT COUNT(*) FROM http_api_publications").fetchone() == (0,)
     assert mock_verification(admin) == {"received": 0, "matched": 0, "mismatched": 0}
