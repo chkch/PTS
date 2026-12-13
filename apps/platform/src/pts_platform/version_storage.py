@@ -17,6 +17,12 @@ class VersionTable(Enum):
     # All SQL identifiers come from these fixed layouts, never from an asset key.
     DATASET = ("dataset_versions", "parameter_dataset_versions", "dataset_id", "metadata")
     HTTP_DRAFT = ("http_draft_versions", "http_draft_versions", "request_id", "content_sha256")
+    HTTP_PUBLICATION = (
+        "http_api_publications",
+        "http_api_publications",
+        "request_id",
+        "content_sha256",
+    )
 
 
 class VersionRows(Protocol):
