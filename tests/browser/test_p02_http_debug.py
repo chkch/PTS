@@ -259,6 +259,7 @@ def test_save_retry_conflict_and_read_original_version_after_refresh(browser_pag
     page = browser_page
     request_id = "fixed-request"
     first_version = "9007199254740993"
+    next_version = "9007199254740994"
     target = mock_origin + TARGET_PATH
     result = page.get_by_role("status")
     assert page.get_by_role("button", name="保存草稿").count() == 1
@@ -303,8 +304,9 @@ def test_save_retry_conflict_and_read_original_version_after_refresh(browser_pag
     updated = import_source(f"""curl '{target}' --json '{{"value":"{SYNTHETIC}"}}'""")
     save(first_version, 409)
     expect(result).to_contain_text("草稿版本冲突")
-    second = save("2", 200)
-    expect(result).to_contain_text("已保存草稿 · 版本 2 · POST")
+    second = save(next_version, 200)
+    assert second["version"] == int(next_version)
+    expect(result).to_contain_text(f"已保存草稿 · 版本 {next_version} · POST")
     assert second["draft"] == updated
     assert second["content_sha256"] != first["content_sha256"]
     assert mock_verification(admin)["received"] == 0
