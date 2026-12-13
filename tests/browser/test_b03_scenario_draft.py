@@ -181,7 +181,9 @@ def test_reorder_save_and_restore_exact_fixed_version(scenario_browser):
     stored = saved.value.json()
     assert json.loads(saved.value.request.post_data) == {"mode": "serial", "steps": expected_steps}
     assert stored["version"] == int(VERSION)
-    assert stored["draft"]["steps"] == expected_steps
+    assert stored["draft"]["steps"] == [
+        {**step, "on_failure": "stop_transaction"} for step in expected_steps
+    ]
     assert saved.value.headers["cache-control"] == "no-store"
     status = page.get_by_role("status")
     expect(status).to_have_text(f"已保存草稿 · 版本 {VERSION} · {stored['content_sha256']}")
