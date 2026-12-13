@@ -45,3 +45,17 @@ PTS_TEST_CHROMIUM=/absolute/path/to/chromium \
   uv run --locked --with playwright==1.66.0 --with uvicorn==0.56.0 \
   pytest -q tests/browser/test_b03_scenario_draft.py
 ```
+
+## 固定草稿离线快照
+
+`GET /api/v1/projects/{project_id}/http-scenario-drafts/{scenario_id}/versions/{version}/snapshot?content_sha256=<摘要>` 沿用草稿固定版本读取的项目编辑权限、场景标识和版本约束。认证及授权先于路径、摘要校验和资产查询。必须提供一个小写十六进制 SHA-256 草稿摘要。摘要缺失、重复或格式非法返回 422 / `HTTP_SCENARIO_DRAFT_INVALID`，与固定草稿记录不符返回 409 / `HTTP_SCENARIO_DRAFT_REF_MISMATCH`。缺失、损坏或不可用的草稿沿用固定版本读取错误。
+
+服务端读取并核验该草稿版本，通过 B02 已发布 HTTP API 快照入口所用的存储方法，按原顺序逐步核验项目、请求、固定版本和发布摘要。重复步骤逐项保留。任一步失败时返回首个错误，沿用 B02 的固定错误码，不返回部分结果。
+
+成功返回 200、`Cache-Control: no-store` 及 `schema_version: 1`、`payload`、`digest`。`payload` 包含 `project_id`、`scenario_id`、`version`、草稿 `content_sha256`、`mode: serial` 和有序 `steps`。每一步包含 `on_failure` 和完整的 B02 `snapshot`，其 `payload.publication` 记录固定 API 引用。外层 `digest` 为规范化 `payload` JSON 的 SHA-256，覆盖草稿身份、原摘要、步骤顺序、重复项、逐步发布快照和失败策略。历史草稿补齐默认失败策略后生成快照，并保留历史正文的摘要。新版草稿或 API 发布不改变旧快照。
+
+快照按需生成，存储只读。逐步快照保留固定密钥引用，生成过程不查找密钥、不准备运行时请求、不解析目标或建连。整链执行、调度和发布场景留待后续切片。
+
+### 快照验收
+
+通过实际控制面工厂、临时 SQLite 和隔离 PostgreSQL schema 验证。使用合成草稿和发布资产，覆盖重复步骤、原顺序、固定 API 版本及摘要、失败策略、历史草稿摘要、场景身份与快照摘要绑定。发布新版 API、保存新版草稿并重建控制面后，旧快照逐字节相同。验证匿名、只读、跨项目、无效或不符摘要、损坏草稿、跨项目步骤、未发布版本、发布摘要冲突和发布记录损坏。探针拦截目标 DNS 与连接，并复查离线读取未改动版本记录。

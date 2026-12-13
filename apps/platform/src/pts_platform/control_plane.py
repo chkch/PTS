@@ -51,6 +51,7 @@ from pts_platform.http_spec.scenarios import (
     HttpScenarioDraftVersionError,
     HttpScenarioDraftVersionStore,
     SerialHttpScenarioDraft,
+    SerialHttpScenarioSnapshot,
     validate_serial_http_scenario,
 )
 from pts_platform.leases import LeaseError
@@ -96,6 +97,7 @@ _HTTP_VERSION_ERRORS = {
     "HTTP_SCENARIO_DRAFT_INVALID": 422,
     "HTTP_SCENARIO_DRAFT_VERSION_NOT_FOUND": 404,
     "HTTP_SCENARIO_DRAFT_VERSION_CONFLICT": 409,
+    "HTTP_SCENARIO_DRAFT_REF_MISMATCH": 409,
     "HTTP_SCENARIO_DRAFT_VERSION_CORRUPT": 500,
     "HTTP_SCENARIO_DRAFT_STORAGE_UNAVAILABLE": 503,
 }
@@ -493,7 +495,7 @@ def create_control_plane(
             response.headers["Cache-Control"] = "no-store"
             return reference
 
-        publication_query = {
+        content_checksum_query = {
             "parameters": [
                 {
                     "name": "content_sha256",
@@ -508,14 +510,13 @@ def create_control_plane(
 
         def publication_checksum(request: Request) -> str:
             try:
-                (checksum,) = request.query_params.getlist("content_sha256")
-                return HttpDraftPublication(content_sha256=checksum).content_sha256
+                return _http_content_checksum(request)
             except ValueError:
                 raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_PUBLICATION_INVALID") from None
 
         PublicationChecksum = Annotated[str, Depends(publication_checksum)]
 
-        @app.get(publication_path, openapi_extra=publication_query)
+        @app.get(publication_path, openapi_extra=content_checksum_query)
         async def resolve_http_publication(
             response: Response, key: DraftVersionKey, checksum: PublicationChecksum
         ) -> HttpPublishedVersion:
@@ -523,7 +524,7 @@ def create_control_plane(
             response.headers["Cache-Control"] = "no-store"
             return resolved
 
-        @app.get(f"{publication_path}/snapshot", openapi_extra=publication_query)
+        @app.get(f"{publication_path}/snapshot", openapi_extra=content_checksum_query)
         async def snapshot_http_publication(
             response: Response, key: DraftVersionKey, checksum: PublicationChecksum
         ) -> PublishedSnapshot:
@@ -595,6 +596,18 @@ def create_control_plane(
                 saved = await run_in_threadpool(scenario_versions.read, *key)
                 response.headers["Cache-Control"] = "no-store"
                 return saved
+
+            @app.get(f"{scenario_version_path}/snapshot", openapi_extra=content_checksum_query)
+            async def snapshot_http_scenario_draft(
+                request: Request, response: Response, key: ScenarioVersionKey
+            ) -> SerialHttpScenarioSnapshot:
+                try:
+                    checksum = _http_content_checksum(request)
+                except ValueError:
+                    raise HttpScenarioDraftVersionError("HTTP_SCENARIO_DRAFT_INVALID") from None
+                snapshot = await run_in_threadpool(scenario_versions.snapshot, *key, checksum)
+                response.headers["Cache-Control"] = "no-store"
+                return snapshot
 
     @app.post(
         "/api/v1/projects/{project_id}/http-request-debug",
@@ -699,6 +712,11 @@ def create_control_plane(
         return Response(status_code=204)
 
     return app
+
+
+def _http_content_checksum(request: Request) -> str:
+    (checksum,) = request.query_params.getlist("content_sha256")
+    return HttpDraftPublication(content_sha256=checksum).content_sha256
 
 
 def _http_version_key(project_id: str, asset_id: str, version: str) -> tuple[str, str, int]:

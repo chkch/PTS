@@ -19,6 +19,7 @@ from psycopg.conninfo import make_conninfo
 from pts_platform.control_plane import app_from_environment
 from pts_platform.http_spec.assets import PublishedSnapshot
 from pts_platform.http_spec.models import Snapshot
+from pts_platform.http_spec.scenarios import SerialHttpScenarioSnapshot
 from pts_platform.version_storage import PostgresVersionRows, SQLiteVersionRows, VersionTable
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -563,7 +564,7 @@ async def _scenario_asset(api, request_id, version, *, project="p1", publish=Tru
 @pytest.fixture
 def forbid_target_connections(monkeypatch):
     def unexpected_connection(*args, **kwargs):
-        pytest.fail("scenario validation attempted a target connection")
+        pytest.fail("offline scenario operation attempted a target connection")
 
     monkeypatch.setattr(socket, "getaddrinfo", unexpected_connection)
     monkeypatch.setattr(socket.socket, "connect", unexpected_connection)
@@ -874,3 +875,190 @@ async def test_serial_scenario_concurrent_saves_preserve_one_complete_version(
         assert db.execute("SELECT COUNT(*) FROM http_scenario_draft_versions").fetchone() == (1,)
         assert db.execute("SELECT COUNT(*) FROM http_draft_versions").fetchone() == (2,)
         assert db.execute("SELECT COUNT(*) FROM http_api_publications").fetchone() == (2,)
+
+
+async def test_serial_scenario_snapshot_binds_steps_and_draft_version(
+    storage, forbid_target_connections
+):
+    version = 10**127
+    url = f"{SCENARIO_VERSION}/{version}"
+    async with client() as api:
+        first = await _scenario_asset(api, "create", 1)
+        second = await _scenario_asset(api, "query", 1)
+        draft = {"mode": "serial", "steps": [second, first, second]}
+        saved = await api.put(url, headers=AUTH, json=draft)
+        assert saved.status_code == 200
+        digest = {"content_sha256": saved.json()["content_sha256"]}
+        response = await api.get(f"{url}/snapshot", headers=AUTH, params=digest)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        result = response.json()
+        payload = result["payload"]
+        expected = []
+        for ref in (second, first, second):
+            request_id = ref["request_id"]
+            step = await api.get(
+                f"{PROJECT}/apis/{request_id}/versions/1/publication/snapshot",
+                headers=AUTH,
+                params={"content_sha256": ref["content_sha256"]},
+            )
+            assert step.status_code == 200
+            assert step.json()["payload"]["publication"] == ref
+            expected.append({"on_failure": "stop_transaction", "snapshot": step.json()})
+        assert payload == {
+            "project_id": "p1",
+            "scenario_id": "checkout",
+            "version": version,
+            **digest,
+            "mode": "serial",
+            "steps": expected,
+        }
+        assert result["schema_version"] == 1
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        assert result["digest"] == hashlib.sha256(encoded.encode()).hexdigest()
+        assert (
+            SerialHttpScenarioSnapshot.model_validate_json(response.content).digest
+            == result["digest"]
+        )
+        reordered = {**payload, "steps": [expected[1], expected[0], expected[2]]}
+        for tampered in (reordered, {**payload, "scenario_id": "returns"}):
+            with pytest.raises(ValueError, match="scenario snapshot digest mismatch"):
+                SerialHttpScenarioSnapshot.model_validate({**result, "payload": tampered})
+
+        for other_url in (
+            f"{SCENARIO_VERSION}/{version + 1}",
+            url.replace("/checkout/", "/returns/"),
+        ):
+            same = await api.put(other_url, headers=AUTH, json=draft)
+            assert same.status_code == 200
+            assert same.json()["content_sha256"] == digest["content_sha256"]
+            snapshot = await api.get(f"{other_url}/snapshot", headers=AUTH, params=digest)
+            assert snapshot.status_code == 200
+            assert snapshot.json()["digest"] != result["digest"]
+
+        newer = await _scenario_asset(api, "create", 2)
+        new_draft = {"mode": "serial", "steps": [newer, second, second]}
+        updated = await api.put(f"{SCENARIO_VERSION}/{version + 2}", headers=AUTH, json=new_draft)
+        assert updated.status_code == 200
+        assert updated.json()["content_sha256"] != digest["content_sha256"]
+
+    version_rows = SQLiteVersionRows if isinstance(storage, Path) else PostgresVersionRows
+    drafts = version_rows(storage, VersionTable.HTTP_SCENARIO_DRAFT)
+    legacy_key = ("p1", "checkout", "1")
+    legacy_body = json.dumps(draft, sort_keys=True, separators=(",", ":")).encode()
+    legacy_digest = hashlib.sha256(legacy_body).hexdigest()
+    assert drafts.insert(legacy_key, (legacy_digest, legacy_body)) is None
+    async with client() as restarted:
+        old = await restarted.get(f"{url}/snapshot", headers=AUTH, params=digest)
+        assert old.content == response.content
+        legacy = await restarted.get(
+            f"{SCENARIO_VERSION}/1/snapshot",
+            headers=AUTH,
+            params={"content_sha256": legacy_digest},
+        )
+        assert legacy.status_code == 200
+        assert legacy.json()["payload"] == {
+            **payload,
+            "version": 1,
+            "content_sha256": legacy_digest,
+        }
+    assert drafts.select(legacy_key) == (legacy_digest, legacy_body)
+
+
+async def test_serial_scenario_snapshot_rejects_unauthorized_and_invalid_digest(
+    storage, forbid_target_connections
+):
+    url = f"{SCENARIO_VERSION}/1"
+    async with client() as api:
+        ref = await _scenario_asset(api, "create", 1)
+        saved = await api.put(url, headers=AUTH, json={"mode": "serial", "steps": [ref]})
+        assert saved.status_code == 200
+        digest = {"content_sha256": saved.json()["content_sha256"]}
+        snapshot_url = f"{url}/snapshot"
+        for headers, status, code in (
+            ({}, 401, "AUTHENTICATION_REQUIRED"),
+            ({"Authorization": f"Bearer {VIEWER}"}, 403, "PERMISSION_DENIED"),
+            (OTHER_AUTH, 403, "PERMISSION_DENIED"),
+        ):
+            denied = await api.get(snapshot_url, headers=headers)
+            assert denied.status_code == status
+            assert denied.json() == {"detail": {"code": code}}
+        for params in ({}, {"content_sha256": "private-marker"}, list(digest.items()) * 2):
+            invalid = await api.get(snapshot_url, headers=AUTH, params=params)
+            assert invalid.status_code == 422
+            assert invalid.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_INVALID"}}
+
+        wrong = await api.get(snapshot_url, headers=AUTH, params={"content_sha256": "0" * 64})
+        assert wrong.status_code == 409
+        assert wrong.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_REF_MISMATCH"}}
+        malformed = await api.get(f"{SCENARIO_VERSION}/01/snapshot", headers=AUTH, params=digest)
+        assert malformed.status_code == 422
+        assert malformed.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_INVALID"}}
+        for missing_url, headers in (
+            (snapshot_url.replace("/p1/", "/p2/"), OTHER_AUTH),
+            (f"{SCENARIO_VERSION}/2/snapshot", AUTH),
+        ):
+            missing = await api.get(missing_url, headers=headers, params=digest)
+            assert missing.status_code == 404
+            assert missing.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_VERSION_NOT_FOUND"}}
+
+
+@pytest.mark.parametrize(
+    ("problem", "status", "code"),
+    [
+        ("draft-digest", 500, "HTTP_SCENARIO_DRAFT_VERSION_CORRUPT"),
+        ("cross-project", 500, "HTTP_SCENARIO_DRAFT_VERSION_CORRUPT"),
+        ("unpublished", 404, "HTTP_REQUEST_DRAFT_PUBLICATION_NOT_FOUND"),
+        ("step-digest", 409, "HTTP_REQUEST_DRAFT_REF_MISMATCH"),
+        ("publication-corrupt", 500, "HTTP_REQUEST_DRAFT_VERSION_CORRUPT"),
+    ],
+)
+async def test_serial_scenario_snapshot_rejects_abnormal_references_without_writes(
+    storage, forbid_target_connections, problem, status, code
+):
+    async with client() as api:
+        valid = await _scenario_asset(api, "create", 1)
+        abnormal = await _scenario_asset(
+            api,
+            "query",
+            1,
+            project="p2" if problem == "cross-project" else "p1",
+            publish=problem != "unpublished",
+        )
+        if problem == "step-digest":
+            abnormal["content_sha256"] = "0" * 64
+        draft = {"mode": "serial", "steps": [valid, abnormal]}
+        body = json.dumps(draft, sort_keys=True, separators=(",", ":")).encode()
+        digest = "0" * 64 if problem == "draft-digest" else hashlib.sha256(body).hexdigest()
+        version_rows = SQLiteVersionRows if isinstance(storage, Path) else PostgresVersionRows
+        drafts = version_rows(storage, VersionTable.HTTP_SCENARIO_DRAFT)
+        key = ("p1", "checkout", "1")
+        assert drafts.insert(key, (digest, body)) is None
+
+        connect = sqlite3.connect if isinstance(storage, Path) else psycopg.connect
+        if problem == "publication-corrupt":
+            with connect(storage) as db:
+                db.execute(
+                    "UPDATE http_api_publications SET content = 'bad' WHERE request_id = 'query'"
+                )
+
+        def stored_versions():
+            with connect(storage) as db:
+                return [
+                    db.execute(
+                        f"SELECT * FROM {table} ORDER BY project_id, {id_column}, version"
+                    ).fetchall()
+                    for table, id_column in (
+                        ("http_scenario_draft_versions", "scenario_id"),
+                        ("http_draft_versions", "request_id"),
+                        ("http_api_publications", "request_id"),
+                    )
+                ]
+
+        before = stored_versions()
+        response = await api.get(
+            f"{SCENARIO_VERSION}/1/snapshot", headers=AUTH, params={"content_sha256": digest}
+        )
+        assert response.status_code == status
+        assert response.json() == {"detail": {"code": code}}
+        assert stored_versions() == before
