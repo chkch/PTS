@@ -9,7 +9,16 @@ from types import MappingProxyType
 from typing import Annotated, Literal, Self
 
 import psycopg
-from pydantic import Field, JsonValue, StrictStr, model_validator
+from pydantic import (
+    Field,
+    JsonValue,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 from pts_platform.version_storage import VersionKey, VersionRow, VersionRows
 
@@ -44,6 +53,27 @@ _TXN_PREFIX = "${txn."
 _OBJECT_SELECTOR = re.compile(rf"\$\.(?:{_VARIABLE_NAME}\.)*{_VARIABLE_NAME}")
 
 
+class SerialHttpBodyAssertion(Contract):
+    path: StrictStr
+    equals: (
+        StrictStr | StrictBool | StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)]
+    ) = Field(repr=False)
+
+    @field_validator("path")
+    @classmethod
+    def check_path(cls, path: str) -> str:
+        if _OBJECT_SELECTOR.fullmatch(path) is None:
+            raise ValueError("body assertion requires a fixed JSON object path")
+        return path
+
+    @field_validator("equals")
+    @classmethod
+    def check_text(cls, value: str | bool | int | float) -> str | bool | int | float:
+        if isinstance(value, str):
+            value.encode("utf-8")
+        return value
+
+
 def _check_query_bindings(bindings: Mapping[str, str], parameters: Mapping[str, object]) -> None:
     if (
         bindings.keys() != parameters.keys()
@@ -67,6 +97,18 @@ class SerialHttpScenarioStepOptions(Contract):
     expected_status: OptionalExpectedHttpStatus = Field(
         default=None, validate_default=False, exclude_if=lambda status: status is None
     )
+    body_assertion: SerialHttpBodyAssertion | None = Field(
+        default=None, validate_default=False, exclude_if=lambda assertion: assertion is None
+    )
+
+    @field_validator(
+        "body_assertion", mode="before", json_schema_input_type=SerialHttpBodyAssertion
+    )
+    @classmethod
+    def check_body_assertion(cls, assertion: object) -> object:
+        if assertion is None:
+            raise ValueError("body assertion must be an object")
+        return assertion
 
     @model_validator(mode="after")
     def check_query_bindings(self) -> Self:
@@ -190,13 +232,18 @@ def prepare_serial_http_request(
     return prepare_request(step.snapshot, {}, query_values=query_values)
 
 
+def _object_path_value(value: JsonValue, selector: str) -> JsonValue:
+    for key in selector[2:].split("."):
+        if not isinstance(value, dict):
+            return None
+        value = value.get(key)
+    return value
+
+
 def _extract_value(value: JsonValue, selector: str) -> JsonValue:
     if _OBJECT_SELECTOR.fullmatch(selector) is None:
         raise PreparationError("SERIAL_EXTRACT_SELECTOR_UNSUPPORTED")
-    for key in selector[2:].split("."):
-        if not isinstance(value, dict) or key not in value:
-            raise PreparationError("SERIAL_VARIABLE_MISSING")
-        value = value[key]
+    value = _object_path_value(value, selector)
     if value is None:
         raise PreparationError("SERIAL_VARIABLE_MISSING")
     return value
@@ -222,11 +269,18 @@ def prepare_next_serial_step(
         ):
             # The snapshot contract permits only stop_transaction.
             raise PreparationError("SERIAL_STEP_FAILED")
-        if step.extract:
+        assertion = step.body_assertion
+        if assertion is not None or step.extract:
             try:
                 body = strict_json((response.body or b"").decode("utf-8"))
             except (ValueError, RecursionError):
+                if assertion is not None:
+                    raise PreparationError("SERIAL_STEP_FAILED") from None
                 raise PreparationError("SERIAL_EXTRACT_BODY_INVALID") from None
+            if assertion is not None:
+                actual = _object_path_value(body, assertion.path)
+                if type(actual) is not type(assertion.equals) or actual != assertion.equals:
+                    raise PreparationError("SERIAL_STEP_FAILED")
             for name, selector in step.extract.items():
                 transaction[name] = _extract_value(body, selector)
 
@@ -271,6 +325,7 @@ def validate_serial_http_scenario(
                         "variables",
                         "query_bindings",
                         "expected_status",
+                        "body_assertion",
                     }
                 ),
             )
@@ -296,8 +351,8 @@ class HttpScenarioDraftVersionStore:
             raise HttpScenarioDraftVersionError("HTTP_SCENARIO_DRAFT_STORAGE_UNAVAILABLE") from None
         if existing is not None and existing != (digest, content):
             saved = self._decode(key, version, existing)
-            # Legacy rows omit the policy. Compare after applying defaults and retain their digest.
-            if saved.draft == valid:
+            # Apply legacy defaults while preserving JSON types in the comparison.
+            if canonical(saved.draft.model_dump(mode="json")).encode() == content:
                 return saved
             raise HttpScenarioDraftVersionError("HTTP_SCENARIO_DRAFT_VERSION_CONFLICT")
         return HttpScenarioDraftVersion(
@@ -333,6 +388,7 @@ class HttpScenarioDraftVersionStore:
                         "variables",
                         "query_bindings",
                         "expected_status",
+                        "body_assertion",
                     }
                 ),
                 snapshot=self._assets.snapshot_published(
