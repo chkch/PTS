@@ -22,6 +22,8 @@ type RunnerGateway struct {
 	lookup     func(context.Context, string, string) ([]netip.Addr, error)
 	connection *grpc.ClientConn
 	client     runnerpb.RunnerGatewayClient
+	// Set only by the same-host integration test before opening a session.
+	publishedLoopback *publishedLoopbackTest
 }
 
 func NewRunnerGateway(
@@ -250,7 +252,12 @@ func (g *RunnerGateway) followCommands(
 		}
 		if command.GetFormalPlan() != nil {
 			if receiptTest != nil {
-				err = handleDatasetCommand(session, command, receiptTest.validate)
+				err = handleDatasetCommand(session, command, func(ctx context.Context, command *runnerpb.RunnerCommand) error {
+					if err := receiptTest.validate(ctx, command); err != nil || handlePlan == nil {
+						return err
+					}
+					return handlePlan(ctx, command)
+				})
 			} else if handlePlan != nil {
 				err = handleDatasetCommand(session, command, handlePlan)
 			} else {

@@ -30,6 +30,7 @@ func TestFormalPlanDeploymentRunner(t *testing.T) {
 	var config struct {
 		Gateway, ServerCA, Certificate, Key, Root, Origin, Endpoint, Result string
 		Python                                                              string
+		PublishedCommand, PublishedFence                                    int64
 	}
 	content, err := os.ReadFile(configPath)
 	if err != nil {
@@ -49,6 +50,12 @@ func TestFormalPlanDeploymentRunner(t *testing.T) {
 	pair, err := tls.LoadX509KeyPair(config.Certificate, config.Key)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if strings.HasPrefix(config.Result, "published_") {
+		address, err := netip.ParseAddrPort(config.Gateway)
+		if err != nil || address.Addr() != netip.AddrFrom4([4]byte{127, 0, 0, 1}) {
+			t.Fatal("published workload test requires an IPv4 loopback Gateway")
+		}
 	}
 	gateway, err := NewRunnerGateway(config.Gateway, "localhost", roots, pair)
 	if err != nil {
@@ -73,6 +80,34 @@ func TestFormalPlanDeploymentRunner(t *testing.T) {
 		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 	}
 	switch config.Result {
+	case "published_success", "published_revoked", "published_default", "published_invalid":
+		preparer, err := NewPlanPreparer(config.Python)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if config.Result == "published_default" {
+			bounded, stop := context.WithTimeout(ctx, 2*time.Second)
+			defer stop()
+			ctx = bounded
+		} else {
+			gateway.publishedLoopback = &publishedLoopbackTest{
+				receipt:   PublishedReceiptTestConfig{NodeID: "n", AgentVersion: "test", Python: config.Python},
+				endpoint:  netip.MustParseAddrPort(config.Endpoint),
+				commandID: config.PublishedCommand, fence: config.PublishedFence,
+			}
+		}
+		err = gateway.FollowPreparedPlans(ctx, local, registration, targets, preparer)
+		var want error = context.Canceled
+		switch config.Result {
+		case "published_default":
+			want = context.DeadlineExceeded
+		case "published_invalid":
+			want = ErrInvalid
+		}
+		if !errors.Is(err, want) {
+			t.Fatalf("published workload session: got %v, want %v", err, want)
+		}
+		return
 	case "paused_deadline", "paused_disconnect", "lifecycle", "stop_pending", "workload_failure", "deadline", "disconnect", "restart":
 		preparer, err := NewPlanPreparer(config.Python)
 		if err != nil {

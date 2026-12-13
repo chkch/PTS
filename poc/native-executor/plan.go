@@ -24,16 +24,17 @@ func (g *RunnerGateway) FollowPlanCommands(
 	if len(targets) == 0 || handle == nil {
 		return ErrInvalid
 	}
-	authorize := func(ctx context.Context, request *runnerpb.AuthorizeConnectionRequest) error {
-		bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		_, err := g.client.AuthorizeConnection(bounded, request)
-		return err
-	}
 	return g.followCommands(ctx, local, registration, nil,
 		func(ctx context.Context, command *runnerpb.RunnerCommand) error {
-			return handleFormalCommand(ctx, local, command, targets, authorize, handle)
+			return handleFormalCommand(ctx, local, command, targets, g.authorizeConnection, handle)
 		}, nil)
+}
+
+func (g *RunnerGateway) authorizeConnection(ctx context.Context, request *runnerpb.AuthorizeConnectionRequest) error {
+	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err := g.client.AuthorizeConnection(bounded, request)
+	return err
 }
 
 func handleFormalCommand(
@@ -47,12 +48,20 @@ func handleFormalCommand(
 	if err != nil || published || !datasetDigest.MatchString(plan.GetPlanSha256()) {
 		return ErrInvalid
 	}
+	return runFormalCommand(ctx, local, command, targets[plan.GetTargetOrigin()], authorize, handle)
+}
+
+func runFormalCommand(
+	ctx context.Context, local *Executor, command *runnerpb.RunnerCommand, endpoints []netip.AddrPort,
+	authorize func(context.Context, *runnerpb.AuthorizeConnectionRequest) error,
+	handle func(context.Context, *runnerpb.RunnerCommand, *TargetClient) error,
+) error {
+	plan := command.GetFormalPlan()
 	request := &runnerpb.AuthorizeConnectionRequest{
 		CommandId: command.GetCommandId(), FencingToken: command.GetLease().GetFencingToken(),
 		PlanSha256: plan.GetPlanSha256(),
 	}
-	origin := plan.GetTargetOrigin()
-	target, err := NewTargetClient(origin, targets[origin], func(ctx context.Context) error {
+	target, err := NewTargetClient(plan.GetTargetOrigin(), endpoints, func(ctx context.Context) error {
 		return authorize(ctx, request)
 	})
 	if err != nil {

@@ -973,7 +973,7 @@ def formal_submission(dsn, *, url="https://Shop.example:443/v1", render=False):
     return submission, approval
 
 
-def reserve_formal(dsn, ledger, submission, *, attempt=1, accounts=None):
+def reserve_formal(dsn, ledger, submission, *, attempt=1, accounts=None, rows=2):
     return reserve_dataset_plan(
         PostgresDatasetVersionStore(dsn),
         ledger,
@@ -983,7 +983,7 @@ def reserve_formal(dsn, ledger, submission, *, attempt=1, accounts=None):
         node_id="n",
         resources=Resources(cpu_millicores=1, memory_bytes=1),
         ttl_seconds=30,
-        rows=2,
+        rows=rows,
         accounts=accounts,
     )
 
@@ -1690,6 +1690,268 @@ def formal_runner_binary(tmp_path_factory):
         timeout=120,
     )
     return binary
+
+
+@pytest.fixture(scope="module")
+def published_mock_binary(formal_runner_binary):
+    binary = formal_runner_binary.with_name("mock-http")
+    subprocess.run(
+        [os.environ["PTS_TEST_GO"], "build", "-o", str(binary), "./cmd/mock-http"],
+        cwd=ROOT / "poc/mock-services/http",
+        check=True,
+        timeout=120,
+    )
+    return binary
+
+
+@pytest.mark.parametrize(
+    "case", ["success", "default", "wrong_origin", "two_rows", "secret", "revoked"]
+)
+def test_published_snapshot_follow_prepared_plans(
+    scheduler_db, tmp_path, formal_runner_binary, published_mock_binary, monkeypatch, case
+):
+    import ssl
+    from urllib.parse import urlsplit
+
+    from pts_platform.engines.batch import fixture_wire_digest
+    from pts_platform.runner_gateway import create_server
+    from runner_deployment import eventually
+    from runner_tls import certificates
+
+    with subprocess.Popen([str(published_mock_binary)], stdout=subprocess.PIPE, text=True) as mock:
+        try:
+            mock_address = json.loads(mock.stdout.readline())["address"]
+            endpoint = urlsplit(mock_address)
+            assert endpoint.hostname == "127.0.0.1" and endpoint.port
+            origin = f"http://published-mock.example.test:{endpoint.port}"
+            target_origin = (
+                f"http://wrong-mock.example.test:{endpoint.port}"
+                if case == "wrong_origin"
+                else origin
+            )
+            dsn = scheduler_db
+            drafts = HttpDraftVersionStore(
+                PostgresVersionRows(dsn, VersionTable.HTTP_DRAFT),
+                PostgresVersionRows(dsn, VersionTable.HTTP_PUBLICATION),
+            )
+            draft = HttpRequestDraft.model_validate(
+                {
+                    "spec": {
+                        "project_id": "p1",
+                        "request_id": "orders",
+                        "method": "POST",
+                        "path": "/v1/verify/old-version",
+                        "query": [{"name": "namespace", "value": "published-loopback"}],
+                        "body_json": '{"account":"synthetic"}',
+                    },
+                    "config": {
+                        "base_url": target_origin,
+                        "headers": [{"name": "content-type", "value": "application/json"}]
+                        + (
+                            [
+                                {
+                                    "name": "Authorization",
+                                    "value": {"secret_id": "synthetic", "version": 1},
+                                }
+                            ]
+                            if case == "secret"
+                            else []
+                        ),
+                    },
+                }
+            )
+            saved = drafts.save("p1", "orders", 1, draft)
+            publication = drafts.publish("p1", "orders", 1, saved.content_sha256)
+            legacy, _ = formal_submission(dsn)
+            submission = DatasetExecutionAdmissionRequest.model_validate(
+                {
+                    "environment": "SIT",
+                    "plan": {
+                        "publication": publication.model_dump(mode="json"),
+                        "dataset": legacy.plan.dataset.model_dump(mode="json"),
+                    },
+                }
+            )
+            snapshot = drafts.snapshot_published("p1", "orders", 1, saved.content_sha256)
+            digest = checksum(
+                {
+                    "schema_version": 1,
+                    "snapshot": snapshot.model_dump(mode="json"),
+                    "dataset": submission.plan.dataset.model_dump(mode="json"),
+                }
+            )
+            membership = PostgresProjectMembership(dsn)
+            membership.replace_execution_approvals(
+                "p1",
+                (
+                    ExecutionApproval(
+                        project_id="p1",
+                        environment="SIT",
+                        plan_sha256=digest,
+                        target_origins=(target_origin,),
+                    ),
+                ),
+            )
+            store = PostgresLeaseStore(dsn, execution_members=lambda: {"qa": {"p1": "operator"}})
+            lease = reserve_formal(
+                dsn, store, submission, rows=2 if case == "two_rows" else 1
+            ).lease
+            assert store.deliver_runner_command() == "delivered"
+            store.register_runner(
+                RunnerRegistration(node_id="n", node_name="n", agent_version="test")
+            )
+            (staged,) = store.list_staged_plan_commands("n", include_published=True)
+
+            later = draft.model_dump(mode="json")
+            later["spec"]["path"] = "/v1/verify/new-version"
+            updated = drafts.save("p1", "orders", 2, HttpRequestDraft.model_validate(later))
+            drafts.publish("p1", "orders", 2, updated.content_sha256)
+            PostgresDatasetVersionStore(dsn).upload(
+                "p1",
+                DatasetDefinition(
+                    project_id="p1",
+                    dataset_id="orders",
+                    version=2,
+                    format="csv",
+                    columns=[{"name": "account"}],
+                ),
+                b"account\nnew\n",
+            )
+
+            if case == "revoked":
+                recheck = store.recheck_staged_plan_command
+
+                def revoke_on_connection(*args, **kwargs):
+                    membership.replace_execution_approvals("p1", ())
+                    return recheck(*args, **kwargs)
+
+                monkeypatch.setattr(store, "recheck_staged_plan_command", revoke_on_connection)
+
+            ca, _, pairs = certificates(tmp_path)
+            server, port = create_server(
+                store,
+                "127.0.0.1:0",
+                server_key=pairs["server"][0],
+                server_chain=pairs["server"][1],
+                runner_ca=ca,
+                certificate_nodes={
+                    hashlib.sha256(
+                        ssl.PEM_cert_to_DER_cert(pairs["n1"][1].decode())
+                    ).hexdigest(): "n",
+                },
+                formal_enabled=True,
+                published_snapshot_test_nodes={"n"},
+            )
+            mode = case if case in {"success", "default", "revoked"} else "invalid"
+            config = tmp_path / "published.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "Gateway": f"127.0.0.1:{port}",
+                        "ServerCA": str(tmp_path / "gateway-ca.pem"),
+                        "Certificate": str(tmp_path / "n1.pem"),
+                        "Key": str(tmp_path / "n1.key"),
+                        "Root": str(tmp_path / "work"),
+                        "Origin": origin,
+                        "Endpoint": endpoint.netloc,
+                        "Result": f"published_{mode}",
+                        "Python": sys.executable,
+                        "PublishedCommand": staged.command_id,
+                        "PublishedFence": lease.fencing_token,
+                    }
+                )
+            )
+
+            def receipt_and_stop():
+                with psycopg.connect(dsn) as db:
+                    receipt = db.execute(
+                        "SELECT acknowledged_at IS NOT NULL FROM runner_commands "
+                        "WHERE event_id = %s AND formal",
+                        (staged.command_id,),
+                    ).fetchone()
+                    stop = db.execute(
+                        "SELECT status, dataset_exhaustion FROM resource_leases "
+                        "WHERE fencing_token = %s",
+                        (lease.fencing_token,),
+                    ).fetchone()
+                return receipt, stop
+
+            with httpx.Client(base_url=mock_address, timeout=2, trust_env=False) as client:
+                expected_request = fixture_wire_digest(
+                    {
+                        "method": "POST",
+                        "url": origin + "/v1/verify/old-version?namespace=published-loopback",
+                        "headers": {"content-type": "application/json"},
+                        "body": '{"account":"synthetic"}',
+                    }
+                )
+                client.post(
+                    "/__admin/expect?namespace=published-loopback",
+                    json={"digests": [expected_request]},
+                ).raise_for_status()
+                server.start()
+                try:
+                    with subprocess.Popen(
+                        [str(formal_runner_binary), "-test.run=^TestFormalPlanDeploymentRunner$"],
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        env={
+                            **os.environ,
+                            "PTS_TEST_FORMAL_PLAN_RUNNER": str(config),
+                            "PTS_RUNNER_DATASET_DSN": dsn,
+                        },
+                    ) as runner:
+                        try:
+                            if mode in {"success", "revoked"}:
+                                expected_stop = (
+                                    "stopped",
+                                    "stop_run" if case == "success" else None,
+                                )
+
+                                def completed():
+                                    if runner.poll() is not None:
+                                        pytest.fail(runner.communicate()[0])
+                                    return receipt_and_stop() == ((True,), expected_stop)
+
+                                eventually(
+                                    "published workload ACK and stop evidence", completed, timeout=8
+                                )
+                                output, _ = runner.communicate(input="\n", timeout=5)
+                            else:
+                                runner.wait(timeout=8)
+                                output, _ = runner.communicate()
+                            assert runner.returncode == 0, output
+                        finally:
+                            if runner.poll() is None:
+                                runner.kill()
+                finally:
+                    server.stop(0).wait(timeout=3)
+
+                count = int(case == "success")
+                verification = client.get("/__admin/verification?namespace=published-loopback")
+                verification.raise_for_status()
+                assert verification.json() == {"received": count, "matched": count, "mismatched": 0}
+                stats = client.get("/__admin/stats?namespace=published-loopback")
+                stats.raise_for_status()
+                assert stats.json() == {"received": count, "completed": count, "failed": 0}
+                if mode in {"default", "invalid"}:
+                    assert receipt_and_stop() == ((False,), ("active", None))
+                decisions = {"success": ["authorized"], "revoked": ["execution_not_approved"]}
+                assert [
+                    (item.decision, item.plan_sha256, item.fencing_token)
+                    for item in membership.execution_audit("p1", 0).items
+                    if item.phase == "connection"
+                ] == [
+                    (decision, digest, lease.fencing_token) for decision in decisions.get(case, [])
+                ]
+                print(
+                    f"published loopback {case}: {verification.json()}, {stats.json()}, "
+                    f"{receipt_and_stop()}"
+                )
+        finally:
+            mock.terminate()
 
 
 @pytest.mark.parametrize(
