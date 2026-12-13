@@ -97,6 +97,8 @@
 
 - B02 将已发布固定快照暂存为正式命令。按原 fencing token 校验完整计划、发布标识和两个摘要，并重检项目角色与原环境、计划摘要和完整 origin 集合的审批。可信内部读取按节点隔离，现有 Gateway 投递查询及连接重检继续隔离发布快照。[已发布 API 的正式命令暂存](../specs/b01-p04-plan-reservation/spec.md#已发布-http-api-的正式命令暂存)
 
+- B02 交付[已发布固定快照的受控 Gateway mTLS 投递](../specs/b02-published-runner-delivery/spec.md)。仅向显式配置、证书绑定且声明匹配能力的测试节点发送原发布引用、快照摘要和计划摘要。发送前重检成员角色、原审批及有效租约，沿用正式命令的 ACK 和重放。
+
 ## 验证结果
 
 - 核对 #54 main 的 Linux/macOS 两组冒烟门槛及每平台 16 条用例结果，读回保存文件并验证 SHA-256 和仓库引用。#50 和 #53 的等效冒烟归档已跳过。[发布证据](../poc/foundation-49040617555.md)
@@ -200,11 +202,13 @@
 
 - 基线 `ebdf0b1` 的 PostgreSQL CI 首次在旧快照的 `paused_disconnect` 回归中报出原控制会话在 Gateway 离线时返回，第二次运行通过。该失败早于本轮修改，原回归断言保留。[首次运行](https://github.com/chkch/PTS/actions/runs/49075306780/job/150957836838) · [第二次运行](https://github.com/chkch/PTS/actions/runs/49075306780/job/150958672524)
 
+- B02 先在旧投递行为上复现已配置测试节点的 `Connect` 超时，再使用合成数据、隔离 PostgreSQL 17.12 和同机 mTLS 接收端验证投递。覆盖能力与身份隔离、撤权和审批变更、过期与停止、篡改、原版本重放、错误 ACK 和旧正式命令逐连接授权。[投递规格](../specs/b02-published-runner-delivery/spec.md)
+
 ## 待办
 
 - Foundation 49040617555 的原 ZIP 核验因 Cloud 下载代理返回 403 阻塞，最早于 2026-12-19 23:33:08 UTC 到期。现有持久结果来自 CI 作业，整体验收沿用追踪矩阵状态。[发布证据](../poc/foundation-49040617555.md#原-zip-来源)
 
-- FR02 的快照生成和正式预留沿用 PostgreSQL 迁移 `0014_http_api_publications`。已发布快照已通过正式命令暂存验证。mTLS 派发、Runner 渲染及运行、UI 仍待接入。P02 的实际 UI、团队 60 秒配置及端到端请求与断言验收保留 `NOT_RUN`。
+- FR02 的快照生成和正式预留沿用 PostgreSQL 迁移 `0014_http_api_publications`。已发布快照已通过正式命令暂存验证。同机测试节点的 mTLS 投递已接入。Runner 渲染、发布命令的逐连接授权、实际执行和 UI 仍待接入。P02 的实际 UI、团队 60 秒配置及端到端请求与断言验收保留 `NOT_RUN`。
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
 - P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，升级到 `0012_formal_runner_receipts`，配置共享成员目录、PostgreSQL 审批、节点专用执行目录与可信 IP/端口表，同时部署支持租约停流标志的 Gateway 和 Go Runner。
@@ -212,6 +216,6 @@
 
 ## 下一轮入口
 
-已发布快照的下一代码入口是 `runner_gateway.py::_Gateway.Connect` 和 `datasets/native_plan.py::render_plan`。先定义 mTLS 对发布快照的能力协商和原摘要序列化契约，并核对 `_Gateway.AuthorizeConnection` 在逐连接授权中继续检查当前角色、审批、租约和可信目标限制。[正式预留规格](../specs/b01-p04-plan-reservation/spec.md)
+已发布快照的下一代码入口是 `apps/platform/src/pts_platform/datasets/native_plan.py::render_plan`。先为发布快照增加纯渲染失败用例，核对固定发布引用、快照摘要、原计划摘要及数据集分片。另行接入 `runner_gateway.py::_Gateway.AuthorizeConnection` 前，发布快照运行入口保持关闭。[已发布固定快照的受控 Gateway mTLS 投递](../specs/b02-published-runner-delivery/spec.md)
 
 指定非生产部署及授权目标确认后，在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据。按清单填写脱敏代号，用 `python3 scripts/runner-evidence-preflight.py <清单.json>` 预检，再复核证据并推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 整栈验收。[跨主机脱敏清单与离线预检](../specs/p15-p16-offline-evidence/spec.md) · [验收追踪](V1.2-traceability.md)

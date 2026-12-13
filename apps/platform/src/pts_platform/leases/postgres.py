@@ -657,7 +657,7 @@ class PostgresLeaseStore:
                 True,
                 False,
                 formal=True,
-                include_published=include_published,
+                published=None if include_published else False,
             )
         commands = []
         for row in rows:
@@ -671,6 +671,56 @@ class PostgresLeaseStore:
             )
             commands.append(StagedDatasetCommand(**command.model_dump(), submission=submission))
         return tuple(commands)
+
+    def next_published_snapshot_delivery(self, runner_id: str) -> StagedDatasetCommand | None:
+        """Revalidate the next published command for the trusted test delivery path."""
+        with self._connect() as conn:
+            rows = self._pending_commands(
+                conn, runner_id, 1, True, False, formal=True, published=True
+            )
+            if not rows:
+                return None
+            candidate = rows[0]
+            project = candidate["project_id"]
+            fence = candidate["fencing_token"]
+            PostgresProjectMembership.lock_project(conn, project)
+            conn.execute(
+                "SELECT 1 FROM resource_leases WHERE fencing_token = %s FOR UPDATE", (fence,)
+            ).fetchone()
+            rows = self._pending_commands(
+                conn,
+                runner_id,
+                1,
+                True,
+                False,
+                formal=True,
+                command_id=candidate["event_id"],
+                published=True,
+            )
+            if not rows or rows[0]["fencing_token"] != fence or rows[0]["project_id"] != project:
+                return None
+            row = rows[0]
+            try:
+                command = _runner_command(row)
+                if command.dataset_input is None:
+                    raise LeaseError("EXECUTION_PLAN_INVALID")
+                submission, auth = _bound_submission(
+                    row,
+                    command.lease.key,
+                    command.dataset_input.allocation,
+                    command.dataset_input.read_policy,
+                )
+                if not isinstance(submission, PublishedDatasetExecutionAdmission):
+                    raise LeaseError("EXECUTION_PLAN_INVALID")
+            except ValueError:
+                raise LeaseError("EXECUTION_PLAN_INVALID") from None
+            decision = self._execution_decision(conn, project, row["actor_member_id"], auth)
+            if decision != "authorized":
+                raise LeaseError(decision.upper())
+            now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+            if row["expires_at"] <= now:
+                return None
+            return StagedDatasetCommand(**command.model_dump(), submission=submission)
 
     def recheck_staged_plan_command(
         self, runner_id: str, command_id: int, fencing_token: int, *, plan_sha256: str | None = None
@@ -750,7 +800,7 @@ class PostgresLeaseStore:
         *,
         formal: bool = False,
         command_id: int | None = None,
-        include_published: bool = False,
+        published: bool | None = False,
     ) -> list[DictRow]:
         _require_registered(conn, runner_id)
         return conn.execute(
@@ -774,7 +824,8 @@ class PostgresLeaseStore:
               AND c.acknowledged_at IS NULL AND NOT c.superseded
               AND (%s::bigint IS NULL OR c.event_id = %s)
               AND (%s OR d.read_policy IS NULL)
-              AND (%s OR NOT coalesce((p.plan #> '{snapshot,payload}') ? 'publication', false))
+              AND (%s::boolean IS NULL
+                   OR coalesce((p.plan #> '{snapshot,payload}') ? 'publication', false) = %s)
               AND (
                 e.event_type = 'closed'
                 OR (e.event_type = 'stop_requested' AND %s AND l.status = 'active')
@@ -789,7 +840,8 @@ class PostgresLeaseStore:
                 command_id,
                 command_id,
                 include_dataset_commands,
-                include_published,
+                published,
+                published,
                 include_stop_requests,
                 limit,
             ),

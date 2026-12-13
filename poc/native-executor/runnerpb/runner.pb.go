@@ -79,6 +79,8 @@ const (
 	RunnerCapability_RUNNER_CAPABILITY_DATASET_INPUT_V1 RunnerCapability = 1
 	RunnerCapability_RUNNER_CAPABILITY_STOP_REQUEST_V1  RunnerCapability = 2
 	RunnerCapability_RUNNER_CAPABILITY_FORMAL_PLAN_V1   RunnerCapability = 3
+	// Controlled delivery of fixed published snapshots. Requires FORMAL_PLAN_V1.
+	RunnerCapability_RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1 RunnerCapability = 4
 )
 
 // Enum value maps for RunnerCapability.
@@ -88,12 +90,14 @@ var (
 		1: "RUNNER_CAPABILITY_DATASET_INPUT_V1",
 		2: "RUNNER_CAPABILITY_STOP_REQUEST_V1",
 		3: "RUNNER_CAPABILITY_FORMAL_PLAN_V1",
+		4: "RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1",
 	}
 	RunnerCapability_value = map[string]int32{
-		"RUNNER_CAPABILITY_UNSPECIFIED":      0,
-		"RUNNER_CAPABILITY_DATASET_INPUT_V1": 1,
-		"RUNNER_CAPABILITY_STOP_REQUEST_V1":  2,
-		"RUNNER_CAPABILITY_FORMAL_PLAN_V1":   3,
+		"RUNNER_CAPABILITY_UNSPECIFIED":           0,
+		"RUNNER_CAPABILITY_DATASET_INPUT_V1":      1,
+		"RUNNER_CAPABILITY_STOP_REQUEST_V1":       2,
+		"RUNNER_CAPABILITY_FORMAL_PLAN_V1":        3,
+		"RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1": 4,
 	}
 )
 
@@ -977,10 +981,11 @@ func (x *RunnerCommand) GetFormalPlan() *FormalPlan {
 }
 
 type FormalPlan struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	PlanSha256    string                 `protobuf:"bytes,1,opt,name=plan_sha256,json=planSha256,proto3" json:"plan_sha256,omitempty"`
-	TargetOrigin  string                 `protobuf:"bytes,2,opt,name=target_origin,json=targetOrigin,proto3" json:"target_origin,omitempty"`
-	SnapshotJson  []byte                 `protobuf:"bytes,3,opt,name=snapshot_json,json=snapshotJson,proto3" json:"snapshot_json,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	PlanSha256   string                 `protobuf:"bytes,1,opt,name=plan_sha256,json=planSha256,proto3" json:"plan_sha256,omitempty"`
+	TargetOrigin string                 `protobuf:"bytes,2,opt,name=target_origin,json=targetOrigin,proto3" json:"target_origin,omitempty"`
+	// Published snapshots retain payload.publication and the original snapshot digest.
+	SnapshotJson  []byte `protobuf:"bytes,3,opt,name=snapshot_json,json=snapshotJson,proto3" json:"snapshot_json,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1182,12 +1187,13 @@ const file_pts_platform_runner_proto_runner_proto_rawDesc = "" +
 	"\x11DatasetExhaustion\x12\"\n" +
 	"\x1eDATASET_EXHAUSTION_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bDATASET_EXHAUSTION_STOP_RUN\x10\x01\x12!\n" +
-	"\x1dDATASET_EXHAUSTION_STOP_CHAIN\x10\x02*\xaa\x01\n" +
+	"\x1dDATASET_EXHAUSTION_STOP_CHAIN\x10\x02*\xd7\x01\n" +
 	"\x10RunnerCapability\x12!\n" +
 	"\x1dRUNNER_CAPABILITY_UNSPECIFIED\x10\x00\x12&\n" +
 	"\"RUNNER_CAPABILITY_DATASET_INPUT_V1\x10\x01\x12%\n" +
 	"!RUNNER_CAPABILITY_STOP_REQUEST_V1\x10\x02\x12$\n" +
-	" RUNNER_CAPABILITY_FORMAL_PLAN_V1\x10\x03*\x98\x01\n" +
+	" RUNNER_CAPABILITY_FORMAL_PLAN_V1\x10\x03\x12+\n" +
+	"'RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1\x10\x04*\x98\x01\n" +
 	"\x0fLeaseNoticeType\x12!\n" +
 	"\x1dLEASE_NOTICE_TYPE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aLEASE_NOTICE_TYPE_RESERVED\x10\x01\x12\x1c\n" +

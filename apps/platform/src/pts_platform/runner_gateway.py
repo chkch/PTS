@@ -4,7 +4,7 @@ import argparse
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import partial
@@ -83,11 +83,16 @@ def _open_lease(lease: RunnerLease) -> wire.OpenLease:
 
 class _Gateway(rpc.RunnerGatewayServicer):
     def __init__(
-        self, store: PostgresLeaseStore, identities: RunnerCertificates, formal_enabled: bool
+        self,
+        store: PostgresLeaseStore,
+        identities: RunnerCertificates,
+        formal_enabled: bool,
+        published_snapshot_test_nodes: Collection[str],
     ):
         self._store = store
         self._identities = identities
         self._formal_enabled = formal_enabled
+        self._published_snapshot_test_nodes = frozenset(published_snapshot_test_nodes)
         self._control_slots = BoundedSemaphore(MAX_CONTROL_STREAMS)
 
     def Register(self, request, context):
@@ -166,6 +171,11 @@ class _Gateway(rpc.RunnerGatewayServicer):
             formal_capable = (
                 self._formal_enabled and wire.RUNNER_CAPABILITY_FORMAL_PLAN_V1 in ready.capabilities
             )
+            published_capable = (
+                formal_capable
+                and node in self._published_snapshot_test_nodes
+                and wire.RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1 in ready.capabilities
+            )
             done = Event()
             if not context.add_callback(done.set):
                 return
@@ -179,6 +189,10 @@ class _Gateway(rpc.RunnerGatewayServicer):
                     )
                     if formal_capable and not commands:
                         commands = self._store.list_staged_plan_commands(node, limit=1)
+                    if published_capable and not commands:
+                        published = self._store.next_published_snapshot_delivery(node)
+                        if published is not None:
+                            commands = (published,)
                     if not commands:
                         done.wait(CONTROL_POLL_SECONDS)
                         continue
@@ -240,6 +254,7 @@ def create_server(
     runner_ca: bytes,
     certificate_nodes: Mapping[str, str],
     formal_enabled: bool = False,
+    published_snapshot_test_nodes: Collection[str] = (),
 ) -> tuple[grpc.Server, int]:
     identities = RunnerCertificates(certificate_nodes)
     credentials = grpc.ssl_server_credentials(
@@ -250,7 +265,9 @@ def create_server(
         options=(("grpc.max_receive_message_length", 16 * 1024),),
         maximum_concurrent_rpcs=MAX_CONTROL_STREAMS + 16,
     )
-    rpc.add_RunnerGatewayServicer_to_server(_Gateway(store, identities, formal_enabled), server)
+    rpc.add_RunnerGatewayServicer_to_server(
+        _Gateway(store, identities, formal_enabled, published_snapshot_test_nodes), server
+    )
     port = server.add_secure_port(address, credentials)
     return server, port
 
