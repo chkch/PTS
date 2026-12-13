@@ -12,6 +12,9 @@ const requestId = document.getElementById("request-id");
 const source = document.getElementById("source");
 const version = document.getElementById("version");
 const saveDraft = document.getElementById("save-draft");
+const publicationSelection = document.getElementById("publication-selection");
+const confirmPublication = document.getElementById("confirm-publication");
+const publishVersion = document.getElementById("publish-version");
 const expected = document.getElementById("expected");
 const result = document.getElementById("result");
 
@@ -23,12 +26,15 @@ const messages = new Map([
   ["HTTP_REQUEST_DRAFT_VERSION_CONFLICT", "草稿版本冲突。请使用新版本保存。"],
   ["HTTP_REQUEST_DRAFT_VERSION_CORRUPT", "草稿版本完整性校验失败。"],
   ["HTTP_REQUEST_DRAFT_STORAGE_UNAVAILABLE", "草稿存储暂不可用。"],
+  ["HTTP_REQUEST_DRAFT_PUBLICATION_INVALID", "发布请求无效。请重新读取固定版本并核对摘要。"],
+  ["HTTP_REQUEST_DRAFT_REF_MISMATCH", "草稿摘要不匹配。请重新读取固定版本并核对摘要。"],
   ["HTTP_DEBUG_TARGET_DENIED", "目标与服务端为该项目配置的 Mock 不匹配。"],
   ["HTTP_DEBUG_TIMEOUT", "等待 Mock 响应超时。"],
   ["HTTP_DEBUG_TRANSPORT_FAILED", "无法从 Mock 收到响应。"],
 ]);
 
 let imported = null;
+let selectedPublication = null;
 let pending = null;
 
 function show(message, outcome = "") {
@@ -40,7 +46,20 @@ function updateControls() {
   importFields.disabled = pending !== null;
   draftFields.disabled = pending !== null;
   saveDraft.disabled = imported === null;
+  confirmPublication.disabled = selectedPublication === null;
+  publishVersion.disabled = selectedPublication === null || !confirmPublication.checked;
   debugFields.disabled = pending !== null || !canDebug();
+}
+
+function describeReference({projectId, requestId, pinnedVersion, digest}) {
+  return `项目 ${projectId} · 请求 ${requestId} · 版本 ${pinnedVersion} · ${digest}`;
+}
+
+function selectPublication(selection, confirmed = false) {
+  selectedPublication = selection;
+  confirmPublication.checked = confirmed;
+  publicationSelection.hidden = selection === null;
+  publicationSelection.textContent = selection ? `所选草稿 · ${describeReference(selection)}` : "";
 }
 
 function canDebug() {
@@ -67,6 +86,10 @@ function validContext() {
     return false;
   }
   return true;
+}
+
+function draftEndpoint(id, pinnedVersion) {
+  return `apis/${encodeURIComponent(id)}/versions/${pinnedVersion}`;
 }
 
 async function submit({endpoint, method = "POST", payload, onSuccess}) {
@@ -117,12 +140,18 @@ async function submit({endpoint, method = "POST", payload, onSuccess}) {
 
 importForm.addEventListener("input", () => {
   imported = null;
+  selectPublication(null);
   updateControls();
   showImport();
 });
 
 debugForm.addEventListener("input", showImport);
-draftForm.addEventListener("input", showImport);
+version.addEventListener("input", () => {
+  selectPublication(null);
+  updateControls();
+  showImport();
+});
+confirmPublication.addEventListener("change", updateControls);
 
 importForm.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -131,6 +160,7 @@ importForm.addEventListener("submit", (event) => {
   }
 
   imported = null;
+  selectPublication(null);
   if (!validContext()) {
     updateControls();
     return;
@@ -156,16 +186,58 @@ function useDraftVersion(method) {
     show("请输入有效的固定版本（无前导零的正整数）。", "failed");
     return;
   }
+  const projectId = project.value.trim();
+  const id = requestId.value;
+  selectPublication(null);
   submit({
-    endpoint: `apis/${encodeURIComponent(requestId.value)}/versions/${pinnedVersion}`,
+    endpoint: draftEndpoint(id, pinnedVersion),
     method,
     payload: method === "PUT" ? imported.draft : undefined,
     onSuccess(data) {
+      const spec = data.draft?.spec;
+      const digest = data.content_sha256;
+      if (data.status !== "draft" || spec?.project_id !== projectId || spec.request_id !== id
+          || data.version !== Number(pinnedVersion)
+          || typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) {
+        show("控制面返回的草稿引用无效。", "failed");
+        return;
+      }
+      // Use the exact path version for the reference, even when JSON rounds the response number.
+      selectPublication({projectId, requestId: id, pinnedVersion, digest});
       const action = method === "PUT" ? "已保存草稿" : "已读取草稿";
-      show(`${action} · 版本 ${pinnedVersion} · ${data.draft.spec.method} · ${data.content_sha256}`);
+      show(`${action} · 版本 ${pinnedVersion} · ${spec.method} · ${digest}`);
     },
   });
 }
+
+publishVersion.addEventListener("click", () => {
+  const selection = selectedPublication;
+  if (pending || !selection || !confirmPublication.checked) {
+    return;
+  }
+  selectPublication(null);
+  if (selection.projectId !== project.value.trim() || selection.requestId !== requestId.value
+      || selection.pinnedVersion !== version.value) {
+    updateControls();
+    show("请重新读取固定版本并核对摘要。", "failed");
+    return;
+  }
+  submit({
+    endpoint: `${draftEndpoint(selection.requestId, selection.pinnedVersion)}/publication`,
+    method: "PUT",
+    payload: {content_sha256: selection.digest},
+    onSuccess(data) {
+      if (data.status !== "published" || data.project_id !== selection.projectId
+          || data.request_id !== selection.requestId || data.version !== Number(selection.pinnedVersion)
+          || data.content_sha256 !== selection.digest) {
+        show("控制面返回的发布引用与所选草稿不一致。", "failed");
+        return;
+      }
+      selectPublication(selection, true);
+      show(`已发布 · ${describeReference(selection)}`, "passed");
+    },
+  });
+});
 
 saveDraft.addEventListener("click", () => useDraftVersion("PUT"));
 draftForm.addEventListener("submit", (event) => {
@@ -195,6 +267,7 @@ window.addEventListener("pagehide", () => {
   pending?.abort();
   pending = null;
   imported = null;
+  selectPublication(null);
   importForm.reset();
   draftForm.reset();
   debugForm.reset();

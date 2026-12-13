@@ -83,6 +83,11 @@ button:disabled {
   font-size: 0.9rem;
 }
 
+#publication-selection {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 #result {
   min-height: 1.5em;
   margin-bottom: 0;
