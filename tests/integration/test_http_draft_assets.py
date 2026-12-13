@@ -545,7 +545,16 @@ SCENARIO_VALIDATION = f"{PROJECT}/http-scenario-drafts/validate"
 
 
 async def _scenario_asset(
-    api, request_id, version, *, project="p1", publish=True, query=(), method="GET", path=None
+    api,
+    request_id,
+    version,
+    *,
+    project="p1",
+    publish=True,
+    query=(),
+    method="GET",
+    path=None,
+    body_json=None,
 ):
     url = f"/api/v1/projects/{project}/apis/{request_id}/versions/{version}"
     draft = {
@@ -555,6 +564,7 @@ async def _scenario_asset(
             "method": method,
             "path": path if path is not None else f"/v{version}",
             "query": [{"name": name, "value": value} for name, value in query],
+            "body_json": body_json,
         },
         "config": {"base_url": "https://example.invalid"},
     }
@@ -1696,6 +1706,92 @@ async def test_serial_scenario_pins_and_checks_offline_json_body(
                 scenarios.prepare_serial_http_request(
                     prepare_next_serial_step(snapshot, (SerialHttpStepResponse(True, body, 201),))
                 )
+
+
+async def test_p05_prepares_one_fixed_json_body_field(storage, forbid_target_connections):
+    legacy_url = f"{SCENARIO_VERSION}/20"
+    bound_url = f"{SCENARIO_VERSION}/21"
+
+    async def read_snapshot(api, url, saved):
+        result = await api.get(
+            f"{url}/snapshot",
+            headers=AUTH,
+            params={"content_sha256": saved.json()["content_sha256"]},
+        )
+        assert result.status_code == 200
+        return result.content
+
+    async with client() as api:
+        source = await _scenario_asset(api, "body-source", 1)
+        target = await _scenario_asset(
+            api,
+            "body-target",
+            1,
+            method="POST",
+            path="/orders",
+            query=(("fixed", "keep"),),
+            body_json='{"order_id":"fixed","other":{"keep":true}}',
+        )
+        first = {**source, "extract": {"id": "$.data.id"}}
+        legacy = await api.put(
+            legacy_url, headers=AUTH, json={"mode": "serial", "steps": [first, target]}
+        )
+        assert legacy.status_code == 200
+        old_snapshot = await read_snapshot(api, legacy_url, legacy)
+
+        bound = {
+            **target,
+            "variables": {"order": "${txn.id}"},
+            "body_bindings": {"order": "order_id"},
+        }
+        draft = {"mode": "serial", "steps": [first, bound]}
+        saved = await api.put(bound_url, headers=AUTH, json=draft)
+        assert saved.status_code == 200
+        assert saved.json()["draft"]["steps"][1]["body_bindings"] == {"order": "order_id"}
+        retry = await api.put(bound_url, headers=AUTH, json=draft)
+        assert retry.content == saved.content
+        for options in (
+            {"body_bindings": {"order": "missing"}},
+            {"body_bindings": {"order": "other"}},
+            {"body_bindings": {"order": "other.keep"}},
+            {"body_bindings": {"unknown": "order_id"}},
+            {"body_bindings": {"order": "order_id", "second": "order_id"}},
+            {"query_bindings": {"order": "fixed"}},
+        ):
+            invalid = {"mode": "serial", "steps": [first, {**bound, **options}]}
+            rejected = await api.post(SCENARIO_VALIDATION, headers=AUTH, json=invalid)
+            assert rejected.status_code == 422
+            assert rejected.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_INVALID"}}
+
+    async with client() as restarted:
+        payload = await read_snapshot(restarted, bound_url, saved)
+        assert await read_snapshot(restarted, legacy_url, legacy) == old_snapshot
+
+    snapshot = SerialHttpScenarioSnapshot.model_validate_json(payload)
+    original = prepare_request(snapshot.payload.steps[1].snapshot, {})
+    marker = 'private-marker "${txn.literal}"'
+    for scalar in (marker, False, 0, 1.25):
+        response = SerialHttpStepResponse(True, json.dumps({"data": {"id": scalar}}).encode())
+        prepared = prepare_next_serial_step(snapshot, (response,))
+        assert prepared is not None
+        request = scenarios.prepare_serial_http_request(prepared)
+        body = json.loads(request.body)
+        assert type(body["order_id"]) is type(scalar)
+        assert body == {"order_id": scalar, "other": {"keep": True}}
+        assert replace(request, body=original.body) == original
+        assert all(
+            "private-marker" not in repr(value) for value in (response, prepared, request, snapshot)
+        )
+        with pytest.raises(PreparationError, match="^SERIAL_QUERY_BINDINGS_INVALID$"):
+            scenarios.prepare_serial_http_request(prepared, query_bindings={"order": "fixed"})
+
+    for value in (b"{}", b"[]", b'"\\ud800"'):
+        response = SerialHttpStepResponse(True, b'{"data":{"id":' + value + b"}}")
+        with pytest.raises(PreparationError, match="^VARIABLE_TYPE$"):
+            scenarios.prepare_serial_http_request(prepare_next_serial_step(snapshot, (response,)))
+    old = SerialHttpScenarioSnapshot.model_validate_json(old_snapshot)
+    prepared = prepare_next_serial_step(old, (SerialHttpStepResponse(True, b'{"data":{"id":1}}'),))
+    assert scenarios.prepare_serial_http_request(prepared) == original
 
 
 async def test_p05_prepares_fixed_serial_steps_and_stops_on_failure(

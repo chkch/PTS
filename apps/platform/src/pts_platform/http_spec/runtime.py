@@ -122,6 +122,18 @@ def check_query_binding_targets(spec: HttpRequestSpec, names: Iterable[str]) -> 
         raise PreparationError("QUERY_BINDING_INVALID")
 
 
+_JSON_SCALAR_TYPES = (str, bool, int, float)
+
+
+def check_body_binding_target(body: JsonValue, name: str) -> None:
+    if (
+        re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name) is None
+        or not isinstance(body, dict)
+        or type(body.get(name)) not in _JSON_SCALAR_TYPES
+    ):
+        raise PreparationError("BODY_BINDING_INVALID")
+
+
 def prepare_request(
     snapshot: Snapshot,
     context: dict,
@@ -129,6 +141,7 @@ def prepare_request(
     secret_resolver: SecretResolver | None = None,
     signer: RuntimeSigner | None = None,
     query_values: Mapping[str, JsonValue] | None = None,
+    body_binding: tuple[str, JsonValue] | None = None,
 ) -> RuntimeRequest:
     """Render, inject authorized secrets, then sign; no network or persistence."""
     spec, config = snapshot.payload.spec, snapshot.payload.config
@@ -180,11 +193,24 @@ def prepare_request(
             )
         except UnicodeEncodeError:
             raise PreparationError("VARIABLE_TYPE") from None
-    body = (
-        canonical(_json(strict_json(spec.body_json), context)).encode()
-        if spec.body_json is not None
-        else None
-    )
+    body = None
+    body_template = strict_json(spec.body_json) if spec.body_json is not None else None
+    if body_binding is not None:
+        name, value = body_binding
+        check_body_binding_target(body_template, name)
+        if type(value) not in _JSON_SCALAR_TYPES:
+            raise PreparationError("VARIABLE_TYPE")
+        try:
+            canonical(value).encode()
+        except (TypeError, ValueError):
+            raise PreparationError("VARIABLE_TYPE") from None
+        # Render only the fixed template. The bound value is literal JSON.
+        del body_template[name]
+        rendered_body = _json(body_template, context)
+        rendered_body[name] = value
+        body = canonical(rendered_body).encode()
+    elif spec.body_json is not None:
+        body = canonical(_json(body_template, context)).encode()
     headers = {}
     for header in config.headers:
         # Explicit auth selection supersedes any inherited Authorization header.
