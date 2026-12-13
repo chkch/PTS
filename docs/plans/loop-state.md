@@ -139,6 +139,8 @@
 
 - B03 交付[固定步骤离线 JSON 正文断言](../specs/b03-serial-http-scenario-draft/spec.md#固定步骤离线-json-正文断言)。每个固定步骤可声明一条对象字段路径与标量预期值，沿用状态判定、严格 JSON 解析和对象字段遍历。断言通过后才提取变量。
 
+- P05 增加[四步进程内合成回归](../../tests/integration/test_http_draft_assets.py#L1701)。按固定快照准备登录、下单、查询和撤单，沿用状态码、JSON 正文断言和 query 绑定传递合成 token 与订单 ID。每一步的失败都阻止后续准备，末步断言失败时也不会报告完成。
+
 ## 验证结果
 
 - 核对 #54 main 的 Linux/macOS 两组冒烟门槛及每平台 16 条用例结果，读回保存文件并验证 SHA-256 和仓库引用。#50 和 #53 的等效冒烟归档已跳过。[发布证据](../poc/foundation-49040617555.md)
@@ -284,6 +286,8 @@
 
 - B03 先在基线 `66bdb6c` 运行 SQLite 入口用例，声明因校验返回 422 而失败。实现后两项新增 SQLite 用例及 HTTP 资产回归共 54 项通过。覆盖同值不同类型、非法声明、摘要篡改、固定版本重试、历史快照、单次解析和末步判定。探针核对断言失败时零提取、零渲染，并拦截目标 DNS 与连接。默认回归 665 项通过、255 项跳过，Ruff、Python 构建与差异检查通过。54 项 PostgreSQL 本地用例因无测试 DSN 跳过，由现有 `postgres-leases` CI 作业复跑。
 
+- P05 在 `efce19e` 的现有准备入口上通过 SQLite 定向用例。将第三步替换为撤单时，固定发布引用断言失败。跳过 JSON 正文等值检查时，查询失败后命中后续步骤准备探针。两项变更仅在各自的测试进程内生效。正常回归共 666 项通过、256 项跳过，Ruff、Python 构建与差异检查通过。测试拦截目标 DNS 和连接，本地 PostgreSQL 变体因无测试 DSN 跳过，由 `postgres-leases` CI 覆盖。
+
 ## 待办
 
 - Foundation 49040617555 的原 ZIP 核验因 Cloud 下载代理返回 403 阻塞，最早于 2026-12-19 23:33:08 UTC 到期。现有持久结果来自 CI 作业，整体验收沿用追踪矩阵状态。[发布证据](../poc/foundation-49040617555.md#原-zip-来源)
@@ -293,11 +297,11 @@
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
 - P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，升级到 `0012_formal_runner_receipts`，配置共享成员目录、PostgreSQL 审批、节点专用执行目录与可信 IP/端口表，同时部署支持租约停流标志的 Gateway 和 Go Runner。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
-- FR05 仍为 `IN_PROGRESS`，真实链路执行、独立链路、并行与漏斗待验收。P05 登录、下单、查询、撤单和失败处理的整链验收和指定真实环境验收保留 `NOT_RUN`。
+- FR05 仍为 `IN_PROGRESS`，真实链路执行、独立链路、并行与漏斗待验收。P05 回归的动态值只验证 query 绑定，实际授权头、请求体变量绑定及 Runner 串行发流仍缺验收证据。P05 正式运行和指定环境验收均保留 `NOT_RUN`。
 
 ## 下一轮入口
 
-B03 待下一轮授权后，从 [P05 追踪项](V1.2-traceability.md) 和 [`prepare_next_serial_step`](../../apps/platform/src/pts_platform/http_spec/scenarios.py) 梳理登录、下单、查询、撤单顺序的合成响应回归还缺哪些证据。P05 整链和指定真实环境验收待单独授权。
+B03 待下一轮授权后，从 [P05 追踪项](V1.2-traceability.md) 和[离线准备入口](../specs/b03-serial-http-scenario-draft/spec.md#离线准备下一串行步骤)核对正式链路所需的动态绑定与 Runner 执行能力，再确认验收范围。P05 正式运行和指定环境验收待单独授权。
 
 P02 独立团队成员验收待参与人员与单独授权明确后开始。按[浏览器调试验收步骤](../specs/p02-browser-http-debug/spec.md#任务与验收)使用受控 Mock 和合成参数。从打开页面计时，到配置完成且可发送时停止，核验 V1.2 的 ≤60 秒要求。另报打开页面到结果出现的用时，并独立核对实际请求和断言。正式发布快照执行、真实目标与跨主机验证另行授权。
 

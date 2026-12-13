@@ -544,13 +544,16 @@ async def test_resolve_rejects_corrupt_published_versions(storage, corruption, s
 SCENARIO_VALIDATION = f"{PROJECT}/http-scenario-drafts/validate"
 
 
-async def _scenario_asset(api, request_id, version, *, project="p1", publish=True, query=()):
+async def _scenario_asset(
+    api, request_id, version, *, project="p1", publish=True, query=(), method="GET", path=None
+):
     url = f"/api/v1/projects/{project}/apis/{request_id}/versions/{version}"
     draft = {
         "spec": {
             "project_id": project,
             "request_id": request_id,
-            "path": f"/v{version}",
+            "method": method,
+            "path": path if path is not None else f"/v{version}",
             "query": [{"name": name, "value": value} for name, value in query],
         },
         "config": {"base_url": "https://example.invalid"},
@@ -1693,6 +1696,111 @@ async def test_serial_scenario_pins_and_checks_offline_json_body(
                 scenarios.prepare_serial_http_request(
                     prepare_next_serial_step(snapshot, (SerialHttpStepResponse(True, body, 201),))
                 )
+
+
+async def test_p05_prepares_fixed_serial_steps_and_stops_on_failure(
+    storage, forbid_target_connections, monkeypatch
+):
+    url = f"{SCENARIO_VERSION}/19"
+    credentials = {"token": "${txn.token}"}
+    order_variables = {**credentials, "order_id": "${txn.order_id}"}
+    token_query = {"token": "token"}
+    order_query = {**token_query, "order_id": "order_id"}
+    step_specs = (
+        ("login", "POST", "/login", {}, {}, {"token": "$.data.token"}, 200, "authenticated"),
+        (
+            "place-order",
+            "POST",
+            "/orders",
+            credentials,
+            token_query,
+            {"order_id": "$.data.order_id"},
+            201,
+            "placed",
+        ),
+        ("query-order", "GET", "/orders", order_variables, order_query, {}, 200, "open"),
+        ("cancel-order", "DELETE", "/orders", order_variables, order_query, {}, 200, "cancelled"),
+    )
+    async with client() as api:
+        steps = []
+        references = []
+        for request_id, method, path, variables, bindings, extract, status, state in step_specs:
+            reference = await _scenario_asset(
+                api,
+                request_id,
+                1,
+                method=method,
+                path=path,
+                query=[(key, "fixed") for key in bindings],
+            )
+            references.append(reference)
+            steps.append(
+                {
+                    **reference,
+                    "variables": variables,
+                    "query_bindings": bindings,
+                    "extract": extract,
+                    "expected_status": status,
+                    "body_assertion": {"path": "$.state", "equals": state},
+                }
+            )
+        saved = await api.put(url, headers=AUTH, json={"mode": "serial", "steps": steps})
+        assert saved.status_code == 200
+
+    async with client() as restarted:
+        result = await restarted.get(
+            f"{url}/snapshot",
+            headers=AUTH,
+            params={"content_sha256": saved.json()["content_sha256"]},
+        )
+        assert result.status_code == 200
+
+    snapshot = SerialHttpScenarioSnapshot.model_validate_json(result.content)
+    original = snapshot.model_dump_json()
+    responses = (
+        SerialHttpStepResponse(
+            True, b'{"state":"authenticated","data":{"token":"synthetic+token"}}', 200
+        ),
+        SerialHttpStepResponse(
+            True, b'{"state":"placed","data":{"order_id":"synthetic/order"}}', 201
+        ),
+        SerialHttpStepResponse(True, b'{"state":"open"}', 200),
+        SerialHttpStepResponse(True, b'{"state":"cancelled"}', 200),
+    )
+    expected_requests = (
+        ("POST", "/login"),
+        ("POST", "/orders?token=synthetic%2Btoken"),
+        ("GET", "/orders?token=synthetic%2Btoken&order_id=synthetic%2Forder"),
+        ("DELETE", "/orders?token=synthetic%2Btoken&order_id=synthetic%2Forder"),
+    )
+    for index, (method, path) in enumerate(expected_requests):
+        prepared = prepare_next_serial_step(snapshot, responses[:index])
+        assert prepared is not None
+        assert prepared.snapshot.payload.publication.model_dump() == references[index]
+        request = scenarios.prepare_serial_http_request(prepared)
+        assert (request.method, request.url) == (method, f"https://example.invalid{path}")
+    assert prepare_next_serial_step(snapshot, responses) is None
+
+    def unexpected_preparation(*args, **kwargs):
+        pytest.fail("failed response prefix reached subsequent step or request preparation")
+
+    monkeypatch.setattr(scenarios, "PreparedSerialHttpStep", unexpected_preparation)
+    monkeypatch.setattr(scenarios, "prepare_request", unexpected_preparation)
+    for index, failed in enumerate(
+        (
+            replace(responses[0], succeeded=False),
+            replace(responses[1], status_code=200),
+            replace(responses[2], body=b'{"state":"closed"}'),
+            replace(responses[3], body=b'{"state":"open"}'),
+        )
+    ):
+        invalid = (*responses[:index], failed, *responses[index + 1 :])
+        for length in range(index + 1, len(invalid) + 1):
+            with pytest.raises(PreparationError, match="^SERIAL_STEP_FAILED$"):
+                scenarios.prepare_serial_http_request(
+                    prepare_next_serial_step(snapshot, invalid[:length])
+                )
+    assert snapshot.model_dump_json() == original
 
 
 async def test_serial_scenario_rejects_invalid_body_assertion(storage, forbid_target_connections):
