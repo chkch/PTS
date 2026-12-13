@@ -217,3 +217,199 @@ async def test_import_does_not_invoke_a_process_resolve_dns_or_connect(client, m
             json={"request_id": "draft1", "source": "curl https://example.test/v1"},
         )
     assert response.status_code == httpx.codes.OK
+
+
+EDIT_ROUTE = f"{ROUTE}/edit"
+
+
+@pytest.fixture
+async def editable_draft(client):
+    response = await client.post(
+        ROUTE,
+        headers=AUTH,
+        json={
+            "request_id": "draft1",
+            "source": "curl 'https://example.test/old' -H 'X-Old: remove' --json 'null'",
+        },
+    )
+    assert response.status_code == 200
+    return response.json()
+
+
+async def test_edit_round_trip_updates_request_and_ordinary_headers_without_io(
+    client, editable_draft, monkeypatch
+):
+    def unexpected(*args, **kwargs):
+        pytest.fail("draft edit attempted to invoke a process or access the target")
+
+    editable_draft["spec"].update(
+        method="PATCH",
+        path="/new%2Fpath",
+        query=[{"name": "tag", "value": "first"}, {"name": "tag", "value": "two words"}],
+        body_json='{"z":2,"a":1}',
+    )
+    editable_draft["config"].update(
+        base_url="https://new.example.test:8443",
+        headers=[
+            {"name": "Accept", "value": "application/problem+json"},
+            {"name": "X-New", "value": "added"},
+            {"name": "X-Inherited", "value": None},
+        ],
+    )
+    with monkeypatch.context() as guard:
+        guard.setattr("subprocess.Popen", unexpected)
+        guard.setattr("socket.getaddrinfo", unexpected)
+        guard.setattr("socket.socket.connect", unexpected)
+        response = await client.post(EDIT_ROUTE, headers=AUTH, json=editable_draft)
+
+    request = prepared(response)
+    assert (request.method, request.url, request.body, dict(request.headers)) == (
+        "PATCH",
+        "https://new.example.test:8443/new%2Fpath?tag=first&tag=two+words",
+        b'{"a":1,"z":2}',
+        {"accept": "application/problem+json", "x-new": "added"},
+    )
+    assert {"name": "x-inherited", "value": None, "sensitive": False} in (
+        response.json()["config"]["headers"]
+    )
+
+
+async def test_edit_binds_versioned_secret_refs_without_resolving(client, editable_draft):
+    headers = [
+        {"name": "AuThOrIzAtIoN", "value": {"secret_id": "test-token", "version": 2}},
+        {
+            "name": "X-Private",
+            "sensitive": True,
+            "value": {"secret_id": "test-custom", "version": 3},
+        },
+    ]
+    editable_draft["config"]["headers"] = headers
+    response = await client.post(EDIT_ROUTE, headers=AUTH, json=editable_draft)
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["config"]["headers"] == [
+        {**headers[0], "name": "authorization", "sensitive": False},
+        {**headers[1], "name": "x-private"},
+    ]
+    assert (await client.post(EDIT_ROUTE, headers=AUTH, json=response.json())).json() == (
+        response.json()
+    )
+
+
+@pytest.mark.parametrize(
+    "route,auth,status",
+    [
+        (EDIT_ROUTE, {}, 401),
+        (EDIT_ROUTE, {"Authorization": f"Bearer {VIEWER}"}, 403),
+        (EDIT_ROUTE.replace("/p1/", "/p2/"), AUTH, 403),
+    ],
+)
+async def test_edit_checks_permissions_before_reading_body(client, route, auth, status):
+    async def unread_body():
+        pytest.fail("unauthorized body was read")
+        yield b""
+
+    response = await client.post(route, headers=auth, content=unread_body())
+    assert response.status_code == status
+
+
+@pytest.mark.parametrize(
+    "section,change",
+    [
+        ("spec", {"project_id": "p2"}),
+        ("spec", {"method": "TRACE"}),
+        ("spec", {"path": "/a/../private-value"}),
+        ("spec", {"path": "/private-value%ZZ"}),
+        ("spec", {"body_json": '{"value":"\\ud800"}'}),
+        ("spec", {"query": [{"name": "q", "value": "${env.private_value}"}]}),
+        ("config", {"base_url": "https://private-value@example.test"}),
+        ("config", {"base_url": "https://example.test/private-value"}),
+        ("config", {"base_url": None}),
+        ("config", {"follow_redirects": True}),
+        ("config", {"auth": {"kind": "none"}}),
+        ("config", {"headers": [{"name": "Host", "value": "private-value"}]}),
+        ("config", {"headers": [{"name": "X-Line", "value": "first\r\nprivate-value"}]}),
+        ("config", {"headers": [{"name": "X-Key", "value": "${env.private_value}"}]}),
+        ("config", {"headers": [{"name": "X-Key", "value": "\ud800"}]}),
+        (
+            "config",
+            {"headers": [{"name": "X-Note", "value": "first"}, {"name": "x-note", "value": None}]},
+        ),
+        (
+            "config",
+            {"headers": [{"name": "Authorization", "value": "Bearer private-value"}]},
+        ),
+        ("config", {"headers": [{"name": "X-API-KEY", "value": "private-value"}]}),
+        (
+            "config",
+            {"headers": [{"name": "X-Custom", "value": "private-value", "sensitive": True}]},
+        ),
+        (
+            "config",
+            {
+                "headers": [
+                    {"name": "Cookie", "value": {"secret_id": "private-value", "version": 0}}
+                ]
+            },
+        ),
+        (
+            "config",
+            {
+                "headers": [
+                    {"name": "Cookie", "value": {"secret_id": "private-value", "version": "1"}}
+                ]
+            },
+        ),
+        (
+            "config",
+            {
+                "headers": [
+                    {
+                        "name": "Cookie",
+                        "value": {
+                            "secret_id": "test-key",
+                            "version": 1,
+                            "plaintext": "private-value",
+                        },
+                    }
+                ]
+            },
+        ),
+    ],
+)
+async def test_edit_rejects_unsafe_or_invalid_drafts(
+    client, editable_draft, section, change, caplog
+):
+    editable_draft[section].update(change)
+    # Explicit UTF-8 JSON escapes also exercise invalid Unicode rejected by the server.
+    response = await client.post(
+        EDIT_ROUTE,
+        headers={**AUTH, "Content-Type": "application/json"},
+        content=json.dumps(editable_draft).encode(),
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_INVALID"}}
+    assert "private-value" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "content,extra_headers,status,suffix",
+    [
+        (b" " * 65537, {}, 413, "LIMIT_EXCEEDED"),
+        (b"private-value", {"Content-Encoding": "gzip"}, 415, "FORMAT_UNSUPPORTED"),
+        (b'{"spec":{"project_id":"private-value","project_id":"p1"}}', {}, 422, "INVALID"),
+    ],
+)
+async def test_edit_envelope_is_bounded_and_redacted(
+    client, content, extra_headers, status, suffix
+):
+    response = await client.post(
+        EDIT_ROUTE,
+        headers={**AUTH, "Content-Type": "application/json", **extra_headers},
+        content=content,
+    )
+
+    assert response.status_code == status
+    assert response.json() == {"detail": {"code": f"HTTP_REQUEST_DRAFT_{suffix}"}}

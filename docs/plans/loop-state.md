@@ -79,6 +79,8 @@
 
 - B02 交付项目授权的受控 HTTP 单请求调试 REST 入口。复用 URL/cURL 草稿和 S002 渲染，由服务端为项目固定回环 Mock 的端口、路径及命名空间。结果仅返回方法、HTTP 状态和耗时。[调试规格](../specs/b02-controlled-http-debug/spec.md)
 
+- B02 交付项目授权的草稿编辑入口。导入结果可直接编辑并往返提交，敏感 Header 只保留固定版本的 S002 SecretRef。编辑在内存中完成。本条随对应 PR 合入 `main` 后生效。[编辑规格](../specs/b02-http-draft-edit/spec.md)
+
 ## 验证结果
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
@@ -160,9 +162,11 @@
 
 - B02 调试契约先因路由缺失返回 404，随后 14 项入口用例通过，覆盖项目授权、目标拒绝、重定向阻断、脱敏和超时。云端本机使用独立 ASGI 服务和既有 Go Mock，导入后经调试入口发送一次 POST，返回 HTTP 200；Mock 记录收到 1 次、匹配 1 次、未匹配 0 次。默认 Python 回归 544 项通过，108 项数据库或部署用例跳过。Ruff 和 Python 构建通过。
 
+- B02 新增 30 项草稿编辑契约在路由缺失时失败，实现后通过。验证项目隔离、普通头编辑、敏感头拒绝明文和引用往返、不合规输入脱敏，以及无进程、DNS 或目标连接。受控调试 15 项通过，仅使用服务端固定的回环 Mock 和合成数据。默认 Python 回归 575 项通过，108 项数据库或部署用例在本地跳过。Ruff 和 Python 构建通过。
+
 ## 待办
 
-- FR02 待接入草稿编辑、敏感 Header 的 SecretRef 绑定、断言、资产保存和运行。P02 的 60 秒配置与实际请求/断言验收保留 `NOT_RUN`。
+- FR02 待接入受控调试的响应断言、资产保存和运行。P02 的 60 秒配置与实际请求/断言验收保留 `NOT_RUN`。
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
 - P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，升级到 `0012_formal_runner_receipts`，配置共享成员目录、PostgreSQL 审批、节点专用执行目录与可信 IP/端口表，同时部署支持租约停流标志的 Gateway 和 Go Runner。
@@ -170,6 +174,6 @@
 
 ## 下一轮入口
 
-跨主机部署待确认期间，下一轮进入 B02 草稿编辑与敏感 Header 的 SecretRef 绑定，沿用项目权限和 S002 草稿契约。[草稿规格](../specs/b02-http-request-draft/spec.md) · [调试规格](../specs/b02-controlled-http-debug/spec.md)
+跨主机部署待确认期间，下一入口为 B02 受控调试的响应断言，沿用项目授权、服务端固定回环目标和脱敏结果契约。[编辑规格](../specs/b02-http-draft-edit/spec.md) · [调试规格](../specs/b02-controlled-http-debug/spec.md)
 
 指定非生产部署及授权目标确认后，在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据。按清单填写脱敏代号，用 `python3 scripts/runner-evidence-preflight.py <清单.json>` 预检，再复核证据并推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 整栈验收。[跨主机脱敏清单与离线预检](../specs/p15-p16-offline-evidence/spec.md) · [验收追踪](V1.2-traceability.md)

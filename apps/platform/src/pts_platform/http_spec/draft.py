@@ -2,7 +2,7 @@
 
 import re
 from ipaddress import IPv6Address
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import SplitResult, parse_qsl, urlsplit
 
 from .models import Contract, Header, HttpConfig, HttpRequestSpec, QueryParam
 
@@ -35,24 +35,39 @@ def parse_http_request_draft(project_id: str, request_id: str, source: str) -> H
             draft = _build_draft(project_id, request_id, text, "GET", [], None)
         else:
             draft = _parse_curl(project_id, request_id, text)
-        # Imported values are literal. S002 would otherwise interpret these as templates.
-        # Encoding also rejects lone surrogates decoded out of literal JSON escapes.
-        serialized = draft.model_dump_json(exclude={"spec": {"project_id", "request_id"}})
-        if "${" in serialized:
-            raise ValueError
+        _validate_literal_draft(draft)
         return draft
     except (ValueError, RecursionError):
         raise DraftError("HTTP_REQUEST_DRAFT_INVALID") from None
 
 
-def _build_draft(
-    project_id: str,
-    request_id: str,
-    url: str,
-    method: str,
-    headers: list[Header],
-    body: str | None,
-) -> HttpRequestDraft:
+def validate_http_request_draft_edit(project_id: str, draft: HttpRequestDraft) -> None:
+    """Validate an edited API-layer draft without requesting any runtime resources."""
+    spec, config = draft.spec, draft.config
+    try:
+        if (
+            spec.project_id != project_id
+            or config.base_url is None
+            or config.model_dump(exclude={"base_url", "headers"}, exclude_none=True)
+            or any(header.name in _UNSUPPORTED_HEADERS for header in config.headers)
+        ):
+            raise ValueError
+        if _split_draft_url(config.base_url + spec.path).path != spec.path:
+            raise ValueError
+        _validate_literal_draft(draft)
+    except (ValueError, RecursionError):
+        raise DraftError("HTTP_REQUEST_DRAFT_INVALID") from None
+
+
+def _validate_literal_draft(draft: HttpRequestDraft) -> None:
+    # S002 would otherwise interpret literal values as templates. JSON serialization
+    # also rejects lone surrogates decoded out of JSON escapes.
+    serialized = draft.model_dump_json(exclude={"spec": {"project_id", "request_id"}})
+    if "${" in serialized:
+        raise ValueError
+
+
+def _split_draft_url(url: str) -> SplitResult:
     if (
         not _HTTP_URL.match(url)
         or "#" in url
@@ -77,9 +92,20 @@ def _build_draft(
     if port == 0:
         raise ValueError
 
-    path = parsed.path or "/"
-    if any(segment in {".", ".."} for segment in path.split("/")):
+    if any(segment in {".", ".."} for segment in parsed.path.split("/")):
         raise ValueError
+    return parsed
+
+
+def _build_draft(
+    project_id: str,
+    request_id: str,
+    url: str,
+    method: str,
+    headers: list[Header],
+    body: str | None,
+) -> HttpRequestDraft:
+    parsed = _split_draft_url(url)
     query = tuple(
         QueryParam(name=name, value=value)
         for name, value in parse_qsl(parsed.query, keep_blank_values=True, errors="strict")
@@ -89,7 +115,7 @@ def _build_draft(
             project_id=project_id,
             request_id=request_id,
             method=method,
-            path=path,
+            path=parsed.path or "/",
             query=query,
             body_json=body,
         ),
