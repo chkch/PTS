@@ -23,6 +23,11 @@ from pts_platform.datasets.storage import (
 )
 from pts_platform.datasets.upload import dataset_upload_router
 from pts_platform.execution_authorization import ExecutionApproval, ExecutionAuthorization
+from pts_platform.http_spec.assets import (
+    HttpDraftVersion,
+    HttpDraftVersionError,
+    HttpDraftVersionStore,
+)
 from pts_platform.http_spec.debug import (
     HttpDebugError,
     HttpDebugFixture,
@@ -51,6 +56,7 @@ from pts_platform.project_membership import (
     ProjectRole,
     read_project_members,
 )
+from pts_platform.version_storage import PostgresVersionRows, SQLiteVersionRows, VersionTable
 
 _BEARER = HTTPBearer(auto_error=False)
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -59,6 +65,15 @@ _MAX_ROLE_BYTES = 1024
 _MAX_EXECUTION_BYTES = 12 * 1024
 _MAX_ADMISSION_BYTES = 64 * 1024
 _MAX_DRAFT_BYTES = 64 * 1024
+_DRAFT_VERSION = re.compile(r"[1-9][0-9]{0,127}")
+_DRAFT_ASSET_ID = TypeAdapter(ID)
+_DRAFT_VERSION_ERRORS = {
+    "HTTP_REQUEST_DRAFT_INVALID": 422,
+    "HTTP_REQUEST_DRAFT_VERSION_NOT_FOUND": 404,
+    "HTTP_REQUEST_DRAFT_VERSION_CONFLICT": 409,
+    "HTTP_REQUEST_DRAFT_VERSION_CORRUPT": 500,
+    "HTTP_REQUEST_DRAFT_STORAGE_UNAVAILABLE": 503,
+}
 _CONFIG_ERRORS = {
     "PERMISSION_DENIED": 403,
     "DATASET_VERSION_NOT_FOUND": 404,
@@ -100,6 +115,7 @@ def create_control_plane(
     membership: PostgresProjectMembership | None = None,
     execution_approvals: tuple[ExecutionApproval, ...] = (),
     debug_fixtures: tuple[HttpDebugFixture, ...] = (),
+    draft_versions: HttpDraftVersionStore | None = None,
 ) -> FastAPI:
     """Mount control-plane endpoints with operator-provisioned project roles."""
     managed_projects = {
@@ -328,18 +344,17 @@ def create_control_plane(
         response.headers["Cache-Control"] = "no-store"
         return draft
 
+    draft_edit_body = {
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {"schema": {"$ref": "#/components/schemas/HttpRequestDraft"}}
+            },
+        }
+    }
+
     @app.post(
-        "/api/v1/projects/{project_id}/http-request-drafts/edit",
-        openapi_extra={
-            "requestBody": {
-                "required": True,
-                "content": {
-                    "application/json": {
-                        "schema": {"$ref": "#/components/schemas/HttpRequestDraft"}
-                    }
-                },
-            }
-        },
+        "/api/v1/projects/{project_id}/http-request-drafts/edit", openapi_extra=draft_edit_body
     )
     async def edit_http_draft(
         request: Request,
@@ -355,6 +370,51 @@ def create_control_plane(
             raise HTTPException(422, detail={"code": str(exc)}) from None
         response.headers["Cache-Control"] = "no-store"
         return draft
+
+    if draft_versions is not None:
+        draft_version_path = "/api/v1/projects/{project_id}/apis/{request_id}/versions/{version}"
+
+        @app.exception_handler(HttpDraftVersionError)
+        async def draft_version_error(
+            _request: Request, exc: HttpDraftVersionError
+        ) -> JSONResponse:
+            code = str(exc)
+            return JSONResponse({"detail": {"code": code}}, status_code=_DRAFT_VERSION_ERRORS[code])
+
+        async def draft_version_key(
+            request_id: str,
+            version: str,
+            authorized_project: Annotated[str, Depends(authorize_write)],
+        ) -> tuple[str, str, int]:
+            try:
+                _DRAFT_ASSET_ID.validate_python(request_id)
+                _DRAFT_ASSET_ID.validate_python(authorized_project)
+                if "\x00" in request_id or "\x00" in authorized_project:
+                    raise ValueError
+                if not _DRAFT_VERSION.fullmatch(version):
+                    raise ValueError
+            except ValueError:
+                raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_INVALID") from None
+            return authorized_project, request_id, int(version)
+
+        DraftVersionKey = Annotated[tuple[str, str, int], Depends(draft_version_key)]
+
+        @app.put(draft_version_path, openapi_extra=draft_edit_body)
+        async def save_http_draft(
+            request: Request, response: Response, key: DraftVersionKey
+        ) -> HttpDraftVersion:
+            draft = await _read_json_request(
+                request, HttpRequestDraft, _MAX_DRAFT_BYTES, "HTTP_REQUEST_DRAFT"
+            )
+            saved = await run_in_threadpool(draft_versions.save, *key, draft)
+            response.headers["Cache-Control"] = "no-store"
+            return saved
+
+        @app.get(draft_version_path)
+        async def read_http_draft(response: Response, key: DraftVersionKey) -> HttpDraftVersion:
+            saved = await run_in_threadpool(draft_versions.read, *key)
+            response.headers["Cache-Control"] = "no-store"
+            return saved
 
     @app.post(
         "/api/v1/projects/{project_id}/http-request-debug",
@@ -527,8 +587,11 @@ def app_from_environment() -> FastAPI:
     store: DatasetStore
     if postgres_dsn:
         store = PostgresDatasetVersionStore(postgres_dsn)
+        draft_rows = PostgresVersionRows(postgres_dsn, VersionTable.HTTP_DRAFT)
     else:
-        store = DatasetVersionStore(Path(sqlite_path))
+        path = Path(sqlite_path)
+        store = DatasetVersionStore(path)
+        draft_rows = SQLiteVersionRows(path, VersionTable.HTTP_DRAFT)
     membership_dsn = os.getenv("PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN")
     membership = PostgresProjectMembership(membership_dsn) if membership_dsn else None
     approvals_file = os.getenv("PTS_EXECUTION_APPROVALS_FILE")
@@ -553,4 +616,5 @@ def app_from_environment() -> FastAPI:
         membership=membership,
         execution_approvals=approvals,
         debug_fixtures=debug_fixtures,
+        draft_versions=HttpDraftVersionStore(draft_rows),
     )

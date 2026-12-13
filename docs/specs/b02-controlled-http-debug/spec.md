@@ -18,4 +18,4 @@
 
 无效 JSON、重复键、未知字段以及越界或类型错误的预期值（含 `null`）均返回固定的 422 `HTTP_REQUEST_DRAFT_INVALID`，并在发请求前拒绝。64 KiB 上限应用于含断言的整个提交。未收到响应头时仍返回固定的 502 `HTTP_DEBUG_TRANSPORT_FAILED` 或 504 `HTTP_DEBUG_TIMEOUT`。
 
-草稿编辑与 SecretRef 绑定使用独立的[编辑入口](../b02-http-draft-edit/spec.md)。资产保存和正式运行待后续交付。P02 的实际 UI、团队 60 秒配置及端到端请求与断言验收仍为 `NOT_RUN`。
+草稿编辑与 SecretRef 绑定使用独立的[编辑入口](../b02-http-draft-edit/spec.md)。资产保存使用独立的[草稿版本入口](../b02-http-draft-assets/spec.md)。正式运行待后续交付。P02 的实际 UI、团队 60 秒配置及端到端请求与断言验收仍为 `NOT_RUN`。

@@ -1,0 +1,271 @@
+"""Exercise saved HTTP drafts against both control-plane storage backends."""
+
+import asyncio
+import hashlib
+import json
+import os
+import sqlite3
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import psycopg
+import pytest
+from alembic import command
+from alembic.config import Config
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+from pts_platform.control_plane import app_from_environment
+
+ROOT = Path(__file__).resolve().parents[2]
+PROJECT = "/api/v1/projects/p1"
+ASSET = f"{PROJECT}/apis/status/versions"
+TOKEN = "C" * 43
+VIEWER = "D" * 43
+OTHER = "E" * 43
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+OTHER_AUTH = {"Authorization": f"Bearer {OTHER}"}
+DRAFT = {
+    "spec": {"project_id": "p1", "request_id": "status", "path": "/status"},
+    "config": {
+        "base_url": "http://127.0.0.1:3999",
+        "headers": [
+            {"name": "Authorization", "value": {"secret_id": "qa-token", "version": 2}},
+            {"name": "X-Stage", "value": "smoke"},
+        ],
+    },
+}
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def storage(request, monkeypatch, tmp_path):
+    members = tmp_path / "members.json"
+    roles = [
+        ("editor", TOKEN, {"p1": "editor"}),
+        ("viewer", VIEWER, {"p1": "viewer"}),
+        ("other", OTHER, {"p2": "editor"}),
+    ]
+    members.write_text(
+        json.dumps(
+            [
+                {
+                    "member_id": member,
+                    "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+                    "project_roles": projects,
+                }
+                for member, token, projects in roles
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PTS_PROJECT_MEMBERS_FILE", str(members))
+    for key in (
+        "PTS_PROJECT_WRITERS_FILE",
+        "PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN",
+        "PTS_DATASET_POSTGRES_DSN",
+        "PTS_DATASET_DB",
+        "PTS_EXECUTION_APPROVALS_FILE",
+        "PTS_HTTP_DEBUG_FIXTURES_FILE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    if request.param == "sqlite":
+        path = tmp_path / "data.sqlite"
+        monkeypatch.setenv("PTS_DATASET_DB", str(path))
+        yield path
+        return
+
+    base = os.getenv("PTS_TEST_POSTGRES_DSN")
+    if not base:
+        pytest.skip("PTS_TEST_POSTGRES_DSN is required for real PostgreSQL integration")
+    schema_name = f"draft_assets_{uuid4().hex}"
+    schema = sql.Identifier(schema_name)
+    with psycopg.connect(base, autocommit=True) as admin:
+        admin.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+        try:
+            dsn = make_conninfo(base, options=f"-c search_path={schema_name}")
+            monkeypatch.setenv("PTS_POSTGRES_DSN", dsn)
+            command.upgrade(Config(ROOT / "alembic.ini"), "head")
+            monkeypatch.setenv("PTS_DATASET_POSTGRES_DSN", dsn)
+            yield dsn
+        finally:
+            admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
+
+
+def client():
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_from_environment()),
+        base_url="http://127.0.0.1",
+    )
+
+
+async def test_round_trip_through_import_edit_and_new_instance(storage):
+    version = 10**30
+    url = f"{ASSET}/{version}"
+    async with client() as first:
+        imported = await first.post(
+            f"{PROJECT}/http-request-drafts",
+            headers=AUTH,
+            json={"request_id": "status", "source": "http://127.0.0.1:3999/status"},
+        )
+        assert imported.status_code == 200
+        draft = imported.json()
+        draft["config"]["headers"] = DRAFT["config"]["headers"]
+        edited = await first.post(f"{PROJECT}/http-request-drafts/edit", headers=AUTH, json=draft)
+        assert edited.status_code == 200
+        written = await first.put(url, headers=AUTH, json=draft)
+        assert written.status_code == 200
+        assert written.headers["cache-control"] == "no-store"
+
+    payload = written.json()
+    assert payload["version"] == version
+    assert payload["status"] == "draft"
+    assert payload["draft"] == edited.json()
+    canonical = json.dumps(
+        edited.json(), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode()
+    assert payload["content_sha256"] == hashlib.sha256(canonical).hexdigest()
+    assert payload["draft"]["config"]["headers"][0] == {
+        "name": "authorization",
+        "value": {"secret_id": "qa-token", "version": 2},
+        "sensitive": False,
+    }
+    # Reconstructing the control plane must load the committed version.
+    async with client() as second:
+        loaded = await second.get(url, headers=AUTH)
+        assert loaded.status_code == 200
+        assert loaded.headers["cache-control"] == "no-store"
+        assert loaded.json() == payload
+        exact_retry = await second.put(url, headers=AUTH, json=edited.json())
+        assert exact_retry.status_code == 200
+        assert exact_retry.json() == payload
+        missing = await second.get(f"{ASSET}/{version + 1}", headers=AUTH)
+        assert missing.status_code == 404
+
+
+async def test_project_and_role_isolation(storage):
+    async def unread_body():
+        pytest.fail("unauthorized PUT read the request body")
+        yield b"{}"
+
+    url = f"{ASSET}/1"
+    other_url = url.replace("/p1/", "/p2/")
+    async with client() as api:
+        assert (await api.put(url, headers=AUTH, json=DRAFT)).status_code == 200
+        for headers, status in (
+            ({}, 401),
+            ({"Authorization": f"Bearer {VIEWER}"}, 403),
+            (OTHER_AUTH, 403),
+        ):
+            assert (await api.get(url, headers=headers)).status_code == status
+            response = await api.put(
+                url, headers={**headers, "Content-Type": "application/json"}, content=unread_body()
+            )
+            assert response.status_code == status
+        assert (await api.get(other_url, headers=OTHER_AUTH)).status_code == 404
+        assert (await api.put(other_url, headers=OTHER_AUTH, json=DRAFT)).status_code == 422
+        other_draft = {**DRAFT, "spec": {**DRAFT["spec"], "project_id": "p2", "path": "/other"}}
+        assert (await api.put(other_url, headers=OTHER_AUTH, json=other_draft)).status_code == 200
+        assert (await api.get(other_url, headers=AUTH)).status_code == 403
+        assert (await api.get(other_url, headers=OTHER_AUTH)).json()["draft"]["spec"]["path"] == (
+            "/other"
+        )
+        assert (await api.get(url, headers=AUTH)).json()["draft"]["spec"]["path"] == "/status"
+
+
+async def test_invalid_submissions_are_redacted_and_never_saved(storage):
+    marker = "synthetic-private-marker"
+    url = f"{ASSET}/1"
+    candidates = [
+        ({**DRAFT, "spec": {**DRAFT["spec"], "request_id": marker}}, url),
+        (DRAFT, f"{ASSET}/{marker}"),
+        (DRAFT, f"{ASSET}/0"),
+        (DRAFT, f"{ASSET}/01"),
+        (DRAFT, url.replace("/status/", "/%00/")),
+        (
+            {**DRAFT, "config": {**DRAFT["config"], "base_url": f"http://{marker}@localhost"}},
+            url,
+        ),
+    ]
+    for name, value, sensitive in [
+        ("AUTHORIZATION", marker, False),
+        ("X-Private", marker, True),
+        ("Cookie", {"secret_id": marker, "version": 0}, False),
+        ("X-Api-Key", {"secret_id": "qa-token", "version": 1, "plaintext": marker}, False),
+    ]:
+        config = {
+            **DRAFT["config"],
+            "headers": [{"name": name, "value": value, "sensitive": sensitive}],
+        }
+        candidates.append(({**DRAFT, "config": config}, url))
+
+    async with client() as api:
+        for draft, path in candidates:
+            result = await api.put(path, headers=AUTH, json=draft)
+            assert result.status_code == 422
+            assert result.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_INVALID"}}
+        for content, status in [
+            (b'{"spec":{},"spec":{}}', 422),
+            (b" " * (64 * 1024 + 1), 413),
+        ]:
+            result = await api.put(
+                url, headers={**AUTH, "Content-Type": "application/json"}, content=content
+            )
+            assert result.status_code == status
+        assert (await api.put(url, headers=AUTH, content=b"{}")).status_code == 415
+        assert (await api.get(f"{ASSET}/{marker}", headers=AUTH)).json() == {
+            "detail": {"code": "HTTP_REQUEST_DRAFT_INVALID"}
+        }
+        assert (await api.get(url, headers=AUTH)).status_code == 404
+
+
+async def test_concurrent_saves_preserve_the_winner_and_older_version(storage):
+    async with client() as first, client() as second:
+        old = await first.put(f"{ASSET}/1", headers=AUTH, json=DRAFT)
+        assert old.status_code == 200
+        changed = {**DRAFT, "spec": {**DRAFT["spec"], "path": "/candidate"}}
+        url = f"{ASSET}/2"
+        writes = await asyncio.gather(
+            first.put(url, headers=AUTH, json=DRAFT),
+            second.put(url, headers=AUTH, json=changed),
+        )
+        assert sorted(reply.status_code for reply in writes) == [200, 409]
+        winner = next(reply.json() for reply in writes if reply.status_code == 200)
+        loser = next(reply.json() for reply in writes if reply.status_code == 409)
+        assert loser == {"detail": {"code": "HTTP_REQUEST_DRAFT_VERSION_CONFLICT"}}
+        assert (await second.get(url, headers=AUTH)).json() == winner
+        assert (await second.get(f"{ASSET}/1", headers=AUTH)).json() == old.json()
+
+
+async def test_corrupted_draft_returns_fixed_error(storage):
+    url = f"{ASSET}/1"
+    async with client() as api:
+        written = await api.put(url, headers=AUTH, json=DRAFT)
+        assert written.status_code == 200
+        unsafe = dict(written.json()["draft"])
+        unsafe["config"]["headers"][0]["value"] = "synthetic-private-marker"
+        content = json.dumps(
+            unsafe, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode()
+        checksum = hashlib.sha256(content).hexdigest()
+        if isinstance(storage, Path):
+            with sqlite3.connect(storage) as db:
+                db.execute(
+                    "UPDATE http_draft_versions SET content = ?, content_sha256 = ?",
+                    (content, checksum),
+                )
+        else:
+            with psycopg.connect(storage) as db:
+                db.execute(
+                    "UPDATE http_draft_versions SET content = %s, content_sha256 = %s",
+                    (content, checksum),
+                )
+        loaded = await api.get(url, headers=AUTH)
+        assert loaded.status_code == 500
+        assert loaded.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_VERSION_CORRUPT"}}
