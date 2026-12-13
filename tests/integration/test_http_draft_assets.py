@@ -1256,6 +1256,109 @@ async def test_prepare_next_serial_step_from_saved_snapshot(
     )
 
 
+async def test_serial_scenario_pins_query_bindings(storage, forbid_target_connections):
+    url = f"{SCENARIO_VERSION}/11"
+    legacy_url = f"{SCENARIO_VERSION}/12"
+    async with client() as api:
+        produce = await _scenario_asset(api, "produce", 1)
+        consume = await _scenario_asset(
+            api,
+            "consume",
+            2,
+            query=[("id", "old"), ("alternate", "old"), ("repeat", "x"), ("repeat", "y")],
+        )
+        first = {**produce, "extract": {"sample": "$.id"}}
+        second = {**consume, "variables": {"sample": "${txn.sample}"}}
+        bindings = {"sample": "id"}
+        draft = {
+            "mode": "serial",
+            "steps": [first, {**second, "query_bindings": bindings}],
+        }
+        for steps in (
+            [{**second, "query_bindings": bindings}, first],
+            [first, {**second, "query_bindings": {"unknown": "id"}}],
+            [first, {**second, "query_bindings": {"sample": "repeat"}}],
+            [first, {**second, "query_bindings": {"sample": "ID"}}],
+            [first, {**second, "query_bindings": None}],
+            [
+                first,
+                {
+                    **second,
+                    "variables": {**second["variables"], "other": "${txn.sample}"},
+                    "query_bindings": {**bindings, "other": "id"},
+                },
+            ],
+        ):
+            invalid = {**draft, "steps": steps}
+            for method, path in (("POST", SCENARIO_VALIDATION), ("PUT", url)):
+                rejected = await api.request(method, path, headers=AUTH, json=invalid)
+                assert rejected.status_code == 422
+                assert rejected.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_INVALID"}}
+        assert (await api.get(url, headers=AUTH)).status_code == 404
+
+        validated = await api.post(SCENARIO_VALIDATION, headers=AUTH, json=draft)
+        assert validated.status_code == 200
+        saved = await api.put(url, headers=AUTH, json=draft)
+        assert saved.status_code == 200
+        assert validated.json() == saved.json()["draft"]
+        assert saved.json()["draft"]["steps"][1]["query_bindings"] == bindings
+        encoded = json.dumps(saved.json()["draft"], sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        assert saved.json()["content_sha256"] == digest
+        changed = {**draft, "steps": [first, {**second, "query_bindings": {"sample": "alternate"}}]}
+        conflict = await api.put(url, headers=AUTH, json=changed)
+        assert conflict.status_code == 409
+        assert conflict.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_VERSION_CONFLICT"}}
+
+        legacy_draft = {**draft, "steps": [first, second]}
+        legacy = await api.put(legacy_url, headers=AUTH, json=legacy_draft)
+        assert legacy.status_code == 200
+        legacy_digest = legacy.json()["content_sha256"]
+        assert legacy_digest != digest
+        legacy_encoded = json.dumps(legacy.json()["draft"], sort_keys=True, separators=(",", ":"))
+        assert legacy_digest == hashlib.sha256(legacy_encoded.encode()).hexdigest()
+
+    async with client() as restarted:
+        assert (await restarted.get(url, headers=AUTH)).content == saved.content
+        assert (await restarted.put(url, headers=AUTH, json=draft)).content == saved.content
+        result = await restarted.get(
+            f"{url}/snapshot", headers=AUTH, params={"content_sha256": digest}
+        )
+        assert result.status_code == 200
+        snapshot = SerialHttpScenarioSnapshot.model_validate_json(result.content)
+        assert snapshot.payload.steps[1].query_bindings == bindings
+
+        empty = {**draft, "steps": [first, {**second, "query_bindings": {}}]}
+        assert (await restarted.get(legacy_url, headers=AUTH)).content == legacy.content
+        assert (await restarted.put(legacy_url, headers=AUTH, json=empty)).content == legacy.content
+        legacy_result = await restarted.get(
+            f"{legacy_url}/snapshot", headers=AUTH, params={"content_sha256": legacy_digest}
+        )
+        assert legacy_result.status_code == 200
+        assert "query_bindings" not in legacy_result.json()["payload"]["steps"][1]
+        legacy_snapshot = SerialHttpScenarioSnapshot.model_validate_json(legacy_result.content)
+
+    responses = (SerialHttpStepResponse(True, b'{"id":"a &"}'),)
+    prepared = prepare_next_serial_step(snapshot, responses)
+    legacy_step = prepare_next_serial_step(legacy_snapshot, responses)
+    request = scenarios.prepare_serial_http_request(prepared)
+    assert request.url == "https://example.invalid/v2?id=a+%26&alternate=old&repeat=x&repeat=y"
+    assert request == scenarios.prepare_serial_http_request(prepared, query_bindings=bindings)
+    assert request == scenarios.prepare_serial_http_request(legacy_step, query_bindings=bindings)
+    with pytest.raises(PreparationError, match="^SERIAL_QUERY_BINDINGS_INVALID$"):
+        scenarios.prepare_serial_http_request(prepared, query_bindings={"sample": "alternate"})
+
+    tampered = result.json()
+    tampered["payload"]["steps"][1]["query_bindings"]["sample"] = "alternate"
+    with pytest.raises(ValueError, match="scenario snapshot digest mismatch"):
+        SerialHttpScenarioSnapshot.model_validate(tampered)
+    tampered["payload"]["steps"][1]["query_bindings"]["sample"] = "repeat"
+    encoded = json.dumps(tampered["payload"], sort_keys=True, separators=(",", ":"))
+    tampered["digest"] = hashlib.sha256(encoded.encode()).hexdigest()
+    with pytest.raises(ValueError, match="QUERY_BINDING_INVALID"):
+        SerialHttpScenarioSnapshot.model_validate(tampered)
+
+
 async def test_prepare_serial_http_request_from_saved_snapshot(storage, forbid_target_connections):
     url = f"{SCENARIO_VERSION}/10"
     async with client() as api:

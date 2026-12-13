@@ -2,7 +2,7 @@
 
 import re
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from urllib.parse import quote, urlencode
 
@@ -10,6 +10,7 @@ from pydantic import JsonValue
 
 from .models import (
     Header,
+    HttpRequestSpec,
     ProfileRef,
     SecretRef,
     Snapshot,
@@ -115,6 +116,12 @@ def _header_value(value: str) -> str:
         raise PreparationError("INVALID_HEADER_VALUE") from None
 
 
+def check_query_binding_targets(spec: HttpRequestSpec, names: Iterable[str]) -> None:
+    counts = Counter(param.name for param in spec.query)
+    if any(counts[name] != 1 for name in names):
+        raise PreparationError("QUERY_BINDING_INVALID")
+
+
 def prepare_request(
     snapshot: Snapshot,
     context: dict,
@@ -135,9 +142,7 @@ def prepare_request(
 
     query_values = query_values or {}
     if query_values:
-        counts = Counter(param.name for param in spec.query)
-        if any(counts[name] != 1 for name in query_values):
-            raise PreparationError("QUERY_BINDING_INVALID")
+        check_query_binding_targets(spec, query_values)
 
     secret_cache = {}
 
