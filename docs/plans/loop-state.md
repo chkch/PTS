@@ -2,6 +2,8 @@
 
 ## 已交付事项
 
+- 交付 Foundation 49040617555 双平台脱敏发布证据及 SHA-256 清单，保存从 CI 引擎作业核对的逐例结果。[发布证据](../poc/foundation-49040617555.md)
+
 - S001–S004-B 已合并至 `main`。包含本地资源预检、HTTP 配置解析与安全运行时、数据集解析与唯一分片计划，以及 k6/Locust 冒烟测试和单 API 快照执行。
 - S005-A/B 已合并至 `main`。包含 Go Native Executor 的本地 TTL 与停流原型，以及固定延迟桶、批次键和保守水位契约。
 - S005-C 已合并至 `main`。PostgreSQL 原子预留宿主与节点额度、唯一数据行段和账户租约，并持久化 fencing、账户隔离状态与 Outbox 事件。[PR #7](https://github.com/chkch/PTS/pull/7)
@@ -82,6 +84,8 @@
 - B02 交付项目授权的草稿编辑入口。导入结果可直接编辑并往返提交，敏感 Header 只保留固定版本的 S002 SecretRef。编辑在内存中完成。本条随对应 PR 合入 `main` 后生效。[编辑规格](../specs/b02-http-draft-edit/spec.md)
 
 ## 验证结果
+
+- 核对 #54 main 的 Linux/macOS 两组冒烟门槛及每平台 16 条用例结果，读回保存文件并验证 SHA-256 和仓库引用。#50 和 #53 的等效冒烟归档已跳过。[发布证据](../poc/foundation-49040617555.md)
 
 - 双数据库本地回归通过 379 项 Python 测试，其中 PostgreSQL 17.12 集成用例 16 项、ClickHouse 25.8.1.5101 集成用例 8 项。Ruff 和 Python 构建通过。[S005-C 验证](../poc/S005C-validation.md) · [S005-D 验证](../poc/S005D-validation.md)
 - 合并前 GitHub CI 全部通过，PR #7 为 5 项，PR #8 为 6 项，覆盖 Linux/macOS Python、引擎冒烟回归以及相应数据库集成。[PR #7 检查](https://github.com/chkch/PTS/pull/7/checks) · [PR #8 检查](https://github.com/chkch/PTS/pull/8/checks)
@@ -165,6 +169,8 @@
 - B02 新增 30 项草稿编辑契约在路由缺失时失败，实现后通过。验证项目隔离、普通头编辑、敏感头拒绝明文和引用往返、不合规输入脱敏，以及无进程、DNS 或目标连接。受控调试 15 项通过，仅使用服务端固定的回环 Mock 和合成数据。默认 Python 回归 575 项通过，108 项数据库或部署用例在本地跳过。Ruff 和 Python 构建通过。
 
 ## 待办
+
+- Foundation 49040617555 的原 ZIP 核验因 Cloud 下载代理返回 403 阻塞，最早于 2026-12-19 23:33:08 UTC 到期。现有持久结果来自 CI 作业，整体验收沿用追踪矩阵状态。[发布证据](../poc/foundation-49040617555.md#原-zip-来源)
 
 - FR02 待接入受控调试的响应断言、资产保存和运行。P02 的 60 秒配置与实际请求/断言验收保留 `NOT_RUN`。
 
