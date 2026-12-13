@@ -57,7 +57,7 @@ _EXHAUSTION = {
 
 
 @contextmanager
-def _ledger_errors(context):
+def _ledger_errors(context, *, fallback: str | None = None):
     try:
         yield
     except ValidationError:
@@ -68,6 +68,10 @@ def _ledger_errors(context):
         context.abort(grpc.StatusCode.UNAVAILABLE, "LEASE_STORE_UNAVAILABLE")
     except MemberCatalogUnavailable:
         context.abort(grpc.StatusCode.UNAVAILABLE, "MEMBER_CATALOG_UNAVAILABLE")
+    except Exception:
+        if fallback is None:
+            raise
+        context.abort(grpc.StatusCode.INTERNAL, fallback)
 
 
 def _open_lease(lease: RunnerLease) -> wire.OpenLease:
@@ -152,9 +156,13 @@ class _Gateway(rpc.RunnerGatewayServicer):
             or re.fullmatch(r"[0-9a-f]{64}", request.plan_sha256) is None
         ):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "INVALID_CONNECTION_AUTHORIZATION")
-        with _ledger_errors(context):
+        with _ledger_errors(context, fallback="CONNECTION_AUTHORIZATION_FAILED"):
             self._store.recheck_staged_plan_command(
-                node, request.command_id, request.fencing_token, plan_sha256=request.plan_sha256
+                node,
+                request.command_id,
+                request.fencing_token,
+                plan_sha256=request.plan_sha256,
+                allow_published=node in self._published_snapshot_test_nodes,
             )
         return Empty()
 

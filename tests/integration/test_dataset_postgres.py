@@ -40,7 +40,7 @@ from pts_platform.leases import (
     RunnerRegistration,
 )
 from pts_platform.leases.plan import DatasetExecutionAdmission, DatasetExecutionAdmissionRequest
-from pts_platform.project_membership import PostgresProjectMembership
+from pts_platform.project_membership import MemberCatalogUnavailable, PostgresProjectMembership
 from pts_platform.scheduler import RunnerDatasetInput, prepare_dataset_shard, reserve_dataset_plan
 from pts_platform.version_storage import PostgresVersionRows, VersionTable
 from pydantic import ValidationError
@@ -1310,6 +1310,8 @@ def test_published_formal_staging_rechecks_original_binding(
         for node in ("n", "other"):
             with pytest.raises(LeaseError, match="RUNNER_COMMAND_NOT_FOUND"):
                 worker.recheck_staged_plan_command(node, command.command_id, token)
+        with pytest.raises(LeaseError, match="RUNNER_COMMAND_NOT_FOUND"):
+            worker.recheck_staged_plan_command("n", command.command_id, token, allow_published=True)
     with psycopg.connect(dsn) as db:
         assert db.execute(
             "SELECT fencing_token, outcome, completed_at IS NOT NULL FROM outbox_events"
@@ -2276,9 +2278,7 @@ def test_published_snapshot_mtls_delivery(
                 command.dataset_input.read_policy.exhaustion
                 == staged.dataset_input.read_policy.exhaustion
             )
-            with pytest.raises(grpc.RpcError) as rejected:
-                stub.AuthorizeConnection(request, timeout=3)
-            assert rejected.value.code() == grpc.StatusCode.NOT_FOUND
+            stub.AuthorizeConnection(request, timeout=3)
 
             wrong_receipt = wire.RunnerEvent(ack_command_id=command.command_id + 1)
             wrong_ack_stream = stub.Connect(iter([ready, wrong_receipt]), timeout=3)
@@ -2303,3 +2303,191 @@ def test_published_snapshot_mtls_delivery(
                 replay.cancel()
     finally:
         server.stop(0).wait()
+
+
+@pytest.mark.parametrize(
+    ("case", "status", "details", "decision"),
+    [
+        ("wrong_digest", "FAILED_PRECONDITION", "EXECUTION_PLAN_INVALID", "execution_plan_invalid"),
+        ("revoked_role", "PERMISSION_DENIED", "PERMISSION_DENIED", "permission_denied"),
+        (
+            "revoked_approval",
+            "PERMISSION_DENIED",
+            "EXECUTION_NOT_APPROVED",
+            "execution_not_approved",
+        ),
+        ("wrong_origin", "PERMISSION_DENIED", "EXECUTION_NOT_APPROVED", "execution_not_approved"),
+        (
+            "wrong_environment",
+            "PERMISSION_DENIED",
+            "EXECUTION_NOT_APPROVED",
+            "execution_not_approved",
+        ),
+        (
+            "new_version_only",
+            "PERMISSION_DENIED",
+            "EXECUTION_NOT_APPROVED",
+            "execution_not_approved",
+        ),
+        (
+            "snapshot_digest",
+            "FAILED_PRECONDITION",
+            "EXECUTION_PLAN_INVALID",
+            "execution_plan_invalid",
+        ),
+        (
+            "missing_publication",
+            "FAILED_PRECONDITION",
+            "EXECUTION_PLAN_INVALID",
+            "execution_plan_invalid",
+        ),
+        ("audit_error", "UNAVAILABLE", "LEASE_STORE_UNAVAILABLE", None),
+        ("catalog_unavailable", "UNAVAILABLE", "MEMBER_CATALOG_UNAVAILABLE", None),
+        ("unexpected_error", "INTERNAL", "CONNECTION_AUTHORIZATION_FAILED", None),
+        ("disabled", "PERMISSION_DENIED", "FORMAL_PLAN_DISABLED", None),
+        ("no_test_nodes", "NOT_FOUND", "RUNNER_COMMAND_NOT_FOUND", None),
+        ("other_test_node", "NOT_FOUND", "RUNNER_COMMAND_NOT_FOUND", None),
+        ("peer", "NOT_FOUND", "RUNNER_COMMAND_NOT_FOUND", None),
+        ("unmapped", "UNAUTHENTICATED", "RUNNER_CERTIFICATE_NOT_MAPPED", None),
+        ("bad_digest", "INVALID_ARGUMENT", "INVALID_CONNECTION_AUTHORIZATION", None),
+        ("wrong_token", "NOT_FOUND", "RUNNER_COMMAND_NOT_FOUND", None),
+        ("wrong_command", "NOT_FOUND", "RUNNER_COMMAND_NOT_FOUND", None),
+        ("expired", "NOT_FOUND", "RUNNER_COMMAND_NOT_FOUND", None),
+        ("stopping", "NOT_FOUND", "RUNNER_COMMAND_NOT_FOUND", None),
+        ("acknowledged", "NOT_FOUND", "RUNNER_COMMAND_NOT_FOUND", None),
+        ("superseded", "NOT_FOUND", "RUNNER_COMMAND_NOT_FOUND", None),
+        (
+            "allowed_then_revoked",
+            "PERMISSION_DENIED",
+            "EXECUTION_NOT_APPROVED",
+            "execution_not_approved",
+        ),
+    ],
+)
+def test_published_connection_authorization(
+    scheduler_db, published_reservation, tmp_path, case, status, details, decision
+):
+    import ssl
+
+    import grpc
+    from pts_platform.runner_gateway import create_server
+    from pts_platform.runner_proto import runner_pb2 as wire
+    from pts_platform.runner_proto.runner_pb2_grpc import RunnerGatewayStub
+    from runner_tls import certificates
+
+    dsn = scheduler_db
+    drafts, draft, selection, plan, membership, store = published_reservation
+    with psycopg.connect(dsn) as db:
+        db.execute("INSERT INTO runner_nodes VALUES ('peer', 'h', 10, 10, 10, 10, 10, 2)")
+    for node in ("n", "peer"):
+        store.register_runner(RunnerRegistration(node_id=node, node_name=node, agent_version="1"))
+    submission = DatasetExecutionAdmissionRequest.model_validate(selection)
+    lease = reserve_formal(dsn, store, submission).lease
+    assert store.deliver_runner_command() == "delivered"
+    (command,) = store.list_staged_plan_commands("n", include_published=True)
+    digest = checksum(plan)
+
+    if case == "revoked_role":
+        membership.change("p1", "admin", "qa", "operator", None)
+    elif case == "revoked_approval":
+        membership.replace_execution_approvals("p1", ())
+    elif case in {"wrong_origin", "wrong_environment", "new_version_only", "allowed_then_revoked"}:
+        saved = drafts.save("p1", "orders", 2, draft)
+        drafts.publish("p1", "orders", 2, saved.content_sha256)
+        next_snapshot = drafts.snapshot_published("p1", "orders", 2, saved.content_sha256)
+        next_plan = {**plan, "snapshot": next_snapshot.model_dump(mode="json")}
+        if case != "allowed_then_revoked":
+            membership.replace_execution_approvals(
+                "p1",
+                (
+                    ExecutionApproval(
+                        project_id="p1",
+                        environment="UAT" if case == "wrong_environment" else "SIT",
+                        plan_sha256=checksum(next_plan) if case == "new_version_only" else digest,
+                        target_origins=(
+                            "https://elsewhere.example"
+                            if case == "wrong_origin"
+                            else "https://shop.example",
+                        ),
+                    ),
+                ),
+            )
+
+    if case == "acknowledged":
+        store.ack_runner_command("n", command.command_id, formal=True)
+    with psycopg.connect(dsn) as db:
+        if case == "expired":
+            db.execute("UPDATE resource_leases SET expires_at = clock_timestamp()")
+        elif case == "stopping":
+            db.execute("UPDATE resource_leases SET stop_requested = true")
+        elif case == "superseded":
+            db.execute("UPDATE runner_commands SET superseded = true")
+        elif case == "snapshot_digest":
+            db.execute(
+                "UPDATE dataset_execution_plans "
+                "SET plan = jsonb_set(plan, '{snapshot,digest}', %s)",
+                (Jsonb("0" * 64),),
+            )
+        elif case == "missing_publication":
+            db.execute(
+                "UPDATE dataset_execution_plans SET plan = plan #- '{snapshot,payload,publication}'"
+            )
+        elif case == "audit_error":
+            db.execute("ALTER TABLE project_execution_audit ADD CHECK (phase <> 'connection')")
+
+    def catalog():
+        if case == "catalog_unavailable":
+            raise MemberCatalogUnavailable("synthetic catalog failure")
+        if case == "unexpected_error":
+            raise RuntimeError("synthetic private error")
+        return {"qa": {"p1": "operator"}}
+
+    gateway_store = PostgresLeaseStore(dsn, execution_members=catalog)
+    ca, root, pairs = certificates(tmp_path)
+    options = {}
+    if case != "no_test_nodes":
+        options["published_snapshot_test_nodes"] = (
+            {"peer"} if case == "other_test_node" else {"n", "peer"}
+        )
+    server, port = create_server(
+        gateway_store,
+        "127.0.0.1:0",
+        server_key=pairs["server"][0],
+        server_chain=pairs["server"][1],
+        runner_ca=ca,
+        certificate_nodes={
+            hashlib.sha256(ssl.PEM_cert_to_DER_cert(pairs[cert][1].decode())).hexdigest(): node
+            for cert, node in (("n1", "n"), ("n2", "peer"))
+        },
+        formal_enabled=case != "disabled",
+        **options,
+    )
+    cert = {"peer": "n2", "unmapped": "unknown"}.get(case, "n1")
+    request = wire.AuthorizeConnectionRequest(
+        command_id=command.command_id + (case == "wrong_command"),
+        fencing_token=lease.fencing_token + (case == "wrong_token"),
+        plan_sha256={"wrong_digest": "0" * 64, "bad_digest": "invalid"}.get(case, digest),
+    )
+    server.start()
+    try:
+        with grpc.secure_channel(
+            f"localhost:{port}", grpc.ssl_channel_credentials(root, *pairs[cert])
+        ) as channel:
+            authorize = RunnerGatewayStub(channel).AuthorizeConnection
+            if case == "allowed_then_revoked":
+                assert authorize(request, timeout=3).SerializeToString() == b""
+                membership.replace_execution_approvals("p1", ())
+            with pytest.raises(grpc.RpcError) as rejected:
+                authorize(request, timeout=3)
+            assert rejected.value.code() == grpc.StatusCode[status]
+            assert rejected.value.details() == details
+    finally:
+        server.stop(0).wait()
+
+    expected = ["authorized"] if case == "allowed_then_revoked" else []
+    if decision:
+        expected.append(decision)
+    connection = [a for a in membership.execution_audit("p1", 0).items if a.phase == "connection"]
+    assert [
+        (a.decision, a.actor_member_id, a.plan_sha256, a.fencing_token) for a in connection
+    ] == [(item, "qa", digest, lease.fencing_token) for item in expected]
