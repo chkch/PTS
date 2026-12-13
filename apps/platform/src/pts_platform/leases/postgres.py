@@ -9,6 +9,7 @@ import psycopg
 from psycopg import Connection, IsolationLevel
 from psycopg.rows import DictRow, dict_row
 from psycopg.types.json import Jsonb
+from pydantic import TypeAdapter
 
 from pts_platform.datasets.allocation import DatasetExhausted, plan_unique
 from pts_platform.datasets.models import Allocation, DatasetRef, ReadPolicy, ShardDemand
@@ -51,6 +52,7 @@ from .plan import (
 )
 
 RECLAIM_BUFFER = timedelta(seconds=5)
+_BOUND_SUBMISSION = TypeAdapter(DatasetExecutionAdmission | PublishedDatasetExecutionAdmission)
 _SHARD_MATCH = "project_id = %s AND run_id = %s AND shard_id = %s"
 _LEASE_MATCH = f"{_SHARD_MATCH} AND attempt = %s"
 _LOCK_SHARD = f"SELECT 1 FROM lease_shards WHERE {_SHARD_MATCH} FOR UPDATE"
@@ -419,13 +421,17 @@ def _require_registered(conn: Connection[DictRow], runner_id: str) -> None:
 def _bound_submission(
     row: DictRow, key: LeaseKey, allocation: Allocation | None, policy: ReadPolicy
 ) -> tuple[DatasetExecutionAdmission, ExecutionAuthorization]:
-    submission = DatasetExecutionAdmission.model_validate(
+    submission = _BOUND_SUBMISSION.validate_python(
         {"environment": row["environment"], "plan": row["plan"]}
     )
     auth = submission.plan.authorization(key.project_id, submission.environment)
     if (
         allocation is None
         or auth.plan_sha256 != row["plan_sha256"]
+        or (
+            isinstance(submission, PublishedDatasetExecutionAdmission)
+            and checksum(row["plan"]) != auth.plan_sha256
+        )
         or submission.plan.dataset.dataset_ref != allocation.dataset_ref
         or submission.plan.dataset.read_policy != policy
     ):
@@ -637,11 +643,22 @@ class PostgresLeaseStore:
         return tuple(_runner_command(row) for row in rows)
 
     def list_staged_plan_commands(
-        self, runner_id: str, *, limit: int = 128
+        self, runner_id: str, *, limit: int = 128, include_published: bool = False
     ) -> tuple[StagedDatasetCommand, ...]:
-        """Read unacknowledged formal plans for an authenticated target Runner."""
+        """Read formal plans for the authenticated target node.
+
+        Published snapshots are available by opt-in for trusted internal inspection.
+        """
         with self._connect() as conn:
-            rows = self._pending_commands(conn, runner_id, limit, True, False, formal=True)
+            rows = self._pending_commands(
+                conn,
+                runner_id,
+                limit,
+                True,
+                False,
+                formal=True,
+                include_published=include_published,
+            )
         commands = []
         for row in rows:
             command = _runner_command(row)
@@ -733,6 +750,7 @@ class PostgresLeaseStore:
         *,
         formal: bool = False,
         command_id: int | None = None,
+        include_published: bool = False,
     ) -> list[DictRow]:
         _require_registered(conn, runner_id)
         return conn.execute(
@@ -756,6 +774,7 @@ class PostgresLeaseStore:
               AND c.acknowledged_at IS NULL AND NOT c.superseded
               AND (%s::bigint IS NULL OR c.event_id = %s)
               AND (%s OR d.read_policy IS NULL)
+              AND (%s OR NOT coalesce((p.plan #> '{snapshot,payload}') ? 'publication', false))
               AND (
                 e.event_type = 'closed'
                 OR (e.event_type = 'stop_requested' AND %s AND l.status = 'active')
@@ -770,6 +789,7 @@ class PostgresLeaseStore:
                 command_id,
                 command_id,
                 include_dataset_commands,
+                include_published,
                 include_stop_requests,
                 limit,
             ),

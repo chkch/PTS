@@ -19,6 +19,7 @@ from alembic import command
 from alembic.config import Config
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
+from psycopg.types.json import Jsonb
 from pts_platform.control_plane import app_from_environment
 from pts_platform.datasets.allocation import plan_unique
 from pts_platform.datasets.execution import DatasetExecutionConfig
@@ -990,7 +991,7 @@ def reserve_formal(dsn, ledger, submission, *, attempt=1, accounts=None):
 @pytest.fixture
 def published_reservation(scheduler_db, monkeypatch):
     def no_target_network(*_args, **_kwargs):
-        pytest.fail("reservation must not resolve or contact a target")
+        pytest.fail("formal reservation and staging must not resolve or contact a target")
 
     monkeypatch.setattr(socket, "getaddrinfo", no_target_network)
     monkeypatch.setattr(socket.socket, "connect", no_target_network)
@@ -1188,6 +1189,167 @@ def test_legacy_formal_reservation_preserves_original_binding(scheduler_db):
                 submission.plan.model_dump(mode="json"),
             )
         ]
+
+
+@pytest.mark.parametrize(
+    ("change", "decision"),
+    [
+        ("new_publication", "authorized"),
+        ("approval_revoked", "execution_not_approved"),
+        ("other_version_approved", "execution_not_approved"),
+        ("other_origin_approved", "execution_not_approved"),
+        ("role_revoked", "permission_denied"),
+        ("actor_changed", "permission_denied"),
+        ("stored_digest", "execution_plan_invalid"),
+        ("snapshot_digest", "execution_plan_invalid"),
+        ("publication_status_missing", "execution_plan_invalid"),
+        ("publication_version", "execution_plan_invalid"),
+        ("publication_digest", "execution_plan_invalid"),
+        ("publication_project", "execution_plan_invalid"),
+        ("publication_request", "execution_plan_invalid"),
+    ],
+)
+def test_published_formal_staging_rechecks_original_binding(
+    scheduler_db, published_reservation, change, decision
+):
+    dsn = scheduler_db
+    drafts, draft, selection, plan, membership, ledger = published_reservation
+    submission = DatasetExecutionAdmissionRequest.model_validate(selection)
+    token = reserve_formal(dsn, ledger, submission).lease.fencing_token
+    digest = checksum(plan)
+    audited_actor = "qa"
+    audited_digest = digest
+    worker = PostgresLeaseStore(dsn, execution_members=lambda: {"qa": {"p1": "operator"}})
+    with psycopg.connect(dsn) as db:
+        db.execute("INSERT INTO runner_nodes VALUES ('other', 'h', 10, 10, 10, 10, 10, 2)")
+    for node in ("n", "other"):
+        worker.register_runner(
+            RunnerRegistration(node_id=node, node_name=node, agent_version="test")
+        )
+    assert PostgresLeaseStore(dsn).deliver_runner_command() == "empty"
+    if change in ("new_publication", "other_version_approved"):
+        saved = drafts.save("p1", "orders", 2, draft)
+        drafts.publish("p1", "orders", 2, saved.content_sha256)
+        snapshot = drafts.snapshot_published("p1", "orders", 2, saved.content_sha256)
+        assert snapshot.digest != plan["snapshot"]["digest"]
+        if change == "other_version_approved":
+            digest_v2 = checksum({**plan, "snapshot": snapshot.model_dump(mode="json")})
+            membership.replace_execution_approvals(
+                "p1",
+                (
+                    ExecutionApproval(
+                        project_id="p1",
+                        environment="SIT",
+                        plan_sha256=digest_v2,
+                        target_origins=("https://shop.example",),
+                    ),
+                ),
+            )
+    elif change == "approval_revoked":
+        membership.replace_execution_approvals("p1", ())
+    elif change == "other_origin_approved":
+        membership.replace_execution_approvals(
+            "p1",
+            (
+                ExecutionApproval(
+                    project_id="p1",
+                    environment="SIT",
+                    plan_sha256=digest,
+                    target_origins=("https://other.example",),
+                ),
+            ),
+        )
+    elif change == "role_revoked":
+        membership.change("p1", "admin", "qa", "operator", None)
+    else:
+        with psycopg.connect(dsn) as db:
+            if change == "stored_digest":
+                audited_digest = "0" * 64
+                db.execute("UPDATE dataset_execution_plans SET plan_sha256 = %s", (audited_digest,))
+            elif change == "actor_changed":
+                audited_actor = "unknown"
+                db.execute(
+                    "UPDATE dataset_execution_plans SET actor_member_id = %s", (audited_actor,)
+                )
+            else:
+                snapshot = plan["snapshot"]
+                publication = snapshot["payload"]["publication"]
+                if change == "snapshot_digest":
+                    snapshot["digest"] = "0" * 64
+                    audited_digest = checksum(plan)
+                elif change == "publication_status_missing":
+                    del publication["status"]
+                else:
+                    field, value = {
+                        "publication_version": ("version", 2),
+                        "publication_digest": ("content_sha256", "0" * 64),
+                        "publication_project": ("project_id", "p2"),
+                        "publication_request": ("request_id", "other"),
+                    }[change]
+                    publication[field] = value
+                    snapshot["digest"] = checksum(snapshot["payload"])
+                    if change in ("publication_project", "publication_request"):
+                        audited_digest = checksum(plan)
+                db.execute(
+                    "UPDATE dataset_execution_plans SET plan = %s, plan_sha256 = %s",
+                    (Jsonb(plan), audited_digest),
+                )
+
+    outcome = "delivered" if decision == "authorized" else "discarded"
+    assert worker.deliver_runner_command() == outcome
+    assert worker.deliver_runner_command() == "empty"
+    assert worker.list_runner_commands("n") == ()
+    assert worker.list_staged_plan_commands("n") == ()
+    if outcome == "delivered":
+        assert worker.list_staged_plan_commands("other", include_published=True) == ()
+        commands = worker.list_staged_plan_commands("n", include_published=True)
+        (command,) = commands
+        assert command.lease.fencing_token == token
+        assert command.submission.model_dump(mode="json") == {"environment": "SIT", "plan": plan}
+        assert command.submission.plan.authorization("p1", "SIT").plan_sha256 == digest
+        for node in ("n", "other"):
+            with pytest.raises(LeaseError, match="RUNNER_COMMAND_NOT_FOUND"):
+                worker.recheck_staged_plan_command(node, command.command_id, token)
+    with psycopg.connect(dsn) as db:
+        assert db.execute(
+            "SELECT fencing_token, outcome, completed_at IS NOT NULL FROM outbox_events"
+        ).fetchall() == [(token, outcome, True)]
+        assert db.execute("SELECT node_id, formal FROM runner_commands").fetchall() == (
+            [("n", True)] if outcome == "delivered" else []
+        )
+    assert [
+        (event.phase, event.actor_member_id, event.plan_sha256, event.fencing_token, event.decision)
+        for event in membership.execution_audit("p1", 0).items
+    ] == [
+        ("reservation", "qa", digest, token, "authorized"),
+        ("staging", audited_actor, audited_digest, token, decision),
+    ]
+
+
+def test_published_formal_staging_rolls_back_command_and_audit(scheduler_db, published_reservation):
+    dsn = scheduler_db
+    _, _, selection, _, membership, ledger = published_reservation
+    submission = DatasetExecutionAdmissionRequest.model_validate(selection)
+    token = reserve_formal(dsn, ledger, submission).lease.fencing_token
+    with psycopg.connect(dsn) as db:
+        db.execute(
+            "ALTER TABLE outbox_events ADD CONSTRAINT test_complete_failure "
+            "CHECK (completed_at IS NULL)"
+        )
+    with pytest.raises(psycopg.errors.CheckViolation, match="test_complete_failure"):
+        ledger.deliver_runner_command()
+    with psycopg.connect(dsn) as db:
+        assert db.execute("SELECT count(*) FROM runner_commands").fetchone() == (0,)
+        assert db.execute(
+            "SELECT fencing_token, completed_at, outcome FROM outbox_events"
+        ).fetchall() == [(token, None, None)]
+        db.execute("ALTER TABLE outbox_events DROP CONSTRAINT test_complete_failure")
+    assert [event.phase for event in membership.execution_audit("p1", 0).items] == ["reservation"]
+    assert ledger.deliver_runner_command() == "delivered"
+    assert [event.phase for event in membership.execution_audit("p1", 0).items] == [
+        "reservation",
+        "staging",
+    ]
 
 
 @pytest.mark.parametrize("change", ["approval", "plan"])
