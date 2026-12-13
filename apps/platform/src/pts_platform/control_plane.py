@@ -4,7 +4,7 @@ import hashlib
 import os
 import re
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -73,6 +73,7 @@ _MAX_ROLE_BYTES = 1024
 _MAX_EXECUTION_BYTES = 12 * 1024
 _MAX_ADMISSION_BYTES = 64 * 1024
 _MAX_DRAFT_BYTES = 64 * 1024
+_MAX_SCENARIO_DRAFT_BYTES = 64 * 1024
 _MAX_PUBLICATION_BYTES = 1024
 _DRAFT_VERSION = re.compile(r"[1-9][0-9]{0,127}")
 _DRAFT_ASSET_ID = TypeAdapter(ID)
@@ -102,6 +103,11 @@ class ProjectWriter(Contract):
 class HttpDraftImport(Contract):
     request_id: ID
     source: StrictStr
+
+
+class SerialHttpScenarioDraft(Contract):
+    mode: Literal["serial"]
+    steps: Annotated[tuple[HttpPublishedVersion, ...], Field(min_length=1, max_length=100)]
 
 
 ExpectedHttpStatus = Annotated[StrictInt, Field(ge=100, le=599)]
@@ -519,6 +525,49 @@ def create_control_plane(
             snapshot = await run_in_threadpool(draft_versions.snapshot_published, *key, checksum)
             response.headers["Cache-Control"] = "no-store"
             return snapshot
+
+        @app.post(
+            "/api/v1/projects/{project_id}/http-scenario-drafts/validate",
+            openapi_extra={
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": "#/components/schemas/SerialHttpScenarioDraft"}
+                        }
+                    },
+                }
+            },
+        )
+        async def validate_serial_http_scenario_draft(
+            request: Request,
+            response: Response,
+            authorized_project: Annotated[str, Depends(authorize_write)],
+        ) -> SerialHttpScenarioDraft:
+            draft = await _read_json_request(
+                request, SerialHttpScenarioDraft, _MAX_SCENARIO_DRAFT_BYTES, "HTTP_SCENARIO_DRAFT"
+            )
+            if "\x00" in authorized_project or any(
+                step.project_id != authorized_project
+                or "\x00" in step.request_id
+                or not _DRAFT_VERSION.fullmatch(str(step.version))
+                for step in draft.steps
+            ):
+                raise HTTPException(422, detail={"code": "HTTP_SCENARIO_DRAFT_INVALID"})
+
+            resolved = []
+            for step in draft.steps:
+                resolved.append(
+                    await run_in_threadpool(
+                        draft_versions.resolve_published,
+                        authorized_project,
+                        step.request_id,
+                        step.version,
+                        step.content_sha256,
+                    )
+                )
+            response.headers["Cache-Control"] = "no-store"
+            return SerialHttpScenarioDraft(mode=draft.mode, steps=tuple(resolved))
 
     @app.post(
         "/api/v1/projects/{project_id}/http-request-debug",

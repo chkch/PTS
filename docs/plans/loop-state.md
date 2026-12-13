@@ -115,6 +115,8 @@
 
 - B02 在 `/http-request-debug` 接入已发布固定引用的只读查询。按项目、请求 ID、固定版本和已核对摘要调用 #61 的控制面 GET。查询复用项目编辑权限，仅显示发布引用。[浏览器只读查询规格](../specs/b02-browser-http-publication-readback/spec.md)
 
+- B03 交付项目内串行 HTTP 场景草稿校验。控制面复用 B02 的项目编辑权限和已发布引用解析，按提交顺序返回核验后的固定版本与摘要。[串行草稿规格](../specs/b03-serial-http-scenario-draft/spec.md)
+
 ## 验证结果
 
 - 核对 #54 main 的 Linux/macOS 两组冒烟门槛及每平台 16 条用例结果，读回保存文件并验证 SHA-256 和仓库引用。#50 和 #53 的等效冒烟归档已跳过。[发布证据](../poc/foundation-49040617555.md)
@@ -236,6 +238,8 @@
 
 - B02 的两个新增 Chromium 查询用例在基线 `5803413` 因入口缺失失败，接入后均通过。覆盖刷新后按原精确版本读回、未发布、摘要错误、只读及跨项目拒绝。浏览器仅发送同源 GET，合成草稿及发布记录前后相同，Mock 业务请求为零。默认 Python 回归 630 项通过、218 项跳过。Ruff、JS 语法和 Python 构建通过。[浏览器只读查询回归](../specs/b02-browser-http-publication-readback/spec.md#回归记录)
 
+- B03 的四项 SQLite 入口测试在主干基线 `2f08a6e` 因路由缺失失败，接入后 SQLite 与隔离 PostgreSQL 17.12 各四项通过。覆盖更新版本后读回旧引用、同一引用重复出现、项目权限、未发布与摘要冲突。测试探针拦截合成目标的 DNS 和连接，校验前后记录数一致。HTTP 资产回归 44 项通过，2 项孤立记录用例因 PostgreSQL 外键约束跳过。默认回归 634 项通过、222 项跳过，Ruff 和 Python 构建通过。[验收](../specs/b03-serial-http-scenario-draft/spec.md#验收)
+
 ## 待办
 
 - Foundation 49040617555 的原 ZIP 核验因 Cloud 下载代理返回 403 阻塞，最早于 2026-12-19 23:33:08 UTC 到期。现有持久结果来自 CI 作业，整体验收沿用追踪矩阵状态。[发布证据](../poc/foundation-49040617555.md#原-zip-来源)
@@ -245,9 +249,12 @@
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
 - P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，升级到 `0012_formal_runner_receipts`，配置共享成员目录、PostgreSQL 审批、节点专用执行目录与可信 IP/端口表，同时部署支持租约停流标志的 Gateway 和 Go Runner。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
+- FR05 还需补齐场景版本、变量传递、独立链路、并行与漏斗。P05 登录、下单、查询、撤单和失败处理的整链验收保留 `NOT_RUN`。
 
 ## 下一轮入口
 
-下一入口是 P02 独立团队成员验收，待参与人员与单独授权明确后开始。按[浏览器调试验收步骤](../specs/p02-browser-http-debug/spec.md#任务与验收)使用受控 Mock 和合成参数。从打开页面计时，到配置完成且可发送时停止，核验 V1.2 的 ≤60 秒要求。另报打开页面到结果出现的用时，并独立核对实际请求和断言。B03 UI、正式发布快照执行、真实目标与跨主机验证另行授权。
+B03 后继代码入口是同项目的串行场景草稿固定版本保存与读取。保存时复用本轮校验，并保留步骤次序和精确发布引用。
+
+P02 独立团队成员验收待参与人员与单独授权明确后开始。按[浏览器调试验收步骤](../specs/p02-browser-http-debug/spec.md#任务与验收)使用受控 Mock 和合成参数。从打开页面计时，到配置完成且可发送时停止，核验 V1.2 的 ≤60 秒要求。另报打开页面到结果出现的用时，并独立核对实际请求和断言。B03 UI、正式发布快照执行、真实目标与跨主机验证另行授权。
 
 指定非生产部署及授权目标确认后，在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据。按清单填写脱敏代号，用 `python3 scripts/runner-evidence-preflight.py <清单.json>` 预检，再复核证据并推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 整栈验收。[跨主机脱敏清单与离线预检](../specs/p15-p16-offline-evidence/spec.md) · [验收追踪](V1.2-traceability.md)
