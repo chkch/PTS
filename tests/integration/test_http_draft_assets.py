@@ -17,6 +17,8 @@ from alembic.config import Config
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from pts_platform.control_plane import app_from_environment
+from pts_platform.http_spec.assets import PublishedSnapshot
+from pts_platform.http_spec.models import Snapshot
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = "/api/v1/projects/p1"
@@ -403,7 +405,60 @@ async def test_resolve_published_version_across_instances(storage, monkeypatch):
         assert wrong.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_REF_MISMATCH"}}
 
 
-async def test_resolve_requires_project_permission_valid_digest_and_publication(storage):
+async def test_snapshot_binds_the_published_draft_across_instances(storage, monkeypatch):
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("snapshot generation attempted a target connection")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unexpected_connection)
+    monkeypatch.setattr(socket.socket, "connect", unexpected_connection)
+    version = 10**30
+    publication = f"{ASSET}/{version}/publication"
+    snapshot_url = f"{publication}/snapshot"
+    changed = {**DRAFT, "spec": {**DRAFT["spec"], "path": "/new"}}
+    async with client() as first:
+        saved = await first.put(f"{ASSET}/{version}", headers=AUTH, json=DRAFT)
+        assert saved.is_success
+        digest = {"content_sha256": saved.json()["content_sha256"]}
+        published = await first.put(publication, headers=AUTH, json=digest)
+        assert published.is_success
+        result = await first.get(snapshot_url, headers=AUTH, params=digest)
+        assert result.status_code == 200
+        assert result.headers["cache-control"] == "no-store"
+        payload = result.json()["payload"]
+        assert payload["publication"] == published.json()
+        snapshot = PublishedSnapshot.model_validate_json(result.content)
+        with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+            Snapshot.model_validate_json(result.content)
+        assert snapshot.payload.spec.path == "/status"
+        assert snapshot.payload.config.connect_timeout_ms == 5000
+        assert snapshot.payload.config.headers[0].model_dump() == {
+            "name": "authorization",
+            "value": {"secret_id": "qa-token", "version": 2},
+            "sensitive": False,
+        }
+
+        newer = await first.put(f"{ASSET}/{version + 1}", headers=AUTH, json=changed)
+        assert newer.is_success
+        newer_digest = {"content_sha256": newer.json()["content_sha256"]}
+        assert newer_digest != digest
+
+    async with client() as restarted:
+        old = await restarted.get(snapshot_url, headers=AUTH, params=digest)
+        assert old.status_code == 200
+        assert old.content == result.content
+
+        wrong = await restarted.get(snapshot_url, headers=AUTH, params=newer_digest)
+        assert wrong.status_code == 409
+        assert wrong.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_REF_MISMATCH"}}
+
+    tampered = result.json()
+    tampered["payload"]["publication"]["version"] = version + 1
+    with pytest.raises(ValueError, match="snapshot digest mismatch"):
+        PublishedSnapshot.model_validate(tampered)
+
+
+@pytest.mark.parametrize("suffix", ["", "/snapshot"], ids=["reference", "snapshot"])
+async def test_resolve_requires_project_permission_valid_digest_and_publication(storage, suffix):
     url = f"{ASSET}/1"
     publication = f"{url}/publication"
     other_url = url.replace("/p1/", "/p2/")
@@ -411,7 +466,7 @@ async def test_resolve_requires_project_permission_valid_digest_and_publication(
         saved = await api.put(url, headers=AUTH, json=DRAFT)
         assert saved.is_success
         digest = {"content_sha256": saved.json()["content_sha256"]}
-        missing = await api.get(publication, headers=AUTH, params=digest)
+        missing = await api.get(f"{publication}{suffix}", headers=AUTH, params=digest)
         assert missing.status_code == 404
         assert missing.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_PUBLICATION_NOT_FOUND"}}
         connect = sqlite3.connect if isinstance(storage, Path) else psycopg.connect
@@ -424,22 +479,26 @@ async def test_resolve_requires_project_permission_valid_digest_and_publication(
             ({"Authorization": f"Bearer {VIEWER}"}, 403),
             (OTHER_AUTH, 403),
         ):
-            response = await api.get(publication, headers=headers)
+            response = await api.get(f"{publication}{suffix}", headers=headers)
             assert response.status_code == status
 
         other_draft = {**DRAFT, "spec": {**DRAFT["spec"], "project_id": "p2"}}
         other = await api.put(other_url, headers=OTHER_AUTH, json=other_draft)
         assert other.is_success
-        response = await api.get(f"{other_url}/publication", headers=OTHER_AUTH, params=digest)
+        response = await api.get(
+            f"{other_url}/publication{suffix}", headers=OTHER_AUTH, params=digest
+        )
         assert response.status_code == 404
         assert response.json() == missing.json()
 
         for params in ({}, {"content_sha256": "private-marker"}, list(digest.items()) * 2):
-            response = await api.get(publication, headers=AUTH, params=params)
+            response = await api.get(f"{publication}{suffix}", headers=AUTH, params=params)
             assert response.status_code == 422
             assert response.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_PUBLICATION_INVALID"}}
 
-        invalid_version = await api.get(f"{ASSET}/01/publication", headers=AUTH, params=digest)
+        invalid_version = await api.get(
+            f"{ASSET}/01/publication{suffix}", headers=AUTH, params=digest
+        )
         assert invalid_version.status_code == 422
         assert invalid_version.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_INVALID"}}
 
@@ -454,7 +513,8 @@ async def test_resolve_requires_project_permission_valid_digest_and_publication(
     ],
     ids=["marker-content", "marker-digest", "draft-content", "missing-draft"],
 )
-async def test_resolve_rejects_corrupt_published_versions(storage, corruption):
+@pytest.mark.parametrize("suffix", ["", "/snapshot"], ids=["reference", "snapshot"])
+async def test_resolve_rejects_corrupt_published_versions(storage, corruption, suffix):
     if corruption == "DELETE FROM http_draft_versions" and not isinstance(storage, Path):
         pytest.skip("PostgreSQL prevents orphan publications with a foreign key")
     url = f"{ASSET}/1"
@@ -467,6 +527,6 @@ async def test_resolve_rejects_corrupt_published_versions(storage, corruption):
         connect = sqlite3.connect if isinstance(storage, Path) else psycopg.connect
         with connect(storage) as db:
             db.execute(corruption)
-        result = await api.get(publication, headers=AUTH, params=digest)
+        result = await api.get(f"{publication}{suffix}", headers=AUTH, params=digest)
         assert result.status_code == 500
         assert result.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_VERSION_CORRUPT"}}

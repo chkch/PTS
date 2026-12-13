@@ -2,14 +2,27 @@
 
 import hashlib
 import sqlite3
-from typing import Literal
+from typing import Literal, Self
 
 import psycopg
+from pydantic import model_validator
 
 from pts_platform.version_storage import VersionKey, VersionRow, VersionRows
 
 from .draft import DraftError, HttpRequestDraft, validate_http_request_draft_edit
-from .models import ID, Contract, Digest, Positive, canonical, strict_json
+from .models import (
+    ID,
+    Contract,
+    Digest,
+    Layer,
+    Positive,
+    ResolvedHttpRequest,
+    Snapshot,
+    canonical,
+    checksum,
+    strict_json,
+)
+from .resolver import resolve_http
 
 
 class HttpDraftVersion(Contract):
@@ -28,6 +41,23 @@ class HttpPublishedVersion(HttpDraftPublication):
     request_id: ID
     version: Positive
     status: Literal["published"] = "published"
+
+
+class PublishedHttpRequest(ResolvedHttpRequest):
+    publication: HttpPublishedVersion
+
+    @model_validator(mode="after")
+    def match_publication(self) -> Self:
+        if (
+            self.publication.project_id != self.spec.project_id
+            or self.publication.request_id != self.spec.request_id
+        ):
+            raise ValueError("publication must match the resolved request")
+        return self
+
+
+class PublishedSnapshot(Snapshot):
+    payload: PublishedHttpRequest
 
 
 class HttpDraftVersionError(ValueError):
@@ -93,6 +123,20 @@ class HttpDraftVersionStore:
     def resolve_published(
         self, project_id: str, request_id: str, version: int, content_sha256: str
     ) -> HttpPublishedVersion:
+        reference, _ = self._resolve_published(project_id, request_id, version, content_sha256)
+        return reference
+
+    def snapshot_published(
+        self, project_id: str, request_id: str, version: int, content_sha256: str
+    ) -> PublishedSnapshot:
+        reference, draft = self._resolve_published(project_id, request_id, version, content_sha256)
+        snapshot = resolve_http(draft.spec, (Layer(scope="api", config=draft.config),))
+        payload = PublishedHttpRequest(**snapshot.payload.model_dump(), publication=reference)
+        return PublishedSnapshot(payload=payload, digest=checksum(payload.model_dump(mode="json")))
+
+    def _resolve_published(
+        self, project_id: str, request_id: str, version: int, content_sha256: str
+    ) -> tuple[HttpPublishedVersion, HttpRequestDraft]:
         key = (project_id, request_id, str(version))
         marker = self._select(self._publications, key)
         if marker is None:
@@ -105,12 +149,13 @@ class HttpDraftVersionStore:
             raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_VERSION_CORRUPT")
         if saved.content_sha256 != content_sha256:
             raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_REF_MISMATCH")
-        return HttpPublishedVersion(
+        reference = HttpPublishedVersion(
             project_id=project_id,
             request_id=request_id,
             version=version,
             content_sha256=content_sha256,
         )
+        return reference, saved.draft
 
     @staticmethod
     def _select(rows: VersionRows, key: VersionKey) -> VersionRow | None:
