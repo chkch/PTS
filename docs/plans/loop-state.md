@@ -129,6 +129,8 @@
 
 - B03 交付[从合成前序响应准备下一串行步骤](../specs/b03-serial-http-scenario-draft/spec.md#离线准备下一串行步骤)。固定快照按步骤顺序读取成功的前序响应，沿用声明和引用，把取出的 JSON 值绑定到下一步临时参数。前序失败、提取失败或缺值均阻止后续准备。
 
+- B03 交付[离线请求查询参数绑定](../specs/b03-serial-http-scenario-draft/spec.md#离线请求查询参数绑定)。调用方显式将步骤参数映射到固定发布请求中唯一的 query 键，复用 S002 的标量转换与编码。绑定仅影响本次请求准备的 query 值。
+
 ## 验证结果
 
 - 核对 #54 main 的 Linux/macOS 两组冒烟门槛及每平台 16 条用例结果，读回保存文件并验证 SHA-256 和仓库引用。#50 和 #53 的等效冒烟归档已跳过。[发布证据](../poc/foundation-49040617555.md)
@@ -264,6 +266,8 @@
 
 - B03 先在 `97aa000` 上运行 11 项新增 SQLite 用例，因缺少准备入口全部失败。实现后 HTTP 资产回归 48 项通过，本地缺少 PostgreSQL 测试 DSN 的 48 项交由 `postgres-leases` CI。新增用例经实际控制面保存、重建及读取固定快照，再调用离线准备入口。覆盖参数改名和 JSON 类型、非法选择器、缺失或非法正文、缺值、`stop_transaction`、完成边界和超长前缀。拦截目标 DNS 和连接。默认回归 659 项通过、249 项跳过，Ruff 和 Python 构建通过。
 
+- B03 新增入口用例先在 `fd8ed81` 保存并读回固定快照，再因缺少离线请求准备入口失败。实现后 SQLite 入口通过，覆盖编码、模板样式字面值、无绑定兼容、未知或歧义目标和越界映射拒绝。测试拦截 DNS 与目标连接。本地默认回归 660 项通过、250 项跳过，Ruff 和 Python 构建通过。本地无 PostgreSQL 测试 DSN，双存储回归由 `postgres-leases` CI 覆盖。
+
 ## 待办
 
 - Foundation 49040617555 的原 ZIP 核验因 Cloud 下载代理返回 403 阻塞，最早于 2026-12-19 23:33:08 UTC 到期。现有持久结果来自 CI 作业，整体验收沿用追踪矩阵状态。[发布证据](../poc/foundation-49040617555.md#原-zip-来源)
@@ -273,11 +277,11 @@
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
 - P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，升级到 `0012_formal_runner_receipts`，配置共享成员目录、PostgreSQL 审批、节点专用执行目录与可信 IP/端口表，同时部署支持租约停流标志的 Gateway 和 Go Runner。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
-- FR05 还需补齐有限的请求参数绑定、链路执行、独立链路、并行与漏斗。P05 登录、下单、查询、撤单和失败处理的整链验收保留 `NOT_RUN`。
+- FR05 仍为 `IN_PROGRESS`，真实链路执行、独立链路、并行与漏斗待验收。P05 登录、下单、查询、撤单和失败处理的整链验收保留 `NOT_RUN`。
 
 ## 下一轮入口
 
-B03 下一轮从 [离线准备下一串行步骤](../specs/b03-serial-http-scenario-draft/spec.md#离线准备下一串行步骤)返回的 `PreparedSerialHttpStep` 与 [S002 的 `prepare_request`](../../apps/platform/src/pts_platform/http_spec/runtime.py) 开始。先定义固定步骤参数如何显式映射到请求字段，并写合成用例验证编码和历史字面量快照兼容。该轮尚未启动。
+B03 下一轮从 [离线 query 参数绑定入口](../../apps/platform/src/pts_platform/http_spec/scenarios.py) 开始，定义如何将调用方提供的绑定声明固定到场景步骤版本，并用合成快照验证精确重试、摘要绑定与历史兼容。该轮尚未启动。
 
 P02 独立团队成员验收待参与人员与单独授权明确后开始。按[浏览器调试验收步骤](../specs/p02-browser-http-debug/spec.md#任务与验收)使用受控 Mock 和合成参数。从打开页面计时，到配置完成且可发送时停止，核验 V1.2 的 ≤60 秒要求。另报打开页面到结果出现的用时，并独立核对实际请求和断言。正式发布快照执行、真实目标与跨主机验证另行授权。
 

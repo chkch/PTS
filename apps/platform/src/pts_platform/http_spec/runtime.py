@@ -1,9 +1,12 @@
 """Prepare transient runtime requests. Never executes requests or serializes secrets."""
 
 import re
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from urllib.parse import quote, urlencode
+
+from pydantic import JsonValue
 
 from .models import (
     Header,
@@ -118,6 +121,7 @@ def prepare_request(
     *,
     secret_resolver: SecretResolver | None = None,
     signer: RuntimeSigner | None = None,
+    query_values: Mapping[str, JsonValue] | None = None,
 ) -> RuntimeRequest:
     """Render, inject authorized secrets, then sign; no network or persistence."""
     spec, config = snapshot.payload.spec, snapshot.payload.config
@@ -128,6 +132,12 @@ def prepare_request(
             raise PreparationError("SIGNER_VERSION_MISMATCH")
     elif signer is not None:
         raise PreparationError("SIGNER_UNEXPECTED")
+
+    query_values = query_values or {}
+    if query_values:
+        counts = Counter(param.name for param in spec.query)
+        if any(counts[name] != 1 for name in query_values):
+            raise PreparationError("QUERY_BINDING_INVALID")
 
     secret_cache = {}
 
@@ -151,9 +161,20 @@ def prepare_request(
     path = quote(_text(spec.path, context, encode=True), safe="/%:@!$&'()*+,;=-._~")
     url = config.base_url + path
     if spec.query:
-        url += "?" + urlencode(
-            [(_text(p.name, context), _text(p.value, context)) for p in spec.query]
-        )
+        try:
+            url += "?" + urlencode(
+                [
+                    (
+                        _text(param.name, context),
+                        _scalar(query_values[param.name])
+                        if param.name in query_values
+                        else _text(param.value, context),
+                    )
+                    for param in spec.query
+                ]
+            )
+        except UnicodeEncodeError:
+            raise PreparationError("VARIABLE_TYPE") from None
     body = (
         canonical(_json(strict_json(spec.body_json), context)).encode()
         if spec.body_json is not None

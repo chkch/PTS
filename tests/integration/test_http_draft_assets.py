@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,9 +18,10 @@ from alembic.config import Config
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from pts_platform.control_plane import app_from_environment
+from pts_platform.http_spec import scenarios
 from pts_platform.http_spec.assets import PublishedSnapshot
 from pts_platform.http_spec.models import Snapshot
-from pts_platform.http_spec.runtime import PreparationError
+from pts_platform.http_spec.runtime import PreparationError, prepare_request
 from pts_platform.http_spec.scenarios import (
     SerialHttpScenarioSnapshot,
     SerialHttpStepResponse,
@@ -542,10 +544,15 @@ async def test_resolve_rejects_corrupt_published_versions(storage, corruption, s
 SCENARIO_VALIDATION = f"{PROJECT}/http-scenario-drafts/validate"
 
 
-async def _scenario_asset(api, request_id, version, *, project="p1", publish=True):
+async def _scenario_asset(api, request_id, version, *, project="p1", publish=True, query=()):
     url = f"/api/v1/projects/{project}/apis/{request_id}/versions/{version}"
     draft = {
-        "spec": {"project_id": project, "request_id": request_id, "path": f"/v{version}"},
+        "spec": {
+            "project_id": project,
+            "request_id": request_id,
+            "path": f"/v{version}",
+            "query": [{"name": name, "value": value} for name, value in query],
+        },
         "config": {"base_url": "https://example.invalid"},
     }
     headers = AUTH if project == "p1" else OTHER_AUTH
@@ -1247,3 +1254,69 @@ async def test_prepare_next_serial_step_from_saved_snapshot(
         snapshot.model_dump_json()
         == SerialHttpScenarioSnapshot.model_validate_json(result.content).model_dump_json()
     )
+
+
+async def test_prepare_serial_http_request_from_saved_snapshot(storage, forbid_target_connections):
+    url = f"{SCENARIO_VERSION}/10"
+    async with client() as api:
+        produce = await _scenario_asset(api, "produce", 1)
+        consume = await _scenario_asset(
+            api,
+            "consume",
+            2,
+            query=[("id", "old /+"), ("enabled", "yes"), ("repeat", "a"), ("repeat", "b")],
+        )
+        draft = {
+            "mode": "serial",
+            "steps": [
+                {**produce, "extract": {"sample": "$.id", "flag": "$.enabled"}},
+                {**consume, "variables": {"renamed": "${txn.sample}", "flag": "${txn.flag}"}},
+                consume,
+            ],
+        }
+        saved = await api.put(url, headers=AUTH, json=draft)
+        assert saved.status_code == 200
+        params = {"content_sha256": saved.json()["content_sha256"]}
+    async with client() as restarted:
+        result = await restarted.get(f"{url}/snapshot", headers=AUTH, params=params)
+        assert result.status_code == 200
+        snapshot = SerialHttpScenarioSnapshot.model_validate_json(result.content)
+
+    response = SerialHttpStepResponse(True, b'{"id":"a &+=/${txn.flag}?#","enabled":false}')
+    prepared = prepare_next_serial_step(snapshot, (response,))
+    literal = prepare_next_serial_step(snapshot, (response, SerialHttpStepResponse(True)))
+    before = snapshot.model_dump_json()
+    legacy = scenarios.prepare_serial_http_request(literal)
+    assert legacy == scenarios.prepare_serial_http_request(literal, query_bindings={})
+    assert legacy == prepare_request(literal.snapshot, {})
+    assert legacy.url == "https://example.invalid/v2?id=old+%2F%2B&enabled=yes&repeat=a&repeat=b"
+
+    bindings = {"renamed": "id", "flag": "enabled"}
+    request = scenarios.prepare_serial_http_request(prepared, query_bindings=bindings)
+    assert request.url == (
+        "https://example.invalid/v2?id=a+%26%2B%3D%2F%24%7Btxn.flag%7D%3F%23"
+        "&enabled=false&repeat=a&repeat=b"
+    )
+    assert request == replace(legacy, url=request.url)
+    assert "txn.flag" not in repr(request)
+
+    for invalid in ({}, {"renamed": "id"}, {**bindings, "extra": "id"}, {**bindings, "flag": "id"}):
+        with pytest.raises(PreparationError, match="^SERIAL_QUERY_BINDINGS_INVALID$"):
+            scenarios.prepare_serial_http_request(prepared, query_bindings=invalid)
+
+    for target in ("repeat", "missing", "base_url", "path", "authorization", "signer_ref"):
+        with pytest.raises(PreparationError, match="^QUERY_BINDING_INVALID$"):
+            scenarios.prepare_serial_http_request(
+                prepared, query_bindings={**bindings, "renamed": target}
+            )
+
+    for body in (
+        b'{"id":{"synthetic":"private"},"enabled":true}',
+        rb'{"id":"\ud800","enabled":true}',
+    ):
+        invalid_value = SerialHttpStepResponse(True, body)
+        with pytest.raises(PreparationError, match="^VARIABLE_TYPE$"):
+            scenarios.prepare_serial_http_request(
+                prepare_next_serial_step(snapshot, (invalid_value,)), query_bindings=bindings
+            )
+    assert snapshot.model_dump_json() == before
