@@ -103,6 +103,8 @@
 
 - B02 交付[固定发布命令的逐连接授权](../specs/b02-published-connection-recheck/spec.md)。Gateway 按证书节点和显式测试节点配置重检已暂存命令。PostgreSQL 在原项目和租约锁内重新判定原计划、快照、成员角色与目标审批。
 
+- B02 交付[Go Runner 固定发布命令接收与拒绝](../specs/b02-go-published-command-receipt/spec.md)。测试节点和 Runner 版本必须显式匹配，已发布计划通过固定引用、租约、快照与计划摘要校验后只回 ACK。既有正式控制流在创建本地领取记录前拒绝发布快照。
+
 ## 验证结果
 
 - 核对 #54 main 的 Linux/macOS 两组冒烟门槛及每平台 16 条用例结果，读回保存文件并验证 SHA-256 和仓库引用。#50 和 #53 的等效冒烟归档已跳过。[发布证据](../poc/foundation-49040617555.md)
@@ -212,11 +214,13 @@
 
 - B02 的隔离 PostgreSQL 17.12 与本机 mTLS 基线回归有 12 项按预期失败，修复后相关 PostgreSQL 回归 185 项通过，26 项部署、外部数据库或外键约束用例跳过。覆盖授权决策、错误码、脱敏审计、受控投递/ACK 和旧正式命令兼容。默认 Python 回归 630 项通过、203 项跳过。Ruff、Python 构建和差异检查通过。
 
+- 同机 mTLS 回归先在旧 Go 正式入口复现发布命令进入回调。修复后使用合成证书和快照验证测试能力、身份与注册版本绑定、成功 ACK 和重放，以及快照、计划、数据版本、origin 和租约拒绝。接收测试核验没有创建执行记录或调用逐连接授权，并进入 Linux/macOS 的 Native 竞态 CI。本地 Go 竞态测试、Ruff、Python 构建和差异检查通过。默认 Python 回归 630 项通过，203 项需要本地数据库或部署条件的用例跳过。
+
 ## 待办
 
 - Foundation 49040617555 的原 ZIP 核验因 Cloud 下载代理返回 403 阻塞，最早于 2026-12-19 23:33:08 UTC 到期。现有持久结果来自 CI 作业，整体验收沿用追踪矩阵状态。[发布证据](../poc/foundation-49040617555.md#原-zip-来源)
 
-- FR02 的快照生成和正式预留沿用 PostgreSQL 迁移 `0014_http_api_publications`。已发布快照已通过正式命令暂存验证。同机测试节点的 mTLS 投递、纯渲染和逐连接授权已验证。发布命令的实际执行和 UI 仍待接入。P02 的实际 UI、团队 60 秒配置及端到端请求与断言验收保留 `NOT_RUN`。
+- FR02 的快照生成和正式预留沿用 PostgreSQL 迁移 `0014_http_api_publications`。已发布快照已通过正式命令暂存验证。同机测试节点的 mTLS 投递、接收、纯渲染和逐连接授权已验证。发布命令的实际执行和 UI 仍待接入。P02 的实际 UI、团队 60 秒配置及端到端请求与断言验收保留 `NOT_RUN`。
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
 - P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，升级到 `0012_formal_runner_receipts`，配置共享成员目录、PostgreSQL 审批、节点专用执行目录与可信 IP/端口表，同时部署支持租约停流标志的 Gateway 和 Go Runner。
@@ -224,6 +228,6 @@
 
 ## 下一轮入口
 
-下一轮入口为 `poc/native-executor/gateway.go` 的 Runner 控制流能力声明及 `poc/native-executor/formal_worker.go` 的正式工作负载接入。待单独授权后先定义发布命令的受控执行契约及非生产验证边界。现有 Go Runner 的发布命令执行仍关闭。
+下一轮代码入口为 `poc/native-executor/plan_workload.go` 的 `FollowPreparedPlans`。单独授权后，先为已发布命令的受控执行定义规格和非生产验证边界，再评估 `formal_worker.go` 的工作负载入口及逐连接授权。真实目标与跨主机验证均待授权。
 
 指定非生产部署及授权目标确认后，在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据。按清单填写脱敏代号，用 `python3 scripts/runner-evidence-preflight.py <清单.json>` 预检，再复核证据并推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 整栈验收。[跨主机脱敏清单与离线预检](../specs/p15-p16-offline-evidence/spec.md) · [验收追踪](V1.2-traceability.md)

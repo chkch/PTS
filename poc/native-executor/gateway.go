@@ -144,7 +144,7 @@ func (g *RunnerGateway) confirmKnownStop(
 func (g *RunnerGateway) FollowCommands(
 	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
 ) error {
-	return g.followCommands(ctx, local, registration, nil, nil)
+	return g.followCommands(ctx, local, registration, nil, nil, nil)
 }
 
 // FollowDatasetCommands also receives P04 reservations. The handler must honor
@@ -157,13 +157,14 @@ func (g *RunnerGateway) FollowDatasetCommands(
 	if handle == nil {
 		return ErrInvalid
 	}
-	return g.followCommands(ctx, local, registration, handle, nil)
+	return g.followCommands(ctx, local, registration, handle, nil, nil)
 }
 
 func (g *RunnerGateway) followCommands(
 	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
 	handle func(context.Context, *runnerpb.RunnerCommand) error,
 	handlePlan func(context.Context, *runnerpb.RunnerCommand) error,
+	receiptTest *PublishedReceiptTestConfig,
 ) error {
 	if err := g.Reconcile(ctx, local, registration); err != nil {
 		return err
@@ -179,8 +180,11 @@ func (g *RunnerGateway) followCommands(
 	if handle != nil {
 		ready.Capabilities = append(ready.Capabilities, runnerpb.RunnerCapability_RUNNER_CAPABILITY_DATASET_INPUT_V1)
 	}
-	if handlePlan != nil {
+	if handlePlan != nil || receiptTest != nil {
 		ready.Capabilities = append(ready.Capabilities, runnerpb.RunnerCapability_RUNNER_CAPABILITY_FORMAL_PLAN_V1)
+	}
+	if receiptTest != nil {
+		ready.Capabilities = append(ready.Capabilities, runnerpb.RunnerCapability_RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1)
 	}
 	if err := stream.Send(ready); err != nil {
 		return fmt.Errorf("open Runner control session: %w", err)
@@ -245,10 +249,13 @@ func (g *RunnerGateway) followCommands(
 			return errors.New("invalid Runner command")
 		}
 		if command.GetFormalPlan() != nil {
-			if handlePlan == nil {
+			if receiptTest != nil {
+				err = handleDatasetCommand(session, command, receiptTest.validate)
+			} else if handlePlan != nil {
+				err = handleDatasetCommand(session, command, handlePlan)
+			} else {
 				return errors.New("formal command requires an advertised handler")
 			}
-			err = handleDatasetCommand(session, command, handlePlan)
 		} else if command.GetDatasetInput() != nil {
 			err = handleDatasetCommand(session, command, handle)
 		} else {

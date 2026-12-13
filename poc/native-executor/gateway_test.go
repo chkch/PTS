@@ -156,7 +156,9 @@ func (s *controlStreamServer) Connect(
 	if err != nil {
 		return err
 	}
-	if ready.GetReady() == nil {
+	if ready.GetReady() == nil || !reflect.DeepEqual(ready.GetCapabilities(), []runnerpb.RunnerCapability{
+		runnerpb.RunnerCapability_RUNNER_CAPABILITY_STOP_REQUEST_V1,
+	}) {
 		return status.Error(codes.InvalidArgument, "expected open request")
 	}
 	key := &runnerpb.LeaseKey{ProjectId: "p", RunId: "r", ShardId: "s", Attempt: 1}
