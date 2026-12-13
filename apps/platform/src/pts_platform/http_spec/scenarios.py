@@ -17,9 +17,13 @@ class HttpScenarioDraftVersionError(ValueError):
     """Input-independent errors from scenario validation and version storage."""
 
 
+class SerialHttpScenarioStep(HttpPublishedVersion):
+    on_failure: Literal["stop_transaction"] = "stop_transaction"
+
+
 class SerialHttpScenarioDraft(Contract):
     mode: Literal["serial"]
-    steps: Annotated[tuple[HttpPublishedVersion, ...], Field(min_length=1, max_length=100)]
+    steps: Annotated[tuple[SerialHttpScenarioStep, ...], Field(min_length=1, max_length=100)]
 
     def check_project(self, project_id: str) -> None:
         if "\x00" in project_id or any(
@@ -44,11 +48,15 @@ def validate_serial_http_scenario(
     assets: HttpDraftVersionStore, project_id: str, draft: SerialHttpScenarioDraft
 ) -> SerialHttpScenarioDraft:
     draft.check_project(project_id)
-    resolved = tuple(
-        assets.resolve_published(project_id, step.request_id, step.version, step.content_sha256)
-        for step in draft.steps
-    )
-    return SerialHttpScenarioDraft(mode=draft.mode, steps=resolved)
+    resolved = []
+    for step in draft.steps:
+        reference = assets.resolve_published(
+            project_id, step.request_id, step.version, step.content_sha256
+        )
+        resolved.append(
+            SerialHttpScenarioStep(**reference.model_dump(), on_failure=step.on_failure)
+        )
+    return SerialHttpScenarioDraft(mode=draft.mode, steps=tuple(resolved))
 
 
 class HttpScenarioDraftVersionStore:
@@ -68,7 +76,10 @@ class HttpScenarioDraftVersionStore:
         except (psycopg.Error, sqlite3.Error):
             raise HttpScenarioDraftVersionError("HTTP_SCENARIO_DRAFT_STORAGE_UNAVAILABLE") from None
         if existing is not None and existing != (digest, content):
-            self._decode(key, version, existing)
+            saved = self._decode(key, version, existing)
+            # Legacy rows omit the policy. Compare after applying defaults and retain their digest.
+            if saved.draft == valid:
+                return saved
             raise HttpScenarioDraftVersionError("HTTP_SCENARIO_DRAFT_VERSION_CONFLICT")
         return HttpScenarioDraftVersion(
             project_id=project_id,

@@ -19,6 +19,7 @@ from psycopg.conninfo import make_conninfo
 from pts_platform.control_plane import app_from_environment
 from pts_platform.http_spec.assets import PublishedSnapshot
 from pts_platform.http_spec.models import Snapshot
+from pts_platform.version_storage import PostgresVersionRows, SQLiteVersionRows, VersionTable
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = "/api/v1/projects/p1"
@@ -582,7 +583,10 @@ async def test_serial_scenario_preserves_order_and_pinned_versions(
             draft = {"mode": "serial", "steps": steps}
             result = await restarted.post(SCENARIO_VALIDATION, headers=AUTH, json=draft)
             assert result.status_code == 200
-            assert result.json() == draft
+            assert result.json() == {
+                "mode": "serial",
+                "steps": [{**step, "on_failure": "stop_transaction"} for step in steps],
+            }
             assert result.headers["cache-control"] == "no-store"
 
     connect = sqlite3.connect if isinstance(storage, Path) else psycopg.connect
@@ -682,6 +686,61 @@ async def test_serial_scenario_rejects_invalid_shape(storage, forbid_target_conn
 SCENARIO_VERSION = f"{PROJECT}/http-scenario-drafts/checkout/versions"
 
 
+async def test_serial_scenario_rejects_unsupported_failure_policy(
+    storage, forbid_target_connections
+):
+    url = f"{SCENARIO_VERSION}/1"
+    async with client() as api:
+        # An invalid policy must be rejected before resolving this unpublished reference.
+        ref = await _scenario_asset(api, "create", 1, publish=False)
+        invalid_drafts = [
+            {"mode": "serial", "steps": [{**ref, "on_failure": policy}]}
+            for policy in (None, True, {}, "continue", "retry", "stop_run")
+        ]
+        invalid_drafts.append({"mode": "serial", "steps": [ref], "on_failure": "stop_transaction"})
+        for draft in invalid_drafts:
+            validation = await api.post(SCENARIO_VALIDATION, headers=AUTH, json=draft)
+            saved = await api.put(url, headers=AUTH, json=draft)
+            for response in (validation, saved):
+                assert response.status_code == 422
+                assert response.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_INVALID"}}
+        assert (await api.get(url, headers=AUTH)).status_code == 404
+
+
+async def test_serial_scenario_legacy_failure_default_preserves_stored_digest(
+    storage, forbid_target_connections
+):
+    url = f"{SCENARIO_VERSION}/1"
+    async with client() as api:
+        first = await _scenario_asset(api, "create", 1)
+        second = await _scenario_asset(api, "query", 1)
+    legacy = {"mode": "serial", "steps": [first, second]}
+    content = json.dumps(legacy, sort_keys=True, separators=(",", ":")).encode()
+    digest = hashlib.sha256(content).hexdigest()
+    version_rows = SQLiteVersionRows if isinstance(storage, Path) else PostgresVersionRows
+    rows = version_rows(storage, VersionTable.HTTP_SCENARIO_DRAFT)
+    key = ("p1", "checkout", "1")
+    assert rows.insert(key, (digest, content)) is None
+    explicit = {
+        "mode": "serial",
+        "steps": [{**step, "on_failure": "stop_transaction"} for step in legacy["steps"]],
+    }
+
+    async with client() as restarted:
+        loaded = await restarted.get(url, headers=AUTH)
+        assert loaded.status_code == 200
+        assert loaded.json()["draft"] == explicit
+        assert loaded.json()["content_sha256"] == digest
+        for draft in (legacy, explicit):
+            retry = await restarted.put(url, headers=AUTH, json=draft)
+            assert retry.status_code == 200
+            assert retry.json() == loaded.json()
+        reordered = {**explicit, "steps": list(reversed(explicit["steps"]))}
+        conflict = await restarted.put(url, headers=AUTH, json=reordered)
+        assert conflict.status_code == 409
+    assert rows.select(key) == (digest, content)
+
+
 async def test_serial_scenario_saved_version_survives_asset_update_and_restart(
     storage, forbid_target_connections
 ):
@@ -694,8 +753,12 @@ async def test_serial_scenario_saved_version_survives_asset_update_and_restart(
         written = await api.put(url, headers=AUTH, json=draft)
         assert written.status_code == 200
         assert written.headers["cache-control"] == "no-store"
+        expected = {
+            "mode": "serial",
+            "steps": [{**step, "on_failure": "stop_transaction"} for step in draft["steps"]],
+        }
         canonical = json.dumps(
-            draft, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            expected, sort_keys=True, separators=(",", ":"), ensure_ascii=False
         ).encode()
         assert written.json() == {
             "project_id": "p1",
@@ -703,11 +766,19 @@ async def test_serial_scenario_saved_version_survives_asset_update_and_restart(
             "version": version,
             "status": "draft",
             "content_sha256": hashlib.sha256(canonical).hexdigest(),
-            "draft": draft,
+            "draft": expected,
         }
         newer = await _scenario_asset(api, "create", 2)
         assert newer["content_sha256"] != first["content_sha256"]
-        new_draft = {**draft, "steps": [second, newer, second]}
+        new_draft = {
+            "mode": "serial",
+            "steps": [
+                {**step, "on_failure": "stop_transaction"} for step in (second, newer, second)
+            ],
+        }
+        validated = await api.post(SCENARIO_VALIDATION, headers=AUTH, json=new_draft)
+        assert validated.status_code == 200
+        assert validated.json() == new_draft
         newer_url = f"{SCENARIO_VERSION}/{version + 1}"
         assert (await api.put(newer_url, headers=AUTH, json=new_draft)).status_code == 200
 
@@ -717,9 +788,10 @@ async def test_serial_scenario_saved_version_survives_asset_update_and_restart(
         assert loaded.headers["cache-control"] == "no-store"
         assert loaded.json() == written.json()
         assert (await restarted.get(newer_url, headers=AUTH)).json()["draft"] == new_draft
-        retry = await restarted.put(url, headers=AUTH, json=draft)
-        assert retry.status_code == 200
-        assert retry.json() == written.json()
+        for resubmitted in (draft, expected):
+            retry = await restarted.put(url, headers=AUTH, json=resubmitted)
+            assert retry.status_code == 200
+            assert retry.json() == written.json()
         reordered = {**draft, "steps": [first, second, second]}
         conflict = await restarted.put(url, headers=AUTH, json=reordered)
         assert conflict.status_code == 409
@@ -767,8 +839,8 @@ async def test_serial_scenario_save_rejects_invalid_refs_and_isolates_projects(
         invalid_key = await api.get(f"{SCENARIO_VERSION}/01", headers=AUTH)
         assert invalid_key.status_code == 422
         assert invalid_key.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_INVALID"}}
-        draft = {"mode": "serial", "steps": [valid]}
-        other_draft = {"mode": "serial", "steps": [foreign]}
+        draft = {"mode": "serial", "steps": [{**valid, "on_failure": "stop_transaction"}]}
+        other_draft = {"mode": "serial", "steps": [{**foreign, "on_failure": "stop_transaction"}]}
         assert (await api.put(url, headers=AUTH, json=draft)).status_code == 200
         assert (await api.get(other_url, headers=OTHER_AUTH)).status_code == 404
         assert (await api.put(other_url, headers=OTHER_AUTH, json=other_draft)).status_code == 200
@@ -782,8 +854,8 @@ async def test_serial_scenario_concurrent_saves_preserve_one_complete_version(
 ):
     url = f"{SCENARIO_VERSION}/1"
     async with client() as first, client() as second:
-        create = await _scenario_asset(first, "create", 1)
-        query = await _scenario_asset(first, "query", 1)
+        create = {**await _scenario_asset(first, "create", 1), "on_failure": "stop_transaction"}
+        query = {**await _scenario_asset(first, "query", 1), "on_failure": "stop_transaction"}
         candidates = (
             {"mode": "serial", "steps": [create, query]},
             {"mode": "serial", "steps": [query, create]},
