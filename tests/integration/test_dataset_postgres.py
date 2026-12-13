@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -795,6 +796,131 @@ async def test_plan_admission_rechecks_role_after_body_and_requires_audit(
             db.execute("ALTER TABLE project_execution_audit ADD CHECK (false) NOT VALID")
         result = await third.post(ADMISSION, headers=OPERATOR_AUTH, json=payload)
         assert result.status_code == 503
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("asset_storage", ["sqlite", "postgres"])
+async def test_plan_admission_binds_only_the_fixed_published_asset(
+    asset_storage, managed_replicas, dataset_dsn, tmp_path, monkeypatch
+):
+    if asset_storage == "sqlite":
+        monkeypatch.delenv("PTS_DATASET_POSTGRES_DSN")
+        monkeypatch.setenv("PTS_DATASET_DB", str(tmp_path / "admission.sqlite"))
+
+    def no_target_network(*_args, **_kwargs):
+        pytest.fail("admission must not resolve or contact a target")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_target_network)
+    monkeypatch.setattr(socket.socket, "connect", no_target_network)
+    admin = bearer(ADMIN_TOKEN)
+    asset = f"{PROJECT}/apis/orders/versions"
+    draft = {
+        "spec": {"project_id": "p1", "request_id": "orders", "path": "/orders"},
+        "config": {
+            "base_url": "https://shop.example",
+            "headers": [{"name": "Authorization", "value": {"secret_id": "ref", "version": 2}}],
+        },
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_from_environment()), base_url="http://assets"
+    ) as assets:
+        uploaded = await assets.put(f"{UPLOAD}/1", headers=CSV, content=b"account\na\n")
+        assert uploaded.status_code == 200
+        dataset = DatasetExecutionConfig(dataset_ref=uploaded.json()["ref"]).model_dump(mode="json")
+
+        async def save_version(version, *, publish):
+            path = f"{asset}/{version}"
+            saved = await assets.put(path, headers=admin, json=draft)
+            assert saved.status_code == 200
+            content = {"content_sha256": saved.json()["content_sha256"]}
+            if not publish:
+                return {"project_id": "p1", "request_id": "orders", "version": version, **content}
+            published = await assets.put(f"{path}/publication", headers=admin, json=content)
+            assert published.status_code == 200
+            return published.json()
+
+        async def snapshot(version, publication):
+            result = await assets.get(
+                f"{asset}/{version}/publication/snapshot",
+                headers=admin,
+                params={"content_sha256": publication["content_sha256"]},
+            )
+            assert result.status_code == 200
+            return result.json()
+
+        original = await save_version(1, publish=True)
+        later = await save_version(2, publish=True)
+        draft_only = await save_version(3, publish=False)
+        plan = {"schema_version": 1, "snapshot": await snapshot(1, original), "dataset": dataset}
+        later_plan = {**plan, "snapshot": await snapshot(2, later)}
+
+    assert original["content_sha256"] == later["content_sha256"]
+    assert checksum(plan) != checksum(later_plan)
+    configure_admission(monkeypatch, tmp_path, plan)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_from_environment()), base_url="http://admission"
+    ) as admission:
+        selection = {"publication": original, "dataset": dataset}
+
+        async def submit(plan_input, *, headers=OPERATOR_AUTH, environment="SIT"):
+            return await admission.post(
+                ADMISSION, headers=headers, json={"environment": environment, "plan": plan_input}
+            )
+
+        admitted = await submit(selection)
+        assert admitted.status_code == 204, admitted.text
+        assert admitted.content == b""
+
+        foreign_dataset = {**dataset, "dataset_ref": {**dataset["dataset_ref"], "project_id": "p2"}}
+        for candidate, status, code in (
+            ({**selection, "publication": later}, 403, "EXECUTION_NOT_APPROVED"),
+            (
+                {**selection, "publication": draft_only},
+                404,
+                "HTTP_REQUEST_DRAFT_PUBLICATION_NOT_FOUND",
+            ),
+            (
+                {**selection, "publication": {**original, "content_sha256": "a" * 64}},
+                409,
+                "HTTP_REQUEST_DRAFT_REF_MISMATCH",
+            ),
+            (
+                {**selection, "publication": {**original, "project_id": "p2"}},
+                403,
+                "PERMISSION_DENIED",
+            ),
+            ({**selection, "dataset": foreign_dataset}, 403, "PERMISSION_DENIED"),
+            (plan, 422, "DATASET_EXECUTION_ADMISSION_INVALID"),
+            (
+                {**selection, "snapshot": plan["snapshot"]},
+                422,
+                "DATASET_EXECUTION_ADMISSION_INVALID",
+            ),
+        ):
+            result = await submit(candidate)
+            assert result.status_code == status
+            assert result.json() == {"detail": {"code": code}}
+
+        assert (await submit(selection, headers=AUTH)).status_code == 403
+        assert (await submit(selection, environment="UAT")).status_code == 403
+        assert (await submit(selection, environment="PRO")).status_code == 422
+
+    _, other_replica = managed_replicas
+    page = await other_replica.get(EXECUTION_AUDIT, headers=admin)
+    assert page.status_code == 200
+    assert [
+        (item["actor_member_id"], item["environment"], item["plan_sha256"], item["decision"])
+        for item in page.json()["items"]
+    ] == [
+        ("qa", "SIT", checksum(plan), "authorized"),
+        ("qa", "SIT", checksum(later_plan), "execution_not_approved"),
+        ("qa", "UAT", checksum(plan), "execution_not_approved"),
+    ]
+    with psycopg.connect(dataset_dsn) as db:
+        for table in ("resource_leases", "outbox_events", "runner_commands"):
+            assert db.execute(
+                sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))
+            ).fetchone() == (0,)
 
 
 def formal_submission(dsn, *, url="https://Shop.example:443/v1", render=False):
