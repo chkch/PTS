@@ -24,6 +24,12 @@ class VersionTable(Enum):
         "request_id",
         "content_sha256",
     )
+    HTTP_SCENARIO_DRAFT = (
+        "http_scenario_draft_versions",
+        "http_scenario_draft_versions",
+        "scenario_id",
+        "content_sha256",
+    )
 
 
 class VersionRows(Protocol):
