@@ -5,6 +5,7 @@ import re
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Annotated, Literal, Self
 
 import psycopg
@@ -19,7 +20,7 @@ from .assets import (
     PublishedSnapshot,
 )
 from .models import ID, Contract, Digest, Positive, canonical, checksum, strict_json
-from .runtime import PreparationError, RuntimeRequest, prepare_request
+from .runtime import PreparationError, RuntimeRequest, check_query_binding_targets, prepare_request
 
 
 class HttpScenarioDraftVersionError(ValueError):
@@ -34,6 +35,15 @@ _TXN_PREFIX = "${txn."
 _OBJECT_SELECTOR = re.compile(rf"\$\.(?:{_VARIABLE_NAME}\.)*{_VARIABLE_NAME}")
 
 
+def _check_query_bindings(bindings: Mapping[str, str], parameters: Mapping[str, object]) -> None:
+    if (
+        bindings.keys() != parameters.keys()
+        or any(not isinstance(name, str) for name in bindings.values())
+        or len(set(bindings.values())) != len(bindings)
+    ):
+        raise PreparationError("SERIAL_QUERY_BINDINGS_INVALID")
+
+
 class SerialHttpScenarioVariables(Contract):
     extract: dict[VariableName, ExtractSelector] = Field(
         default_factory=dict, exclude_if=lambda v: not v
@@ -41,6 +51,15 @@ class SerialHttpScenarioVariables(Contract):
     variables: dict[VariableName, TransactionReference] = Field(
         default_factory=dict, exclude_if=lambda v: not v
     )
+    query_bindings: dict[VariableName, StrictStr] = Field(
+        default_factory=dict, exclude_if=lambda v: not v
+    )
+
+    @model_validator(mode="after")
+    def check_query_bindings(self) -> Self:
+        if self.query_bindings:
+            _check_query_bindings(self.query_bindings, self.variables)
+        return self
 
 
 def _transaction_name(reference: str) -> str:
@@ -110,6 +129,11 @@ class SerialHttpScenarioSnapshotPayload(Contract):
         ):
             raise ValueError("step publication must match the scenario project")
         _check_variable_order(self.steps)
+        for step in self.steps:
+            if step.query_bindings:
+                check_query_binding_targets(
+                    step.snapshot.payload.spec, step.query_bindings.values()
+                )
         return self
 
 
@@ -137,19 +161,17 @@ class SerialHttpStepResponse:
 class PreparedSerialHttpStep:
     snapshot: PublishedSnapshot
     parameters: dict[str, JsonValue] = field(repr=False)
+    query_bindings: Mapping[str, str] = field(default_factory=dict)
 
 
 def prepare_serial_http_request(
     step: PreparedSerialHttpStep, *, query_bindings: Mapping[str, str] | None = None
 ) -> RuntimeRequest:
     """Map synthetic step parameters to fixed query values for offline preparation."""
-    bindings = {} if query_bindings is None else query_bindings
-    if (
-        bindings.keys() != step.parameters.keys()
-        or any(not isinstance(name, str) for name in bindings.values())
-        or len(set(bindings.values())) != len(bindings)
-    ):
+    if step.query_bindings and query_bindings is not None and query_bindings != step.query_bindings:
         raise PreparationError("SERIAL_QUERY_BINDINGS_INVALID")
+    bindings = step.query_bindings or query_bindings or {}
+    _check_query_bindings(bindings, step.parameters)
     query_values = {name: step.parameters[parameter] for parameter, name in bindings.items()}
     return prepare_request(step.snapshot, {}, query_values=query_values)
 
@@ -198,7 +220,9 @@ def prepare_next_serial_step(
         }
     except KeyError:
         raise PreparationError("SERIAL_VARIABLE_MISSING") from None
-    return PreparedSerialHttpStep(next_step.snapshot, parameters)
+    return PreparedSerialHttpStep(
+        next_step.snapshot, parameters, MappingProxyType(next_step.query_bindings.copy())
+    )
 
 
 def validate_serial_http_scenario(
@@ -207,15 +231,23 @@ def validate_serial_http_scenario(
     draft.check_project(project_id)
     resolved = []
     for step in draft.steps:
-        reference = assets.resolve_published(
-            project_id, step.request_id, step.version, step.content_sha256
-        )
+        key = (project_id, step.request_id, step.version, step.content_sha256)
+        if step.query_bindings:
+            snapshot = assets.snapshot_published(*key)
+            try:
+                check_query_binding_targets(snapshot.payload.spec, step.query_bindings.values())
+            except PreparationError:
+                raise HttpScenarioDraftVersionError("HTTP_SCENARIO_DRAFT_INVALID") from None
+            reference = snapshot.payload.publication
+        else:
+            reference = assets.resolve_published(*key)
         resolved.append(
             SerialHttpScenarioStep(
                 **reference.model_dump(),
                 on_failure=step.on_failure,
                 extract=step.extract,
                 variables=step.variables,
+                query_bindings=step.query_bindings,
             )
         )
     return SerialHttpScenarioDraft(mode=draft.mode, steps=tuple(resolved))
@@ -272,20 +304,24 @@ class HttpScenarioDraftVersionStore:
                 on_failure=step.on_failure,
                 extract=step.extract,
                 variables=step.variables,
+                query_bindings=step.query_bindings,
                 snapshot=self._assets.snapshot_published(
                     project_id, step.request_id, step.version, step.content_sha256
                 ),
             )
             for step in saved.draft.steps
         )
-        payload = SerialHttpScenarioSnapshotPayload(
-            project_id=saved.project_id,
-            scenario_id=saved.scenario_id,
-            version=saved.version,
-            content_sha256=saved.content_sha256,
-            mode=saved.draft.mode,
-            steps=steps,
-        )
+        try:
+            payload = SerialHttpScenarioSnapshotPayload(
+                project_id=saved.project_id,
+                scenario_id=saved.scenario_id,
+                version=saved.version,
+                content_sha256=saved.content_sha256,
+                mode=saved.draft.mode,
+                steps=steps,
+            )
+        except ValueError:
+            raise HttpScenarioDraftVersionError("HTTP_SCENARIO_DRAFT_VERSION_CORRUPT") from None
         return SerialHttpScenarioSnapshot(
             payload=payload, digest=checksum(payload.model_dump(mode="json"))
         )
