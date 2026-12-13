@@ -13,11 +13,14 @@ from psycopg.types.json import Jsonb
 from pts_platform.datasets.allocation import DatasetExhausted, plan_unique
 from pts_platform.datasets.models import Allocation, DatasetRef, ReadPolicy, ShardDemand
 from pts_platform.execution_authorization import ExecutionAuthorization
+from pts_platform.http_spec.assets import HttpDraftVersionError, HttpDraftVersionStore
+from pts_platform.http_spec.models import checksum
 from pts_platform.project_membership import (
     ExecutionDecision,
     PostgresProjectMembership,
     ProjectRole,
 )
+from pts_platform.version_storage import PostgresVersionRows, VersionTable
 
 from .models import (
     MAX_BIGINT,
@@ -37,7 +40,15 @@ from .models import (
     RunnerLease,
     RunnerRegistration,
 )
-from .plan import DatasetExecutionAdmission, ExecutionPlanBinding, StagedDatasetCommand
+from .plan import (
+    DatasetExecutionAdmission,
+    DatasetExecutionAdmissionRequest,
+    ExecutionPlanBinding,
+    PublishedDatasetExecutionAdmission,
+    PublishedDatasetExecutionPlan,
+    PublishedDatasetExecutionSelection,
+    StagedDatasetCommand,
+)
 
 RECLAIM_BUFFER = timedelta(seconds=5)
 _SHARD_MATCH = "project_id = %s AND run_id = %s AND shard_id = %s"
@@ -878,24 +889,25 @@ class PostgresLeaseStore:
         self,
         request: ReservationRequest,
         actor_member_id: str,
-        submission: DatasetExecutionAdmission,
+        submission: DatasetExecutionAdmission | DatasetExecutionAdmissionRequest,
     ) -> LeaseGrant:
         project = request.key.project_id
         with self._connect() as conn:
             PostgresProjectMembership.lock_project(conn, project)
-            submission = DatasetExecutionAdmission.model_validate(
+            selection = DatasetExecutionAdmissionRequest.model_validate(
                 submission.model_dump(mode="json")
             )
-            config = submission.plan.dataset
+            config = selection.plan.dataset
             if (
                 request.dataset is None
                 or request.dataset.metadata.ref != config.dataset_ref
                 or request.dataset.read_policy != config.read_policy
             ):
                 raise LeaseError("EXECUTION_PLAN_INVALID")
-            auth = submission.plan.authorization(project, submission.environment)
+            resolved = self._resolve_execution_plan(conn, project, selection)
+            auth = resolved.plan.authorization(project, resolved.environment)
             binding = ExecutionPlanBinding(
-                actor_member_id=actor_member_id, plan_sha256=auth.plan_sha256, submission=submission
+                actor_member_id=actor_member_id, plan_sha256=auth.plan_sha256, submission=resolved
             )
             decision = self._execution_decision(conn, project, actor_member_id, auth)
             grant = self._reserve(conn, request, binding) if decision == "authorized" else None
@@ -912,6 +924,37 @@ class PostgresLeaseStore:
         if grant is None:
             raise LeaseError(decision.upper())
         return grant
+
+    def _resolve_execution_plan(
+        self,
+        conn: Connection[DictRow],
+        project: str,
+        selection: DatasetExecutionAdmissionRequest,
+    ) -> DatasetExecutionAdmission | PublishedDatasetExecutionAdmission:
+        plan = selection.plan
+        if not isinstance(plan, PublishedDatasetExecutionSelection):
+            return DatasetExecutionAdmission(environment=selection.environment, plan=plan)
+        reference = plan.publication
+        if reference.project_id != project or plan.dataset.dataset_ref.project_id != project:
+            raise LeaseError("PERMISSION_DENIED")
+        if "\x00" in project or "\x00" in reference.request_id or reference.version >= 10**128:
+            raise LeaseError("EXECUTION_PLAN_INVALID")
+        drafts = HttpDraftVersionStore(
+            PostgresVersionRows(self._dsn, VersionTable.HTTP_DRAFT, read_connection=conn),
+            PostgresVersionRows(self._dsn, VersionTable.HTTP_PUBLICATION, read_connection=conn),
+        )
+        try:
+            snapshot = drafts.snapshot_published(
+                project, reference.request_id, reference.version, reference.content_sha256
+            )
+        except HttpDraftVersionError as exc:
+            raise LeaseError(str(exc)) from None
+        return PublishedDatasetExecutionAdmission(
+            environment=selection.environment,
+            plan=PublishedDatasetExecutionPlan(
+                schema_version=plan.schema_version, dataset=plan.dataset, snapshot=snapshot
+            ),
+        )
 
     def _reserve(
         self,
@@ -946,6 +989,24 @@ class PostgresLeaseStore:
                 now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
                 if existing["status"] != "active" or existing["expires_at"] <= now:
                     raise LeaseError("LEASE_EXPIRED")
+            if binding is not None and isinstance(
+                binding.submission, PublishedDatasetExecutionAdmission
+            ):
+                stored = conn.execute(
+                    """
+                    SELECT actor_member_id, environment, plan_sha256, plan
+                    FROM dataset_execution_plans WHERE fencing_token = %s
+                    """,
+                    (existing["fencing_token"],),
+                ).fetchone()
+                if (
+                    stored is None
+                    or stored["actor_member_id"] != binding.actor_member_id
+                    or stored["environment"] != binding.submission.environment
+                    or stored["plan_sha256"] != binding.plan_sha256
+                    or checksum(stored["plan"]) != binding.plan_sha256
+                ):
+                    raise LeaseError("EXECUTION_PLAN_INVALID")
             return _grant(conn, existing)
         latest = conn.execute(_LATEST, shard).fetchone()
         if latest is not None:

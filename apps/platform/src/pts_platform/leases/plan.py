@@ -76,6 +76,10 @@ class PublishedDatasetExecutionPlan(DatasetExecutionPlan):
     snapshot: PublishedSnapshot
 
 
+class PublishedDatasetExecutionAdmission(DatasetExecutionAdmission):
+    plan: PublishedDatasetExecutionPlan
+
+
 class StagedDatasetCommand(RunnerCommand):
     submission: DatasetExecutionAdmission
 
@@ -83,4 +87,4 @@ class StagedDatasetCommand(RunnerCommand):
 class ExecutionPlanBinding(Contract):
     actor_member_id: ID
     plan_sha256: Digest
-    submission: DatasetExecutionAdmission
+    submission: DatasetExecutionAdmission | PublishedDatasetExecutionAdmission

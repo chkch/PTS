@@ -1,13 +1,14 @@
 """Shared immutable version rows for the control plane's asset stores."""
 
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from enum import Enum
 from pathlib import Path
 from typing import Protocol
 
 import psycopg
 from psycopg import IsolationLevel
+from psycopg.rows import DictRow, tuple_row
 
 type VersionKey = tuple[str, str, str]
 type VersionRow = tuple[str, bytes]
@@ -76,9 +77,16 @@ class SQLiteVersionRows:
 
 
 class PostgresVersionRows:
-    def __init__(self, dsn: str, layout: VersionTable):
+    def __init__(
+        self,
+        dsn: str,
+        layout: VersionTable,
+        *,
+        read_connection: psycopg.Connection[DictRow] | None = None,
+    ):
         self._dsn = dsn
         _, self._table, self._asset, self._metadata = layout.value
+        self._read_connection = read_connection
 
     def insert(self, key: VersionKey, row: VersionRow) -> VersionRow | None:
         with psycopg.connect(self._dsn) as db:
@@ -100,8 +108,14 @@ class PostgresVersionRows:
         return None
 
     def select(self, key: VersionKey, include_content: bool = True) -> VersionRow | None:
-        with psycopg.connect(self._dsn) as db:
-            return db.execute(
+        # Reservation reads through the caller's transaction.
+        context = (
+            nullcontext(self._read_connection)
+            if self._read_connection is not None
+            else psycopg.connect(self._dsn)
+        )
+        with context as db, db.cursor(row_factory=tuple_row) as cursor:
+            return cursor.execute(
                 f"SELECT {self._metadata}, CASE WHEN %s THEN content ELSE ''::bytea END "
                 f"FROM {self._table} WHERE project_id = %s AND {self._asset} = %s AND version = %s",
                 (include_content, *key),

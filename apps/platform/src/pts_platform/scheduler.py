@@ -19,7 +19,11 @@ from pts_platform.leases import (
     Resources,
 )
 from pts_platform.leases.models import Id
-from pts_platform.leases.plan import DatasetExecutionAdmission
+from pts_platform.leases.plan import (
+    DatasetExecutionAdmission,
+    DatasetExecutionAdmissionRequest,
+    DatasetExecutionPlan,
+)
 
 
 class RunnerDatasetInput(Contract):
@@ -81,7 +85,7 @@ def reserve_dataset_plan(
     store: DatasetStore,
     ledger: PostgresLeaseStore,
     actor_member_id: Id,
-    submission: DatasetExecutionAdmission,
+    submission: DatasetExecutionAdmission | DatasetExecutionAdmissionRequest,
     *,
     key: LeaseKey,
     node_id: str,
@@ -93,7 +97,8 @@ def reserve_dataset_plan(
 ) -> RunnerDatasetInput:
     """Reserve a formal shard for the authenticated member supplied by trusted scheduling."""
     config = submission.plan.dataset
-    submission.plan.authorization(key.project_id, submission.environment)
+    if isinstance(submission.plan, DatasetExecutionPlan):
+        submission.plan.authorization(key.project_id, submission.environment)
     request = _dataset_reservation(
         store, config, key, node_id, resources, ttl_seconds, rows, accounts, chain_id
     )
