@@ -102,3 +102,15 @@ button:disabled {
 #result[data-outcome="failed"] {
   color: #9f2929;
 }
+
+#scenario-project, #steps p {
+  overflow-wrap: anywhere;
+}
+
+#steps li + li {
+  margin-block-start: 1rem;
+}
+
+#steps p {
+  margin: 0 0 0.5rem;
+}

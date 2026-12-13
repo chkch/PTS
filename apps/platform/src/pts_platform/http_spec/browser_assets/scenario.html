@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>串行场景草稿 · PTS</title>
+  <link rel="stylesheet" href="/http-scenario-drafts/assets/debug.css">
+  <script src="/http-scenario-drafts/assets/scenario.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>串行场景草稿</h1>
+    <p id="scenario-project"></p>
+
+    <form id="scenario-form" autocomplete="off">
+      <fieldset id="scenario-fields">
+        <label for="credential">项目访问令牌</label>
+        <input id="credential" type="password" maxlength="43">
+        <label for="scenario-id">场景 ID</label>
+        <input id="scenario-id" maxlength="128" spellcheck="false">
+        <label for="scenario-version">场景版本</label>
+        <input id="scenario-version" value="1" inputmode="numeric" maxlength="128" spellcheck="false">
+        <div class="draft-actions">
+          <button id="save" type="button" disabled>保存草稿</button>
+          <button type="submit">读取固定版本</button>
+        </div>
+      </fieldset>
+    </form>
+
+    <form id="reference-form" autocomplete="off">
+      <fieldset id="reference-fields">
+        <label for="request-id">已发布请求 ID</label>
+        <input id="request-id" maxlength="128" spellcheck="false">
+        <label for="reference-version">发布版本</label>
+        <input id="reference-version" inputmode="numeric" maxlength="128" spellcheck="false">
+        <label for="reference-digest">发布内容摘要</label>
+        <input id="reference-digest" maxlength="64" spellcheck="false">
+        <button id="add" type="submit">加入步骤</button>
+      </fieldset>
+    </form>
+
+    <h2 id="steps-heading">步骤顺序</h2>
+    <ol id="steps" aria-labelledby="steps-heading"></ol>
+    <p id="result" role="status"></p>
+  </main>
+</body>
+</html>
