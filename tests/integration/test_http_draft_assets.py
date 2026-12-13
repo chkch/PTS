@@ -677,3 +677,128 @@ async def test_serial_scenario_rejects_invalid_shape(storage, forbid_target_conn
         )
         assert oversized.status_code == 413
         assert oversized.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_LIMIT_EXCEEDED"}}
+
+
+SCENARIO_VERSION = f"{PROJECT}/http-scenario-drafts/checkout/versions"
+
+
+async def test_serial_scenario_saved_version_survives_asset_update_and_restart(
+    storage, forbid_target_connections
+):
+    version = 10**127
+    url = f"{SCENARIO_VERSION}/{version}"
+    async with client() as api:
+        first = await _scenario_asset(api, "create", 1)
+        second = await _scenario_asset(api, "query", 1)
+        draft = {"mode": "serial", "steps": [second, first, second]}
+        written = await api.put(url, headers=AUTH, json=draft)
+        assert written.status_code == 200
+        assert written.headers["cache-control"] == "no-store"
+        canonical = json.dumps(
+            draft, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode()
+        assert written.json() == {
+            "project_id": "p1",
+            "scenario_id": "checkout",
+            "version": version,
+            "status": "draft",
+            "content_sha256": hashlib.sha256(canonical).hexdigest(),
+            "draft": draft,
+        }
+        newer = await _scenario_asset(api, "create", 2)
+        assert newer["content_sha256"] != first["content_sha256"]
+        new_draft = {**draft, "steps": [second, newer, second]}
+        newer_url = f"{SCENARIO_VERSION}/{version + 1}"
+        assert (await api.put(newer_url, headers=AUTH, json=new_draft)).status_code == 200
+
+    async with client() as restarted:
+        loaded = await restarted.get(url, headers=AUTH)
+        assert loaded.status_code == 200
+        assert loaded.headers["cache-control"] == "no-store"
+        assert loaded.json() == written.json()
+        assert (await restarted.get(newer_url, headers=AUTH)).json()["draft"] == new_draft
+        retry = await restarted.put(url, headers=AUTH, json=draft)
+        assert retry.status_code == 200
+        assert retry.json() == written.json()
+        reordered = {**draft, "steps": [first, second, second]}
+        conflict = await restarted.put(url, headers=AUTH, json=reordered)
+        assert conflict.status_code == 409
+        assert conflict.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_VERSION_CONFLICT"}}
+        assert (await restarted.get(url, headers=AUTH)).json() == written.json()
+
+
+async def test_serial_scenario_save_rejects_invalid_refs_and_isolates_projects(
+    storage, forbid_target_connections
+):
+    async def unread_body():
+        pytest.fail("unauthorized scenario save read the request body")
+        yield b"{}"
+
+    url = f"{SCENARIO_VERSION}/1"
+    other_url = url.replace("/p1/", "/p2/")
+    async with client() as api:
+        valid = await _scenario_asset(api, "create", 1)
+        unpublished = await _scenario_asset(api, "query", 1, publish=False)
+        foreign = await _scenario_asset(api, "create", 1, project="p2")
+        mismatch = {**valid, "content_sha256": "0" * 64}
+        for headers, status in (
+            ({}, 401),
+            ({"Authorization": f"Bearer {VIEWER}"}, 403),
+            (OTHER_AUTH, 403),
+        ):
+            assert (await api.get(url, headers=headers)).status_code == status
+            result = await api.put(
+                url, headers={**headers, "Content-Type": "application/json"}, content=unread_body()
+            )
+            assert result.status_code == status
+
+        for steps, status, code in (
+            ([unpublished, foreign], 422, "HTTP_SCENARIO_DRAFT_INVALID"),
+            ([valid, unpublished], 404, "HTTP_REQUEST_DRAFT_PUBLICATION_NOT_FOUND"),
+            ([valid, mismatch], 409, "HTTP_REQUEST_DRAFT_REF_MISMATCH"),
+        ):
+            result = await api.put(url, headers=AUTH, json={"mode": "serial", "steps": steps})
+            assert result.status_code == status
+            assert result.json() == {"detail": {"code": code}}
+            missing = await api.get(url, headers=AUTH)
+            assert missing.status_code == 404
+            assert missing.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_VERSION_NOT_FOUND"}}
+
+        invalid_key = await api.get(f"{SCENARIO_VERSION}/01", headers=AUTH)
+        assert invalid_key.status_code == 422
+        assert invalid_key.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_INVALID"}}
+        draft = {"mode": "serial", "steps": [valid]}
+        other_draft = {"mode": "serial", "steps": [foreign]}
+        assert (await api.put(url, headers=AUTH, json=draft)).status_code == 200
+        assert (await api.get(other_url, headers=OTHER_AUTH)).status_code == 404
+        assert (await api.put(other_url, headers=OTHER_AUTH, json=other_draft)).status_code == 200
+        assert (await api.get(other_url, headers=AUTH)).status_code == 403
+        assert (await api.get(url, headers=AUTH)).json()["draft"] == draft
+        assert (await api.get(other_url, headers=OTHER_AUTH)).json()["draft"] == other_draft
+
+
+async def test_serial_scenario_concurrent_saves_preserve_one_complete_version(
+    storage, forbid_target_connections
+):
+    url = f"{SCENARIO_VERSION}/1"
+    async with client() as first, client() as second:
+        create = await _scenario_asset(first, "create", 1)
+        query = await _scenario_asset(first, "query", 1)
+        candidates = (
+            {"mode": "serial", "steps": [create, query]},
+            {"mode": "serial", "steps": [query, create]},
+        )
+        writes = await asyncio.gather(
+            first.put(url, headers=AUTH, json=candidates[0]),
+            second.put(url, headers=AUTH, json=candidates[1]),
+        )
+        assert sorted(write.status_code for write in writes) == [200, 409]
+        winner = next(write.json() for write in writes if write.status_code == 200)
+        assert winner["draft"] in candidates
+        assert (await second.get(url, headers=AUTH)).json() == winner
+
+    connect = sqlite3.connect if isinstance(storage, Path) else psycopg.connect
+    with connect(storage) as db:
+        assert db.execute("SELECT COUNT(*) FROM http_scenario_draft_versions").fetchone() == (1,)
+        assert db.execute("SELECT COUNT(*) FROM http_draft_versions").fetchone() == (2,)
+        assert db.execute("SELECT COUNT(*) FROM http_api_publications").fetchone() == (2,)

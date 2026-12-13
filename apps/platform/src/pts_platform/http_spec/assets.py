@@ -1,6 +1,7 @@
 """Validated, immutable API draft versions keyed by project and request."""
 
 import hashlib
+import re
 import sqlite3
 from typing import Literal, Self
 
@@ -23,6 +24,8 @@ from .models import (
     strict_json,
 )
 from .resolver import resolve_http
+
+HTTP_ASSET_VERSION = re.compile(r"[1-9][0-9]{0,127}")
 
 
 class HttpDraftVersion(Contract):

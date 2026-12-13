@@ -4,7 +4,7 @@ import hashlib
 import os
 import re
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -24,6 +24,7 @@ from pts_platform.datasets.storage import (
 from pts_platform.datasets.upload import dataset_upload_router
 from pts_platform.execution_authorization import ExecutionApproval, ExecutionAuthorization
 from pts_platform.http_spec.assets import (
+    HTTP_ASSET_VERSION,
     HttpDraftPublication,
     HttpDraftVersion,
     HttpDraftVersionError,
@@ -45,6 +46,13 @@ from pts_platform.http_spec.draft import (
     validate_http_request_draft_edit,
 )
 from pts_platform.http_spec.models import strict_json
+from pts_platform.http_spec.scenarios import (
+    HttpScenarioDraftVersion,
+    HttpScenarioDraftVersionError,
+    HttpScenarioDraftVersionStore,
+    SerialHttpScenarioDraft,
+    validate_serial_http_scenario,
+)
 from pts_platform.leases import LeaseError
 from pts_platform.leases.plan import (
     DatasetExecutionAdmissionRequest,
@@ -75,9 +83,8 @@ _MAX_ADMISSION_BYTES = 64 * 1024
 _MAX_DRAFT_BYTES = 64 * 1024
 _MAX_SCENARIO_DRAFT_BYTES = 64 * 1024
 _MAX_PUBLICATION_BYTES = 1024
-_DRAFT_VERSION = re.compile(r"[1-9][0-9]{0,127}")
 _DRAFT_ASSET_ID = TypeAdapter(ID)
-_DRAFT_VERSION_ERRORS = {
+_HTTP_VERSION_ERRORS = {
     "HTTP_REQUEST_DRAFT_INVALID": 422,
     "HTTP_REQUEST_DRAFT_PUBLICATION_INVALID": 422,
     "HTTP_REQUEST_DRAFT_PUBLICATION_NOT_FOUND": 404,
@@ -86,6 +93,11 @@ _DRAFT_VERSION_ERRORS = {
     "HTTP_REQUEST_DRAFT_REF_MISMATCH": 409,
     "HTTP_REQUEST_DRAFT_VERSION_CORRUPT": 500,
     "HTTP_REQUEST_DRAFT_STORAGE_UNAVAILABLE": 503,
+    "HTTP_SCENARIO_DRAFT_INVALID": 422,
+    "HTTP_SCENARIO_DRAFT_VERSION_NOT_FOUND": 404,
+    "HTTP_SCENARIO_DRAFT_VERSION_CONFLICT": 409,
+    "HTTP_SCENARIO_DRAFT_VERSION_CORRUPT": 500,
+    "HTTP_SCENARIO_DRAFT_STORAGE_UNAVAILABLE": 503,
 }
 _CONFIG_ERRORS = {
     "PERMISSION_DENIED": 403,
@@ -103,11 +115,6 @@ class ProjectWriter(Contract):
 class HttpDraftImport(Contract):
     request_id: ID
     source: StrictStr
-
-
-class SerialHttpScenarioDraft(Contract):
-    mode: Literal["serial"]
-    steps: Annotated[tuple[HttpPublishedVersion, ...], Field(min_length=1, max_length=100)]
 
 
 ExpectedHttpStatus = Annotated[StrictInt, Field(ge=100, le=599)]
@@ -134,6 +141,7 @@ def create_control_plane(
     execution_approvals: tuple[ExecutionApproval, ...] = (),
     debug_fixtures: tuple[HttpDebugFixture, ...] = (),
     draft_versions: HttpDraftVersionStore | None = None,
+    scenario_versions: HttpScenarioDraftVersionStore | None = None,
 ) -> FastAPI:
     """Mount control-plane endpoints with operator-provisioned project roles."""
     managed_projects = {
@@ -223,9 +231,12 @@ def create_control_plane(
         app.include_router(http_debug_browser)
 
     @app.exception_handler(HttpDraftVersionError)
-    async def draft_version_error(_request: Request, exc: HttpDraftVersionError) -> JSONResponse:
+    @app.exception_handler(HttpScenarioDraftVersionError)
+    async def http_version_error(
+        _request: Request, exc: HttpDraftVersionError | HttpScenarioDraftVersionError
+    ) -> JSONResponse:
         code = str(exc)
-        return JSONResponse({"detail": {"code": code}}, status_code=_DRAFT_VERSION_ERRORS[code])
+        return JSONResponse({"detail": {"code": code}}, status_code=_HTTP_VERSION_ERRORS[code])
 
     if membership is not None:
 
@@ -331,7 +342,7 @@ def create_control_plane(
                 if (
                     "\x00" in project_id
                     or "\x00" in reference.request_id
-                    or not _DRAFT_VERSION.fullmatch(str(reference.version))
+                    or not HTTP_ASSET_VERSION.fullmatch(str(reference.version))
                 ):
                     raise HTTPException(422, detail={"code": "DATASET_EXECUTION_ADMISSION_INVALID"})
                 if draft_versions is None:
@@ -433,15 +444,9 @@ def create_control_plane(
             authorized_project: Annotated[str, Depends(authorize_write)],
         ) -> tuple[str, str, int]:
             try:
-                _DRAFT_ASSET_ID.validate_python(request_id)
-                _DRAFT_ASSET_ID.validate_python(authorized_project)
-                if "\x00" in request_id or "\x00" in authorized_project:
-                    raise ValueError
-                if not _DRAFT_VERSION.fullmatch(version):
-                    raise ValueError
+                return _http_version_key(authorized_project, request_id, version)
             except ValueError:
                 raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_INVALID") from None
-            return authorized_project, request_id, int(version)
 
         DraftVersionKey = Annotated[tuple[str, str, int], Depends(draft_version_key)]
 
@@ -526,19 +531,19 @@ def create_control_plane(
             response.headers["Cache-Control"] = "no-store"
             return snapshot
 
-        @app.post(
-            "/api/v1/projects/{project_id}/http-scenario-drafts/validate",
-            openapi_extra={
-                "requestBody": {
-                    "required": True,
-                    "content": {
-                        "application/json": {
-                            "schema": {"$ref": "#/components/schemas/SerialHttpScenarioDraft"}
-                        }
-                    },
-                }
-            },
-        )
+        scenario_draft_path = "/api/v1/projects/{project_id}/http-scenario-drafts"
+        scenario_body = {
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {
+                        "schema": {"$ref": "#/components/schemas/SerialHttpScenarioDraft"}
+                    }
+                },
+            }
+        }
+
+        @app.post(f"{scenario_draft_path}/validate", openapi_extra=scenario_body)
         async def validate_serial_http_scenario_draft(
             request: Request,
             response: Response,
@@ -547,27 +552,48 @@ def create_control_plane(
             draft = await _read_json_request(
                 request, SerialHttpScenarioDraft, _MAX_SCENARIO_DRAFT_BYTES, "HTTP_SCENARIO_DRAFT"
             )
-            if "\x00" in authorized_project or any(
-                step.project_id != authorized_project
-                or "\x00" in step.request_id
-                or not _DRAFT_VERSION.fullmatch(str(step.version))
-                for step in draft.steps
-            ):
-                raise HTTPException(422, detail={"code": "HTTP_SCENARIO_DRAFT_INVALID"})
-
-            resolved = []
-            for step in draft.steps:
-                resolved.append(
-                    await run_in_threadpool(
-                        draft_versions.resolve_published,
-                        authorized_project,
-                        step.request_id,
-                        step.version,
-                        step.content_sha256,
-                    )
-                )
+            result = await run_in_threadpool(
+                validate_serial_http_scenario, draft_versions, authorized_project, draft
+            )
             response.headers["Cache-Control"] = "no-store"
-            return SerialHttpScenarioDraft(mode=draft.mode, steps=tuple(resolved))
+            return result
+
+        if scenario_versions is not None:
+            scenario_version_path = f"{scenario_draft_path}/{{scenario_id}}/versions/{{version}}"
+
+            async def scenario_version_key(
+                scenario_id: str,
+                version: str,
+                authorized_project: Annotated[str, Depends(authorize_write)],
+            ) -> tuple[str, str, int]:
+                try:
+                    return _http_version_key(authorized_project, scenario_id, version)
+                except ValueError:
+                    raise HttpScenarioDraftVersionError("HTTP_SCENARIO_DRAFT_INVALID") from None
+
+            ScenarioVersionKey = Annotated[tuple[str, str, int], Depends(scenario_version_key)]
+
+            @app.put(scenario_version_path, openapi_extra=scenario_body)
+            async def save_http_scenario_draft(
+                request: Request, response: Response, key: ScenarioVersionKey
+            ) -> HttpScenarioDraftVersion:
+                draft = await _read_json_request(
+                    request,
+                    SerialHttpScenarioDraft,
+                    _MAX_SCENARIO_DRAFT_BYTES,
+                    "HTTP_SCENARIO_DRAFT",
+                )
+                saved = await run_in_threadpool(scenario_versions.save, *key, draft)
+                response.headers["Cache-Control"] = "no-store"
+                return saved
+
+            @app.get(scenario_version_path)
+            async def read_http_scenario_draft(
+                response: Response, key: ScenarioVersionKey
+            ) -> HttpScenarioDraftVersion:
+                saved = await run_in_threadpool(scenario_versions.read, *key)
+                response.headers["Cache-Control"] = "no-store"
+                return saved
 
     @app.post(
         "/api/v1/projects/{project_id}/http-request-debug",
@@ -674,6 +700,14 @@ def create_control_plane(
     return app
 
 
+def _http_version_key(project_id: str, asset_id: str, version: str) -> tuple[str, str, int]:
+    _DRAFT_ASSET_ID.validate_python(asset_id)
+    _DRAFT_ASSET_ID.validate_python(project_id)
+    if "\x00" in asset_id or "\x00" in project_id or not HTTP_ASSET_VERSION.fullmatch(version):
+        raise ValueError
+    return project_id, asset_id, int(version)
+
+
 def _parse_http_draft(project_id: str, submission: HttpDraftImport) -> HttpRequestDraft:
     try:
         return parse_http_request_draft(project_id, submission.request_id, submission.source)
@@ -742,11 +776,13 @@ def app_from_environment() -> FastAPI:
         store = PostgresDatasetVersionStore(postgres_dsn)
         draft_rows = PostgresVersionRows(postgres_dsn, VersionTable.HTTP_DRAFT)
         publication_rows = PostgresVersionRows(postgres_dsn, VersionTable.HTTP_PUBLICATION)
+        scenario_rows = PostgresVersionRows(postgres_dsn, VersionTable.HTTP_SCENARIO_DRAFT)
     else:
         path = Path(sqlite_path)
         store = DatasetVersionStore(path)
         draft_rows = SQLiteVersionRows(path, VersionTable.HTTP_DRAFT)
         publication_rows = SQLiteVersionRows(path, VersionTable.HTTP_PUBLICATION)
+        scenario_rows = SQLiteVersionRows(path, VersionTable.HTTP_SCENARIO_DRAFT)
     membership_dsn = os.getenv("PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN")
     membership = PostgresProjectMembership(membership_dsn) if membership_dsn else None
     approvals_file = os.getenv("PTS_EXECUTION_APPROVALS_FILE")
@@ -764,6 +800,7 @@ def app_from_environment() -> FastAPI:
             )
         except (OSError, ValueError, RecursionError):
             raise ValueError("invalid PTS_HTTP_DEBUG_FIXTURES_FILE") from None
+    draft_versions = HttpDraftVersionStore(draft_rows, publication_rows)
     return create_control_plane(
         store,
         writers,
@@ -771,5 +808,6 @@ def app_from_environment() -> FastAPI:
         membership=membership,
         execution_approvals=approvals,
         debug_fixtures=debug_fixtures,
-        draft_versions=HttpDraftVersionStore(draft_rows, publication_rows),
+        draft_versions=draft_versions,
+        scenario_versions=HttpScenarioDraftVersionStore(scenario_rows, draft_versions),
     )
