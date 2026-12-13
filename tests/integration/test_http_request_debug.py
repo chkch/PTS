@@ -28,6 +28,10 @@ def mock_fixture():
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            # Simulate a fixture disconnect before sending HTTP response headers.
+            self.close_connection = True
+
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             requests.append((self.command, self.path, dict(self.headers), body))
@@ -205,14 +209,12 @@ async def test_unsupported_draft_stays_local(app_client, mock_fixture, source, c
     assert received == []
 
 
-async def test_connection_error_is_redacted(app_client):
-    with socket.socket() as unavailable:
-        unavailable.bind(("127.0.0.1", 0))
-        port = unavailable.getsockname()[1]
-        async with app_client(port) as client:
-            response = await client.post(
-                ROUTE, headers=AUTH, json={"request_id": "d", "source": target(port)}
-            )
+async def test_transport_error_is_redacted(app_client, mock_fixture):
+    port, _ = mock_fixture
+    async with app_client(port) as client:
+        response = await client.post(
+            ROUTE, headers=AUTH, json={"request_id": "d", "source": target(port)}
+        )
     assert response.status_code == 502
     assert response.json() == {"detail": {"code": "HTTP_DEBUG_TRANSPORT_FAILED"}}
 
