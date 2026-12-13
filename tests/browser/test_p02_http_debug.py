@@ -16,6 +16,9 @@ import httpx
 import pytest
 from pts_platform.control_plane import app_from_environment
 from pts_platform.engines.batch import fixture_wire_digest
+from pts_platform.http_spec.assets import HttpDraftVersionStore
+from pts_platform.http_spec.draft import HttpRequestDraft, parse_http_request_draft
+from pts_platform.version_storage import SQLiteVersionRows, VersionTable
 
 PAGE = "/http-request-debug"
 EDITOR = "E" * 43
@@ -577,3 +580,162 @@ def test_publication_denials_require_rechecking_the_saved_digest(browser_page, s
     with sqlite3.connect(tmp_path / "datasets.sqlite") as database:
         assert database.execute("SELECT COUNT(*) FROM http_api_publications").fetchone() == (0,)
     assert mock_verification(admin) == {"received": 0, "matched": 0, "mismatched": 0}
+
+
+@pytest.fixture
+def published_readback(browser_page, setup, tmp_path):
+    origin, mock_origin, admin = setup
+    database = tmp_path / "datasets.sqlite"
+    drafts = SQLiteVersionRows(database, VersionTable.HTTP_DRAFT)
+    publications = SQLiteVersionRows(database, VersionTable.HTTP_PUBLICATION)
+    store = HttpDraftVersionStore(drafts, publications)
+    request_id = "readback"
+    first, second = "9007199254740993", "9007199254740994"
+    source = f"{mock_origin}{TARGET_PATH}&token={SYNTHETIC}"
+    draft = parse_http_request_draft(PROJECT, request_id, source)
+    data = draft.model_dump(mode="json")
+    secret_id = "synthetic-browser-secret-ref"
+    data["config"]["headers"] = [
+        {"name": "authorization", "value": {"secret_id": secret_id, "version": 2}},
+    ]
+    draft = HttpRequestDraft.model_validate(data)
+    first_saved = store.save(PROJECT, request_id, int(first), draft)
+    reference = store.publish(PROJECT, request_id, int(first), first_saved.content_sha256)
+    second_saved = store.save(
+        PROJECT,
+        request_id,
+        int(second),
+        parse_http_request_draft(PROJECT, request_id, mock_origin + TARGET_PATH),
+    )
+
+    def stored_rows():
+        with sqlite3.connect(database) as db:
+            return (
+                db.execute("SELECT * FROM http_api_publications ORDER BY version").fetchall(),
+                db.execute("SELECT * FROM http_draft_versions ORDER BY version").fetchall(),
+            )
+
+    before = stored_rows()
+    requests = []
+    browser_page.on(
+        "request",
+        lambda request: requests.append(request) if "/api/v1/" in request.url else None,
+    )
+    yield origin, reference, second_saved, requests
+    assert stored_rows() == before
+    assert all(request.method == "GET" and request.post_data is None for request in requests)
+    assert mock_verification(admin) == {"received": 0, "matched": 0, "mismatched": 0}
+    assert SYNTHETIC not in browser_page.locator("body").inner_text()
+    assert secret_id not in browser_page.locator("body").inner_text()
+
+
+def test_read_published_reference_after_refresh(browser_page, published_readback):
+    from playwright.sync_api import expect
+
+    origin, reference, _, requests = published_readback
+    page = browser_page
+    page.reload()
+    read = page.get_by_role("button", name="查询已发布引用")
+    assert read.count() == 1
+    page.get_by_label("项目 ID").fill(PROJECT)
+    page.get_by_label("项目访问令牌").fill(EDITOR)
+    page.get_by_label("请求 ID").fill(reference.request_id)
+    page.get_by_label("固定版本").fill(str(reference.version))
+    page.get_by_label("发布内容摘要").fill(reference.content_sha256)
+    expect(page.get_by_role("status")).to_have_text("")
+    assert not requests
+
+    path = f"{origin}/api/v1/projects/{PROJECT}/apis/{reference.request_id}/versions"
+    query = f"{path}/{reference.version}/publication?content_sha256={reference.content_sha256}"
+    with page.expect_response(query) as loaded:
+        read.click()
+    assert loaded.value.status == 200
+    assert loaded.value.json() == reference.model_dump()
+    assert loaded.value.headers["cache-control"] == "no-store"
+    status = page.get_by_role("status")
+    expect(status).to_have_text(
+        f"已读取发布引用 · 项目 {PROJECT} · 请求 {reference.request_id} · "
+        f"版本 {reference.version} · {reference.content_sha256}"
+    )
+    expect(page.get_by_label("已核对内容摘要")).to_be_disabled()
+    expect(page.get_by_role("button", name="发布固定版本")).to_be_disabled()
+    page.get_by_label("发布内容摘要").fill("a" * 64)
+    expect(status).to_have_text("")
+    assert [request.url for request in requests] == [query]
+
+
+def test_read_published_reference_denials(browser_page, published_readback):
+    from playwright.sync_api import expect
+
+    origin, reference, second, requests = published_readback
+    page = browser_page
+    read = page.get_by_role("button", name="查询已发布引用")
+    assert read.count() == 1
+    page.get_by_label("请求 ID").fill(reference.request_id)
+    status = page.get_by_role("status")
+    wrong_digest = "0" * 64 if reference.content_sha256 != "0" * 64 else "1" * 64
+    for project, token, version, digest, http_status, code, message in [
+        (
+            PROJECT,
+            EDITOR,
+            second.version,
+            second.content_sha256,
+            404,
+            "HTTP_REQUEST_DRAFT_PUBLICATION_NOT_FOUND",
+            "未找到该固定版本的发布引用。",
+        ),
+        (
+            PROJECT,
+            EDITOR,
+            reference.version,
+            wrong_digest,
+            409,
+            "HTTP_REQUEST_DRAFT_REF_MISMATCH",
+            "发布内容摘要不匹配。请核对后重试。",
+        ),
+        (
+            PROJECT,
+            VIEWER,
+            reference.version,
+            reference.content_sha256,
+            403,
+            "PERMISSION_DENIED",
+            "当前凭据没有此项目的编辑权限。",
+        ),
+        (
+            "other",
+            EDITOR,
+            reference.version,
+            reference.content_sha256,
+            403,
+            "PERMISSION_DENIED",
+            "当前凭据没有此项目的编辑权限。",
+        ),
+        (
+            PROJECT,
+            "",
+            reference.version,
+            reference.content_sha256,
+            401,
+            "AUTHENTICATION_REQUIRED",
+            "需要有效的项目访问令牌。",
+        ),
+    ]:
+        page.get_by_label("项目 ID").fill(project)
+        page.get_by_label("项目访问令牌").fill(token)
+        page.get_by_label("固定版本").fill(str(version))
+        page.get_by_label("发布内容摘要").fill(digest)
+        path = f"{origin}/api/v1/projects/{project}/apis/{reference.request_id}/versions"
+        with page.expect_response(
+            f"{path}/{version}/publication?content_sha256={digest}"
+        ) as denied:
+            read.click()
+        assert denied.value.status == http_status
+        assert denied.value.json()["detail"]["code"] == code
+        expect(status).to_have_text(message)
+
+    page.get_by_label("项目访问令牌").fill(EDITOR)
+    page.get_by_label("发布内容摘要").fill("invalid")
+    read.click()
+    expect(status).to_have_text("请输入 64 位小写十六进制内容摘要。")
+    assert len(requests) == 5

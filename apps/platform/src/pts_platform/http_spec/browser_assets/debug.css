@@ -37,7 +37,7 @@ fieldset {
   border: 0;
 }
 
-#draft-form, #debug-form {
+#draft-form, #publication-query-form, #debug-form {
   border-top: 1px solid #cbd5e1;
   margin-top: 1.5rem;
 }
