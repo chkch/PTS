@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HTTP 请求调试 · PTS</title>
+  <link rel="stylesheet" href="/http-request-debug/assets/debug.css">
+  <script src="/http-request-debug/assets/debug.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>HTTP 请求调试</h1>
+    <p>仅可向服务端为该项目配置的 Mock 发送单次请求。</p>
+
+    <form id="import-form" autocomplete="off">
+      <fieldset id="import-fields">
+        <label for="project">项目 ID</label>
+        <input id="project" required maxlength="128" spellcheck="false">
+        <label for="credential">项目访问令牌</label>
+        <input id="credential" type="password" maxlength="43">
+        <label for="source">URL 或 cURL</label>
+        <textarea id="source" rows="5" required spellcheck="false"></textarea>
+        <button type="submit">导入</button>
+      </fieldset>
+    </form>
+
+    <form id="debug-form" autocomplete="off">
+      <fieldset id="debug-fields" disabled>
+        <label for="expected">预期状态码</label>
+        <input id="expected" inputmode="numeric" pattern="[1-5][0-9]{2}" maxlength="3"
+               aria-describedby="expected-range" required>
+        <span id="expected-range">100 至 599</span>
+        <button type="submit">发送一次</button>
+      </fieldset>
+    </form>
+
+    <p id="result" role="status"></p>
+  </main>
+</body>
+</html>

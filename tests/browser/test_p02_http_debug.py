@@ -1,0 +1,252 @@
+"""Run P02 in Chromium against the control-plane factory and the loopback Go Mock."""
+
+import hashlib
+import json
+import os
+import selectors
+import socket
+import subprocess
+import time
+from pathlib import Path
+from threading import Thread
+from urllib.parse import urlsplit
+
+import httpx
+import pytest
+from pts_platform.control_plane import app_from_environment
+from pts_platform.engines.batch import fixture_wire_digest
+
+PAGE = "/http-request-debug"
+EDITOR = "E" * 43
+VIEWER = "V" * 43
+SYNTHETIC = "synthetic-private-browser-value"
+PROJECT = "p02"
+NAMESPACE = "p02-browser"
+TARGET_PATH = f"/v1/verify?namespace={NAMESPACE}"
+
+
+@pytest.fixture(scope="module")
+def chromium():
+    executable = os.environ.get("PTS_TEST_CHROMIUM")
+    if not executable:
+        pytest.skip("set PTS_TEST_CHROMIUM to run the real browser regression")
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=executable)
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def setup(chromium, tmp_path, monkeypatch):
+    import uvicorn
+
+    mock_bin = Path(__file__).resolve().parents[2] / ".local/bin/mock-http"
+    with (
+        subprocess.Popen([str(mock_bin)], stdout=subprocess.PIPE, text=True) as mock,
+        selectors.DefaultSelector() as selector,
+    ):
+        try:
+            selector.register(mock.stdout, selectors.EVENT_READ)
+            assert selector.select(timeout=5), "Go Mock did not publish its loopback address"
+            mock_origin = json.loads(mock.stdout.readline())["address"]
+            for name in (
+                "PTS_PROJECT_WRITERS_FILE",
+                "PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN",
+                "PTS_DATASET_POSTGRES_DSN",
+                "PTS_EXECUTION_APPROVALS_FILE",
+            ):
+                monkeypatch.delenv(name, raising=False)
+            members = tmp_path / "members.json"
+            members.write_text(
+                json.dumps(
+                    [
+                        {
+                            "member_id": role,
+                            "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+                            "project_roles": {PROJECT: role},
+                        }
+                        for role, token in (("editor", EDITOR), ("viewer", VIEWER))
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            fixtures = tmp_path / "fixtures.json"
+            fixtures.write_text(
+                json.dumps(
+                    [
+                        {
+                            "project_id": PROJECT,
+                            "port": urlsplit(mock_origin).port,
+                            "path": "/v1/verify",
+                            "namespace": NAMESPACE,
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            monkeypatch.setenv("PTS_PROJECT_MEMBERS_FILE", str(members))
+            monkeypatch.setenv("PTS_DATASET_DB", str(tmp_path / "datasets.sqlite"))
+            monkeypatch.setenv("PTS_HTTP_DEBUG_FIXTURES_FILE", str(fixtures))
+            with (
+                socket.socket() as listener,
+                httpx.Client(base_url=mock_origin, trust_env=False, timeout=2) as admin,
+            ):
+                listener.bind(("127.0.0.1", 0))
+                origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+                server = uvicorn.Server(
+                    uvicorn.Config(app_from_environment(), log_level="warning", access_log=False)
+                )
+                thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+                thread.start()
+                try:
+                    deadline = time.monotonic() + 5
+                    while not server.started and thread.is_alive() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    assert server.started, "control plane did not start"
+                    yield origin, mock_origin, admin
+                finally:
+                    server.should_exit = True
+                    thread.join(timeout=5)
+                    assert not thread.is_alive(), "control plane did not stop"
+        finally:
+            mock.terminate()
+            mock.wait(timeout=5)
+
+
+@pytest.fixture
+def browser_page(chromium, setup):
+    origin, _, _ = setup
+    context = chromium.new_context(service_workers="block")
+    context.set_default_timeout(5000)
+    blocked = []
+
+    def same_origin_only(route):
+        if route.request.url.startswith(f"{origin}/"):
+            route.continue_()
+        else:
+            blocked.append(route.request.url)
+            route.abort()
+
+    context.route("**/*", same_origin_only)
+    page = context.new_page()
+    try:
+        assert page.goto(f"{origin}{PAGE}").status == 200, (
+            "P02 page must be served by control plane"
+        )
+        yield page
+    finally:
+        context.close()
+        assert not blocked, "browser attempted to contact an origin outside the control plane"
+
+
+def mock_verification(admin):
+    response = admin.get("/__admin/verification", params={"namespace": NAMESPACE})
+    response.raise_for_status()
+    return response.json()
+
+
+@pytest.mark.parametrize(("method", "expected"), [("GET", 200), ("POST", 201)])
+def test_import_and_one_status_assertion(browser_page, setup, method, expected):
+    from playwright.sync_api import expect
+
+    origin, mock_origin, admin = setup
+    target = mock_origin + TARGET_PATH
+    body = None
+    headers = {}
+    source = target
+    if method == "POST":
+        source = f"""curl '{target}' --json '{{"z":"{SYNTHETIC}","a":1}}'"""
+        body = f'{{"a":1,"z":"{SYNTHETIC}"}}'
+        headers = {"content-type": "application/json"}
+    digest = fixture_wire_digest(
+        {"method": method, "url": target, "headers": headers, "body": body}
+    )
+    admin.post(
+        f"/__admin/expect?namespace={NAMESPACE}", json={"digests": [digest]}
+    ).raise_for_status()
+
+    page = browser_page
+    page.get_by_label("项目 ID").fill(PROJECT)
+    token = page.get_by_label("项目访问令牌")
+    expect(token).to_have_attribute("type", "password")
+    token.fill(EDITOR)
+    source_field = page.get_by_label("URL 或 cURL")
+    source_field.fill(source)
+    with page.expect_response(
+        f"{origin}/api/v1/projects/{PROJECT}/http-request-drafts"
+    ) as imported:
+        page.get_by_role("button", name="导入").click()
+    assert imported.value.status == 200
+    expect(page.get_by_role("status")).to_have_text(f"已导入 {method} 请求")
+    expect(source_field).to_have_value("")
+    assert mock_verification(admin) == {"received": 0, "matched": 0, "mismatched": 0}
+
+    status_field = page.get_by_label("预期状态码")
+    send = page.get_by_role("button", name="发送一次")
+    status_field.fill("600")
+    send.click()
+    assert mock_verification(admin)["received"] == 0
+    status_field.fill(str(expected))
+    with page.expect_response(f"{origin}/api/v1/projects/{PROJECT}/http-request-debug") as debugged:
+        send.click()
+    result = debugged.value.json()
+    assert debugged.value.status == 200
+    assert set(result) == {"method", "status_code", "elapsed_ms", "assertion_passed"}
+    assert result["assertion_passed"] is (expected == 200)
+    expect(page.get_by_role("status")).to_have_text(
+        f"{'断言通过' if expected == 200 else '断言不匹配'} · {method} · HTTP 200 · "
+        f"{result['elapsed_ms']} ms"
+    )
+    assert SYNTHETIC not in page.locator("body").inner_text()
+    assert mock_verification(admin) == {"received": 1, "matched": 1, "mismatched": 0}
+
+    status_field.fill("202")
+    expect(page.get_by_role("status")).to_have_text(f"已导入 {method} 请求")
+    page.get_by_label("项目 ID").fill("other")
+    expect(send).to_be_disabled()
+    assert mock_verification(admin)["received"] == 1
+
+
+def test_denials_are_redacted_and_do_not_send(browser_page, setup):
+    from playwright.sync_api import expect
+
+    origin, mock_origin, admin = setup
+    page = browser_page
+    project = page.get_by_label("项目 ID")
+    token = page.get_by_label("项目访问令牌")
+    source = page.get_by_label("URL 或 cURL")
+    result = page.get_by_role("status")
+    target = mock_origin + TARGET_PATH
+
+    def import_draft(project_id, credential, value, status, message):
+        project.fill(project_id)
+        token.fill(credential)
+        source.fill(value)
+        with page.expect_response(
+            f"{origin}/api/v1/projects/{project_id}/http-request-drafts"
+        ) as response:
+            page.get_by_role("button", name="导入").click()
+        assert response.value.status == status
+        expect(result).to_have_text(message)
+        expect(source).to_have_value("")
+
+    import_draft(PROJECT, "", target, 401, "需要有效的项目访问令牌。")
+    import_draft(PROJECT, VIEWER, target, 403, "当前凭据没有此项目的编辑权限。")
+    import_draft("other", EDITOR, target, 403, "当前凭据没有此项目的编辑权限。")
+    import_draft(
+        PROJECT,
+        EDITOR,
+        f"curl '{target}' -H 'Authorization: Bearer {SYNTHETIC}'",
+        422,
+        "请求配置无效。",
+    )
+    import_draft(PROJECT, EDITOR, f"{target}&token={SYNTHETIC}", 200, "已导入 GET 请求")
+    page.get_by_label("预期状态码").fill("200")
+    with page.expect_response(f"{origin}/api/v1/projects/{PROJECT}/http-request-debug") as denied:
+        page.get_by_role("button", name="发送一次").click()
+    assert denied.value.status == 403
+    expect(result).to_have_text("目标与服务端为该项目配置的 Mock 不匹配。")
+    assert SYNTHETIC not in page.locator("body").inner_text()
+    assert mock_verification(admin) == {"received": 0, "matched": 0, "mismatched": 0}
