@@ -5,9 +5,9 @@ import sys
 
 from google.protobuf.json_format import Parse
 
-from pts_platform.http_spec.models import Snapshot, canonical, checksum, strict_json
+from pts_platform.http_spec.models import canonical, checksum, strict_json
 from pts_platform.http_spec.runtime import prepare_request
-from pts_platform.leases.plan import DatasetExecutionPlan
+from pts_platform.leases.plan import DatasetExecutionPlan, PublishedDatasetExecutionPlan
 from pts_platform.runner_proto.runner_pb2 import RunnerCommand
 
 from .native_prepare import allocated_input
@@ -39,13 +39,20 @@ def render_plan(command: RunnerCommand, store: DatasetStore) -> bytes:
     if not 1 <= count <= MAX_ROWS or not command.HasField("formal_plan"):
         raise ValueError("unsupported formal plan")
     binding = command.formal_plan
-    snapshot = Snapshot.model_validate(strict_json(binding.snapshot_json.decode()))
-    plan = DatasetExecutionPlan(snapshot=snapshot, dataset=dataset)
+    snapshot_data = strict_json(binding.snapshot_json.decode())
+    plan_type: type[DatasetExecutionPlan]
+    match snapshot_data:
+        case {"payload": {"publication": _}}:
+            plan_type = PublishedDatasetExecutionPlan
+        case _:
+            plan_type = DatasetExecutionPlan
+    plan = plan_type.model_validate({"snapshot": snapshot_data, "dataset": dataset})
     if plan.target_origin(project) != binding.target_origin or (
         checksum(plan.model_dump(mode="json")) != binding.plan_sha256
     ):
         raise ValueError("formal plan binding mismatch")
 
+    snapshot = plan.snapshot
     spec, config = snapshot.payload.spec, snapshot.payload.config
     if (
         spec.method not in {"GET", "POST"}
