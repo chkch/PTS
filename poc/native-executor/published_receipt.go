@@ -27,12 +27,16 @@ func (g *RunnerGateway) FollowPublishedReceiptTest(
 	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
 	config PublishedReceiptTestConfig,
 ) error {
-	if config.NodeID == "" || config.NodeID != registration.GetNodeId() ||
-		config.AgentVersion == "" || config.AgentVersion != registration.GetAgentVersion() ||
-		!filepath.IsAbs(config.Python) {
+	if !config.matchesRegistration(registration) {
 		return ErrInvalid
 	}
 	return g.followCommands(ctx, local, registration, nil, nil, &config)
+}
+
+func (config PublishedReceiptTestConfig) matchesRegistration(registration *runnerpb.RegisterRequest) bool {
+	return config.NodeID != "" && config.NodeID == registration.GetNodeId() &&
+		config.AgentVersion != "" && config.AgentVersion == registration.GetAgentVersion() &&
+		filepath.IsAbs(config.Python)
 }
 
 func (config PublishedReceiptTestConfig) validate(ctx context.Context, command *runnerpb.RunnerCommand) error {

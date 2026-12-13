@@ -2,7 +2,9 @@ package nativeexecutor
 
 import (
 	"context"
+	"net"
 	"net/netip"
+	"strconv"
 
 	"github.com/chkch/PTS/poc/native-executor/runnerpb"
 )
@@ -17,6 +19,9 @@ func (g *RunnerGateway) FollowPreparedPlans(
 	if local == nil || local.supervisorPath == "" || preparer == nil || preparer.python == "" {
 		return ErrInvalid
 	}
+	if fixture := g.publishedLoopback; fixture != nil {
+		return g.followPublishedLoopback(ctx, local, registration, targets, preparer, *fixture)
+	}
 	return g.FollowPlanCommands(ctx, local, registration, targets,
 		func(ctx context.Context, command *runnerpb.RunnerCommand, target *TargetClient) error {
 			if g.lookup != nil {
@@ -24,6 +29,51 @@ func (g *RunnerGateway) FollowPreparedPlans(
 			}
 			return local.runPreparedPlan(ctx, command, target, preparer)
 		})
+}
+
+type publishedLoopbackTest struct {
+	receipt          PublishedReceiptTestConfig
+	endpoint         netip.AddrPort
+	commandID, fence int64
+}
+
+func (g *RunnerGateway) followPublishedLoopback(
+	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
+	targets map[string][]netip.AddrPort, preparer *PlanPreparer, fixture publishedLoopbackTest,
+) error {
+	if !fixture.receipt.matchesRegistration(registration) || fixture.receipt.Python != preparer.python ||
+		fixture.endpoint.Addr() != netip.AddrFrom4([4]byte{127, 0, 0, 1}) || fixture.endpoint.Port() == 0 ||
+		fixture.commandID <= 0 || fixture.fence <= 0 {
+		return ErrInvalid
+	}
+	const mockHost = "published-mock.example.test"
+	host := mockHost
+	if fixture.endpoint.Port() != 80 {
+		host = net.JoinHostPort(host, strconv.Itoa(int(fixture.endpoint.Port())))
+	}
+	origin := "http://" + host
+	endpoints := targets[origin]
+	if len(targets) != 1 || len(endpoints) != 1 || endpoints[0] != fixture.endpoint {
+		return ErrInvalid
+	}
+	return g.followCommands(ctx, local, registration, nil,
+		func(ctx context.Context, command *runnerpb.RunnerCommand) error {
+			input := command.GetDatasetInput()
+			if command.GetCommandId() != fixture.commandID || command.GetLease().GetFencingToken() != fixture.fence ||
+				input.GetEndRow()-input.GetStartRow() != 1 || command.GetFormalPlan().GetTargetOrigin() != origin {
+				return ErrInvalid
+			}
+			return runFormalCommand(ctx, local, command, []netip.AddrPort{fixture.endpoint}, g.authorizeConnection,
+				func(ctx context.Context, command *runnerpb.RunnerCommand, target *TargetClient) error {
+					target.lookup = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+						if host != mockHost {
+							return nil, errTargetDenied
+						}
+						return []netip.Addr{fixture.endpoint.Addr()}, nil
+					}
+					return local.runPreparedPlan(ctx, command, target, preparer)
+				})
+		}, &fixture.receipt)
 }
 
 func (e *Executor) runPreparedPlan(
