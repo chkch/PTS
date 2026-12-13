@@ -1256,11 +1256,11 @@ async def test_prepare_next_serial_step_from_saved_snapshot(
     )
 
 
-async def test_serial_scenario_pins_query_bindings(storage, forbid_target_connections):
+async def test_serial_scenario_pins_query_bindings(storage, forbid_target_connections, monkeypatch):
     url = f"{SCENARIO_VERSION}/11"
     legacy_url = f"{SCENARIO_VERSION}/12"
     async with client() as api:
-        produce = await _scenario_asset(api, "produce", 1)
+        produce = await _scenario_asset(api, "produce", 1, query=[("source", "fixed")])
         consume = await _scenario_asset(
             api,
             "consume",
@@ -1338,15 +1338,46 @@ async def test_serial_scenario_pins_query_bindings(storage, forbid_target_connec
         assert "query_bindings" not in legacy_result.json()["payload"]["steps"][1]
         legacy_snapshot = SerialHttpScenarioSnapshot.model_validate_json(legacy_result.content)
 
-    responses = (SerialHttpStepResponse(True, b'{"id":"a &"}'),)
+    original = snapshot.model_dump_json()
+    first_step = prepare_next_serial_step(snapshot, ())
+    first_request = scenarios.prepare_serial_http_request(first_step)
+    assert first_step.snapshot.payload.publication.model_dump() == produce
+    assert first_request.url == "https://example.invalid/v1?source=fixed"
+
+    body = b'{"id":"synthetic-marker &https://override.invalid/","unused":"discard-marker"}'
+    responses = (SerialHttpStepResponse(True, body),)
     prepared = prepare_next_serial_step(snapshot, responses)
     legacy_step = prepare_next_serial_step(legacy_snapshot, responses)
     request = scenarios.prepare_serial_http_request(prepared)
-    assert request.url == "https://example.invalid/v2?id=a+%26&alternate=old&repeat=x&repeat=y"
+    assert prepared.snapshot.payload.publication.model_dump() == consume
+    assert request == replace(
+        prepare_request(prepared.snapshot, {}),
+        url="https://example.invalid/v2?id=synthetic-marker+%26https%3A%2F%2Foverride.invalid%2F"
+        "&alternate=old&repeat=x&repeat=y",
+    )
+    assert "discard-marker" not in request.url
+    for value in (responses, prepared, request):
+        assert "synthetic-marker" not in repr(value)
+        assert "discard-marker" not in repr(value)
+    assert prepare_next_serial_step(snapshot, (*responses, SerialHttpStepResponse(True))) is None
     assert request == scenarios.prepare_serial_http_request(prepared, query_bindings=bindings)
     assert request == scenarios.prepare_serial_http_request(legacy_step, query_bindings=bindings)
     with pytest.raises(PreparationError, match="^SERIAL_QUERY_BINDINGS_INVALID$"):
         scenarios.prepare_serial_http_request(prepared, query_bindings={"sample": "alternate"})
+
+    def unexpected_render(*args, **kwargs):
+        pytest.fail("failed response prefix reached request rendering")
+
+    monkeypatch.setattr(scenarios, "prepare_request", unexpected_render)
+    for response, error in (
+        (SerialHttpStepResponse(False, body), "SERIAL_STEP_FAILED"),
+        (SerialHttpStepResponse(True, b'{"unused":"discard-marker"}'), "SERIAL_VARIABLE_MISSING"),
+        (SerialHttpStepResponse(True, b'{"id":null}'), "SERIAL_VARIABLE_MISSING"),
+        (SerialHttpStepResponse(True, b'{"id":"synthetic-marker"'), "SERIAL_EXTRACT_BODY_INVALID"),
+    ):
+        with pytest.raises(PreparationError, match=f"^{error}$"):
+            scenarios.prepare_serial_http_request(prepare_next_serial_step(snapshot, (response,)))
+    assert snapshot.model_dump_json() == original
 
     tampered = result.json()
     tampered["payload"]["steps"][1]["query_bindings"]["sample"] = "alternate"
