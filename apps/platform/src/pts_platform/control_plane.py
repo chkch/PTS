@@ -8,7 +8,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import Field, StrictStr, TypeAdapter
+from pydantic import Field, StrictInt, StrictStr, TypeAdapter, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse
@@ -75,6 +75,20 @@ class ProjectWriter(Contract):
 class HttpDraftImport(Contract):
     request_id: ID
     source: StrictStr
+
+
+ExpectedHttpStatus = Annotated[StrictInt, Field(ge=100, le=599)]
+
+
+class HttpDebugSubmission(HttpDraftImport):
+    expected_status: ExpectedHttpStatus | None = Field(default=None, validate_default=False)
+
+    @field_validator("expected_status", mode="before", json_schema_input_type=ExpectedHttpStatus)
+    @classmethod
+    def reject_null_status(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("expected_status must be an integer")
+        return value
 
 
 def create_control_plane(
@@ -307,7 +321,10 @@ def create_control_plane(
         response: Response,
         authorized_project: Annotated[str, Depends(authorize_write)],
     ) -> HttpRequestDraft:
-        draft = await _read_http_draft(request, authorized_project)
+        submission = await _read_json_request(
+            request, HttpDraftImport, _MAX_DRAFT_BYTES, "HTTP_REQUEST_DRAFT"
+        )
+        draft = _parse_http_draft(authorized_project, submission)
         response.headers["Cache-Control"] = "no-store"
         return draft
 
@@ -339,7 +356,18 @@ def create_control_plane(
         response.headers["Cache-Control"] = "no-store"
         return draft
 
-    @app.post("/api/v1/projects/{project_id}/http-request-debug", openapi_extra=draft_body)
+    @app.post(
+        "/api/v1/projects/{project_id}/http-request-debug",
+        response_model_exclude_none=True,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": HttpDebugSubmission.model_json_schema()}
+                },
+            }
+        },
+    )
     async def debug_http_draft(
         request: Request,
         response: Response,
@@ -348,9 +376,14 @@ def create_control_plane(
         fixture = fixtures_by_project.get(authorized_project)
         if fixture is None:
             raise HTTPException(403, detail={"code": "HTTP_DEBUG_TARGET_DENIED"})
-        draft = await _read_http_draft(request, authorized_project)
+        submission = await _read_json_request(
+            request, HttpDebugSubmission, _MAX_DRAFT_BYTES, "HTTP_REQUEST_DRAFT"
+        )
+        draft = _parse_http_draft(authorized_project, submission)
         try:
-            result = await debug_http_request(draft, fixture)
+            result = await debug_http_request(
+                draft, fixture, expected_status=submission.expected_status
+            )
         except HttpDebugError as exc:
             raise HTTPException(exc.status, detail={"code": str(exc)}) from None
         response.headers["Cache-Control"] = "no-store"
@@ -428,10 +461,7 @@ def create_control_plane(
     return app
 
 
-async def _read_http_draft(request: Request, project_id: str) -> HttpRequestDraft:
-    submission = await _read_json_request(
-        request, HttpDraftImport, _MAX_DRAFT_BYTES, "HTTP_REQUEST_DRAFT"
-    )
+def _parse_http_draft(project_id: str, submission: HttpDraftImport) -> HttpRequestDraft:
     try:
         return parse_http_request_draft(project_id, submission.request_id, submission.source)
     except DraftError as exc:

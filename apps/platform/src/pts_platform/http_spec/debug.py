@@ -32,6 +32,7 @@ class HttpDebugResult(Contract):
     method: Literal["GET", "POST"]
     status_code: int
     elapsed_ms: int
+    assertion_passed: bool | None = None
 
 
 class HttpDebugError(ValueError):
@@ -40,7 +41,9 @@ class HttpDebugError(ValueError):
         self.status = status
 
 
-async def debug_http_request(draft: HttpRequestDraft, fixture: HttpDebugFixture) -> HttpDebugResult:
+async def debug_http_request(
+    draft: HttpRequestDraft, fixture: HttpDebugFixture, *, expected_status: int | None = None
+) -> HttpDebugResult:
     try:
         snapshot = resolve_http(draft.spec, (Layer(scope="api", config=draft.config),))
         prepared = prepare_request(snapshot, {})
@@ -75,6 +78,9 @@ async def debug_http_request(draft: HttpRequestDraft, fixture: HttpDebugFixture)
                 method=prepared.method,
                 status_code=response.status_code,
                 elapsed_ms=(monotonic_ns() - start) // 1_000_000,
+                assertion_passed=(
+                    response.status_code == expected_status if expected_status is not None else None
+                ),
             )
     except (TimeoutError, httpx.TimeoutException):
         raise HttpDebugError(504, "HTTP_DEBUG_TIMEOUT") from None

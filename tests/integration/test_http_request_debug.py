@@ -236,7 +236,9 @@ async def test_transport_error_is_redacted(app_client, mock_fixture):
     port, _ = mock_fixture
     async with app_client(port) as client:
         response = await client.post(
-            ROUTE, headers=AUTH, json={"request_id": "d", "source": target(port)}
+            ROUTE,
+            headers=AUTH,
+            json={"request_id": "d", "source": target(port), "expected_status": 200},
         )
     assert response.status_code == 502
     assert response.json() == {"detail": {"code": "HTTP_DEBUG_TRANSPORT_FAILED"}}
@@ -259,7 +261,9 @@ async def test_response_header_timeout_is_redacted(app_client, monkeypatch):
         try:
             async with app_client(port) as client:
                 response = await client.post(
-                    ROUTE, headers=AUTH, json={"request_id": "d", "source": target(port)}
+                    ROUTE,
+                    headers=AUTH,
+                    json={"request_id": "d", "source": target(port), "expected_status": 200},
                 )
             assert received.is_set()
             assert response.status_code == 504
@@ -267,3 +271,96 @@ async def test_response_header_timeout_is_redacted(app_client, monkeypatch):
         finally:
             release.set()
             thread.join(timeout=2)
+
+
+@pytest.mark.parametrize(("expected", "passed"), [(307, True), (100, False), (599, False)])
+async def test_debug_status_assertion_uses_only_response_status(
+    app_client, monkeypatch, expected, passed
+):
+    requests = []
+
+    class UnreadBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            pytest.fail("debug read the response body")
+            yield SECRET.encode()
+
+    async def respond(request):
+        requests.append(request)
+        return httpx.Response(
+            307,
+            headers={"Location": f"/other?token={SECRET}", "Set-Cookie": f"token={SECRET}"},
+            stream=UnreadBody(),
+        )
+
+    monkeypatch.setattr(
+        httpx, "AsyncHTTPTransport", lambda **_options: httpx.MockTransport(respond)
+    )
+    async with app_client(12345) as client:
+        response = await client.post(
+            ROUTE,
+            headers=AUTH,
+            json={"request_id": "d", "source": target(12345), "expected_status": expected},
+        )
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    result = response.json()
+    assert result == {
+        "method": "GET",
+        "status_code": 307,
+        "elapsed_ms": result["elapsed_ms"],
+        "assertion_passed": passed,
+    }
+    assert SECRET not in response.text
+    assert SECRET not in str(response.headers)
+    [request] = requests
+    assert str(request.url) == target(12345)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        '"expected_status":99',
+        '"expected_status":600',
+        '"expected_status":true',
+        '"expected_status":200.0',
+        '"expected_status":"private-fixture-value"',
+        '"expected_status":null',
+        '"expected_status":{"body":"private-fixture-value"}',
+        '"expected_status":200,"expected_status":201',
+        '"response_body":"private-fixture-value"',
+    ],
+)
+async def test_invalid_debug_assertion_rejected_before_request(app_client, monkeypatch, fields):
+    def forbidden(**_options):
+        pytest.fail("invalid assertion created an outbound transport")
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", forbidden)
+    async with app_client(12345) as client:
+        response = await client.post(
+            ROUTE,
+            headers={**AUTH, "Content-Type": "application/json"},
+            content=f'{{"request_id":"d","source":"{target(12345)}",{fields}}}',
+        )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_INVALID"}}
+
+
+async def test_debug_submission_limit_includes_assertion(app_client, monkeypatch):
+    def forbidden(**_options):
+        pytest.fail("oversized submission created an outbound transport")
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", forbidden)
+    draft = json.dumps({"request_id": "d", "source": target(12345)}).encode()
+    assertion = b',"expected_status":200}'
+    at_limit = draft[:-1].ljust(64 * 1024 - len(assertion)) + assertion
+    async with app_client(12345) as client:
+        response = await client.post(
+            ROUTE,
+            headers={**AUTH, "Content-Type": "application/json"},
+            content=at_limit + b" ",
+        )
+
+    assert response.status_code == 413
+    assert response.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_LIMIT_EXCEEDED"}}
