@@ -5,7 +5,7 @@ import sqlite3
 from typing import Annotated, Literal, Self
 
 import psycopg
-from pydantic import Field, model_validator
+from pydantic import Field, StrictStr, model_validator
 
 from pts_platform.version_storage import VersionKey, VersionRow, VersionRows
 
@@ -22,13 +22,43 @@ class HttpScenarioDraftVersionError(ValueError):
     """Input-independent errors from scenario validation and version storage."""
 
 
-class SerialHttpScenarioStep(HttpPublishedVersion):
+_VARIABLE_NAME = r"[A-Za-z_][A-Za-z_0-9]*"
+VariableName = Annotated[StrictStr, Field(pattern=rf"^{_VARIABLE_NAME}$")]
+ExtractSelector = Annotated[StrictStr, Field(pattern=r"\S")]
+TransactionReference = Annotated[StrictStr, Field(pattern=rf"^\$\{{txn\.{_VARIABLE_NAME}\}}$")]
+_TXN_PREFIX = "${txn."
+
+
+class SerialHttpScenarioVariables(Contract):
+    extract: dict[VariableName, ExtractSelector] = Field(
+        default_factory=dict, exclude_if=lambda v: not v
+    )
+    variables: dict[VariableName, TransactionReference] = Field(
+        default_factory=dict, exclude_if=lambda v: not v
+    )
+
+
+def _check_variable_order(steps: tuple[SerialHttpScenarioVariables, ...]) -> None:
+    declared: set[str] = set()
+    for step in steps:
+        for reference in step.variables.values():
+            if reference[len(_TXN_PREFIX) : -1] not in declared:
+                raise ValueError("transaction variable must be declared by an earlier step")
+        declared.update(step.extract)
+
+
+class SerialHttpScenarioStep(HttpPublishedVersion, SerialHttpScenarioVariables):
     on_failure: Literal["stop_transaction"] = "stop_transaction"
 
 
 class SerialHttpScenarioDraft(Contract):
     mode: Literal["serial"]
     steps: Annotated[tuple[SerialHttpScenarioStep, ...], Field(min_length=1, max_length=100)]
+
+    @model_validator(mode="after")
+    def check_variable_order(self) -> Self:
+        _check_variable_order(self.steps)
+        return self
 
     def check_project(self, project_id: str) -> None:
         if "\x00" in project_id or any(
@@ -49,7 +79,7 @@ class HttpScenarioDraftVersion(Contract):
     draft: SerialHttpScenarioDraft
 
 
-class SerialHttpScenarioSnapshotStep(Contract):
+class SerialHttpScenarioSnapshotStep(SerialHttpScenarioVariables):
     on_failure: Literal["stop_transaction"]
     snapshot: PublishedSnapshot
 
@@ -65,11 +95,12 @@ class SerialHttpScenarioSnapshotPayload(Contract):
     ]
 
     @model_validator(mode="after")
-    def check_step_projects(self) -> Self:
+    def check_steps(self) -> Self:
         if any(
             step.snapshot.payload.publication.project_id != self.project_id for step in self.steps
         ):
             raise ValueError("step publication must match the scenario project")
+        _check_variable_order(self.steps)
         return self
 
 
@@ -95,7 +126,12 @@ def validate_serial_http_scenario(
             project_id, step.request_id, step.version, step.content_sha256
         )
         resolved.append(
-            SerialHttpScenarioStep(**reference.model_dump(), on_failure=step.on_failure)
+            SerialHttpScenarioStep(
+                **reference.model_dump(),
+                on_failure=step.on_failure,
+                extract=step.extract,
+                variables=step.variables,
+            )
         )
     return SerialHttpScenarioDraft(mode=draft.mode, steps=tuple(resolved))
 
@@ -149,6 +185,8 @@ class HttpScenarioDraftVersionStore:
         steps = tuple(
             SerialHttpScenarioSnapshotStep(
                 on_failure=step.on_failure,
+                extract=step.extract,
+                variables=step.variables,
                 snapshot=self._assets.snapshot_published(
                     project_id, step.request_id, step.version, step.content_sha256
                 ),

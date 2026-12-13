@@ -1062,3 +1062,97 @@ async def test_serial_scenario_snapshot_rejects_abnormal_references_without_writ
         assert response.status_code == status
         assert response.json() == {"detail": {"code": code}}
         assert stored_versions() == before
+
+
+async def test_serial_scenario_variables_round_trip(storage, forbid_target_connections):
+    url = f"{SCENARIO_VERSION}/7"
+    async with client() as api:
+        produce = await _scenario_asset(api, "produce", 1)
+        consume = await _scenario_asset(api, "consume", 2)
+        draft = {
+            "mode": "serial",
+            "steps": [
+                {
+                    **produce,
+                    "on_failure": "stop_transaction",
+                    "extract": {"sample_id": "$.data.id"},
+                },
+                {
+                    **consume,
+                    "on_failure": "stop_transaction",
+                    "variables": {"id": "${txn.sample_id}"},
+                },
+            ],
+        }
+        validated = await api.post(SCENARIO_VALIDATION, headers=AUTH, json=draft)
+        assert validated.status_code == 200
+        assert validated.json() == draft
+        saved = await api.put(url, headers=AUTH, json=draft)
+        assert saved.status_code == 200
+        params = {"content_sha256": saved.json()["content_sha256"]}
+        encoded = json.dumps(draft, sort_keys=True, separators=(",", ":")).encode()
+        assert params["content_sha256"] == hashlib.sha256(encoded).hexdigest()
+        changed = {
+            **draft,
+            "steps": [{**draft["steps"][0], "extract": {"sample_id": "$.id"}}, draft["steps"][1]],
+        }
+        assert (await api.put(url, headers=AUTH, json=changed)).status_code == 409
+
+    async with client() as restarted:
+        assert (await restarted.get(url, headers=AUTH)).json() == saved.json()
+        assert (await restarted.put(url, headers=AUTH, json=draft)).json() == saved.json()
+        snapshot = await restarted.get(f"{url}/snapshot", headers=AUTH, params=params)
+        assert snapshot.status_code == 200
+        result = snapshot.json()
+        assert (
+            SerialHttpScenarioSnapshot.model_validate_json(snapshot.content).digest
+            == result["digest"]
+        )
+        steps = result["payload"]["steps"]
+        assert steps[0]["extract"] == draft["steps"][0]["extract"]
+        assert steps[1]["variables"] == draft["steps"][1]["variables"]
+        assert [step["snapshot"]["payload"]["publication"] for step in steps] == [produce, consume]
+
+        steps[0]["extract"]["sample_id"] = "$.id"
+        with pytest.raises(ValueError, match="scenario snapshot digest mismatch"):
+            SerialHttpScenarioSnapshot.model_validate(result)
+        steps.reverse()
+        encoded = json.dumps(result["payload"], sort_keys=True, separators=(",", ":")).encode()
+        result["digest"] = hashlib.sha256(encoded).hexdigest()
+        with pytest.raises(ValueError, match="earlier step"):
+            SerialHttpScenarioSnapshot.model_validate(result)
+
+
+async def test_serial_scenario_rejects_unbound_variables(storage, forbid_target_connections):
+    url = f"{SCENARIO_VERSION}/8"
+    async with client() as api:
+        ref = await _scenario_asset(api, "sample", 1)
+        declared = {**ref, "extract": {"sample_id": "$.data.id"}}
+        referenced = {**ref, "variables": {"id": "${txn.sample_id}"}}
+        for steps in (
+            [referenced],
+            [referenced, declared],
+            [{**declared, "variables": referenced["variables"]}],
+            [declared, {**ref, "variables": {"id": "${txn.Sample_id}"}}],
+            [declared, {**ref, "variables": {"id": "prefix-${txn.sample_id}"}}],
+            [{**ref, "extract": {"sample-id": "$.data.id"}}],
+            [{**ref, "extract": {"sample_id": " "}}],
+            [{**ref, "variables": None}],
+        ):
+            draft = {"mode": "serial", "steps": steps}
+            for method, path in (
+                ("POST", SCENARIO_VALIDATION),
+                ("PUT", url),
+            ):
+                rejected = await api.request(method, path, headers=AUTH, json=draft)
+                assert rejected.status_code == 422
+                assert rejected.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_INVALID"}}
+            assert (await api.get(url, headers=AUTH)).status_code == 404
+
+        no_variables = {"mode": "serial", "steps": [ref]}
+        saved = await api.put(url, headers=AUTH, json=no_variables)
+        assert saved.status_code == 200
+        empty = {"mode": "serial", "steps": [{**ref, "extract": {}, "variables": {}}]}
+        retry = await api.put(url, headers=AUTH, json=empty)
+        assert retry.status_code == 200
+        assert retry.content == saved.content
