@@ -723,9 +723,15 @@ class PostgresLeaseStore:
             return StagedDatasetCommand(**command.model_dump(), submission=submission)
 
     def recheck_staged_plan_command(
-        self, runner_id: str, command_id: int, fencing_token: int, *, plan_sha256: str | None = None
+        self,
+        runner_id: str,
+        command_id: int,
+        fencing_token: int,
+        *,
+        plan_sha256: str | None = None,
+        allow_published: bool = False,
     ) -> StagedDatasetCommand:
-        """Reauthorize a specific formal command immediately before a trusted caller connects."""
+        """Reauthorize a staged command under the caller's trusted node policy."""
         if any(
             type(value) is not int or not 1 <= value <= MAX_BIGINT
             for value in (command_id, fencing_token)
@@ -747,9 +753,21 @@ class PostgresLeaseStore:
                 (fencing_token,),
             ).fetchone()
             rows = self._pending_commands(
-                conn, runner_id, 1, True, False, formal=True, command_id=command_id
+                conn,
+                runner_id,
+                1,
+                True,
+                False,
+                formal=True,
+                command_id=command_id,
+                published=None if allow_published and plan_sha256 is not None else False,
             )
-            if not rows or rows[0]["fencing_token"] != fencing_token:
+            if (
+                not rows
+                or rows[0]["fencing_token"] != fencing_token
+                or rows[0]["project_id"] != project_id
+                or rows[0]["plan"] is None
+            ):
                 raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
             row = rows[0]
             decision: ExecutionDecision = "execution_plan_invalid"
