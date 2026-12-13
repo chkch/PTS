@@ -2,7 +2,6 @@ package nativeexecutor
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/netip"
 	"os"
@@ -34,7 +33,7 @@ func (g *RunnerGateway) FollowPlanCommands(
 	return g.followCommands(ctx, local, registration, nil,
 		func(ctx context.Context, command *runnerpb.RunnerCommand) error {
 			return handleFormalCommand(ctx, local, command, targets, authorize, handle)
-		})
+		}, nil)
 }
 
 func handleFormalCommand(
@@ -44,7 +43,8 @@ func handleFormalCommand(
 	handle func(context.Context, *runnerpb.RunnerCommand, *TargetClient) error,
 ) error {
 	plan := command.GetFormalPlan()
-	if !datasetDigest.MatchString(plan.GetPlanSha256()) || !json.Valid(plan.GetSnapshotJson()) {
+	published, err := snapshotPublication(plan.GetSnapshotJson())
+	if err != nil || published || !datasetDigest.MatchString(plan.GetPlanSha256()) {
 		return ErrInvalid
 	}
 	request := &runnerpb.AuthorizeConnectionRequest{

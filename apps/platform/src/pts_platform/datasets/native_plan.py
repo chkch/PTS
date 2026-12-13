@@ -10,6 +10,7 @@ from pts_platform.http_spec.runtime import prepare_request
 from pts_platform.leases.plan import DatasetExecutionPlan, PublishedDatasetExecutionPlan
 from pts_platform.runner_proto.runner_pb2 import RunnerCommand
 
+from .models import Allocation
 from .native_prepare import allocated_input
 from .storage import DatasetStore, PostgresDatasetVersionStore
 
@@ -32,7 +33,9 @@ BLOCKED_HEADERS = frozenset(
 )
 
 
-def render_plan(command: RunnerCommand, store: DatasetStore) -> bytes:
+def _validated_plan(
+    command: RunnerCommand, *, published_receipt: bool = False
+) -> tuple[DatasetExecutionPlan, Allocation]:
     project = command.lease.key.project_id
     dataset, allocation = allocated_input(command)
     count = allocation.end_row - allocation.start_row
@@ -42,9 +45,17 @@ def render_plan(command: RunnerCommand, store: DatasetStore) -> bytes:
     snapshot_data = strict_json(binding.snapshot_json.decode())
     plan_type: type[DatasetExecutionPlan]
     match snapshot_data:
-        case {"payload": {"publication": _}}:
+        case {"payload": {"publication": publication}}:
+            if published_receipt:
+                schema_version = snapshot_data.get("schema_version")
+                if type(schema_version) is not int or schema_version != 1:
+                    raise ValueError("unsupported published snapshot version")
+                if not isinstance(publication, dict) or publication.get("status") != "published":
+                    raise ValueError("published snapshot required")
             plan_type = PublishedDatasetExecutionPlan
         case _:
+            if published_receipt:
+                raise ValueError("published snapshot required")
             plan_type = DatasetExecutionPlan
     plan = plan_type.model_validate({"snapshot": snapshot_data, "dataset": dataset})
     if plan.target_origin(project) != binding.target_origin or (
@@ -67,8 +78,16 @@ def render_plan(command: RunnerCommand, store: DatasetStore) -> bytes:
         )
     ):
         raise ValueError("unsupported formal request settings")
+    return plan, allocation
 
-    reader = dataset.open_reader(store, project, allocation)
+
+def render_plan(command: RunnerCommand, store: DatasetStore) -> bytes:
+    plan, allocation = _validated_plan(command)
+    project = command.lease.key.project_id
+    snapshot = plan.snapshot
+    config = snapshot.payload.config
+    count = allocation.end_row - allocation.start_row
+    reader = plan.dataset.open_reader(store, project, allocation)
     prefix = (
         f'{{"connect_timeout_ms":{config.connect_timeout_ms},'
         f'"request_timeout_ms":{config.request_timeout_ms},"rows":['
@@ -96,6 +115,11 @@ def render_plan(command: RunnerCommand, store: DatasetStore) -> bytes:
 
 def main() -> None:
     command = Parse(sys.stdin.read(), RunnerCommand())
+    if sys.argv[1:] == ["--validate-published-receipt"]:
+        _validated_plan(command, published_receipt=True)
+        return
+    if len(sys.argv) != 1:
+        raise ValueError("unsupported preparation mode")
     store = PostgresDatasetVersionStore(os.environ["PTS_RUNNER_DATASET_DSN"])
     sys.stdout.buffer.write(render_plan(command, store))
 
