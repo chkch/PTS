@@ -81,7 +81,7 @@ class PublishedDatasetExecutionAdmission(DatasetExecutionAdmission):
 
 
 class StagedDatasetCommand(RunnerCommand):
-    submission: DatasetExecutionAdmission
+    submission: DatasetExecutionAdmission | PublishedDatasetExecutionAdmission
 
 
 class ExecutionPlanBinding(Contract):
