@@ -32,13 +32,20 @@ from .models import (
     ID,
     Contract,
     Digest,
+    HttpRequestSpec,
     OptionalExpectedHttpStatus,
     Positive,
     canonical,
     checksum,
     strict_json,
 )
-from .runtime import PreparationError, RuntimeRequest, check_query_binding_targets, prepare_request
+from .runtime import (
+    PreparationError,
+    RuntimeRequest,
+    check_body_binding_target,
+    check_query_binding_targets,
+    prepare_request,
+)
 
 
 class HttpScenarioDraftVersionError(ValueError):
@@ -74,11 +81,22 @@ class SerialHttpBodyAssertion(Contract):
         return value
 
 
-def _check_query_bindings(bindings: Mapping[str, str], parameters: Mapping[str, object]) -> None:
+def _check_bindings(
+    query_bindings: Mapping[str, str],
+    body_bindings: Mapping[str, str],
+    parameters: Mapping[str, object],
+) -> None:
+    if body_bindings and (
+        len(body_bindings) != 1
+        or query_bindings.keys() & body_bindings.keys()
+        or (query_bindings.keys() | body_bindings.keys()) != parameters.keys()
+        or any(not isinstance(name, str) for name in body_bindings.values())
+    ):
+        raise PreparationError("SERIAL_BODY_BINDING_INVALID")
     if (
-        bindings.keys() != parameters.keys()
-        or any(not isinstance(name, str) for name in bindings.values())
-        or len(set(bindings.values())) != len(bindings)
+        (not body_bindings and query_bindings.keys() != parameters.keys())
+        or any(not isinstance(name, str) for name in query_bindings.values())
+        or len(set(query_bindings.values())) != len(query_bindings)
     ):
         raise PreparationError("SERIAL_QUERY_BINDINGS_INVALID")
 
@@ -92,6 +110,10 @@ class SerialHttpScenarioStepOptions(Contract):
     )
     query_bindings: dict[VariableName, StrictStr] = Field(
         default_factory=dict, exclude_if=lambda v: not v
+    )
+
+    body_bindings: dict[VariableName, StrictStr] = Field(
+        default_factory=dict, max_length=1, exclude_if=lambda v: not v
     )
 
     expected_status: OptionalExpectedHttpStatus = Field(
@@ -111,10 +133,17 @@ class SerialHttpScenarioStepOptions(Contract):
         return assertion
 
     @model_validator(mode="after")
-    def check_query_bindings(self) -> Self:
-        if self.query_bindings:
-            _check_query_bindings(self.query_bindings, self.variables)
+    def check_bindings(self) -> Self:
+        if self.query_bindings or self.body_bindings:
+            _check_bindings(self.query_bindings, self.body_bindings, self.variables)
         return self
+
+    def check_binding_targets(self, spec: HttpRequestSpec) -> None:
+        if self.query_bindings:
+            check_query_binding_targets(spec, self.query_bindings.values())
+        if self.body_bindings:
+            body = strict_json(spec.body_json) if spec.body_json is not None else None
+            check_body_binding_target(body, next(iter(self.body_bindings.values())))
 
 
 def _transaction_name(reference: str) -> str:
@@ -185,10 +214,7 @@ class SerialHttpScenarioSnapshotPayload(Contract):
             raise ValueError("step publication must match the scenario project")
         _check_variable_order(self.steps)
         for step in self.steps:
-            if step.query_bindings:
-                check_query_binding_targets(
-                    step.snapshot.payload.spec, step.query_bindings.values()
-                )
+            step.check_binding_targets(step.snapshot.payload.spec)
         return self
 
 
@@ -218,18 +244,31 @@ class PreparedSerialHttpStep:
     snapshot: PublishedSnapshot
     parameters: dict[str, JsonValue] = field(repr=False)
     query_bindings: Mapping[str, str] = field(default_factory=dict)
+    body_bindings: Mapping[str, str] = field(default_factory=dict)
 
 
 def prepare_serial_http_request(
     step: PreparedSerialHttpStep, *, query_bindings: Mapping[str, str] | None = None
 ) -> RuntimeRequest:
-    """Map synthetic step parameters to fixed query values for offline preparation."""
-    if step.query_bindings and query_bindings is not None and query_bindings != step.query_bindings:
+    """Map synthetic step parameters to fixed request fields for offline preparation."""
+    if (
+        (step.query_bindings or step.body_bindings)
+        and query_bindings is not None
+        and query_bindings != step.query_bindings
+    ):
         raise PreparationError("SERIAL_QUERY_BINDINGS_INVALID")
     bindings = step.query_bindings or query_bindings or {}
-    _check_query_bindings(bindings, step.parameters)
+    _check_bindings(bindings, step.body_bindings, step.parameters)
     query_values = {name: step.parameters[parameter] for parameter, name in bindings.items()}
-    return prepare_request(step.snapshot, {}, query_values=query_values)
+    if not step.body_bindings:
+        return prepare_request(step.snapshot, {}, query_values=query_values)
+    parameter, name = next(iter(step.body_bindings.items()))
+    return prepare_request(
+        step.snapshot,
+        {},
+        query_values=query_values,
+        body_binding=(name, step.parameters[parameter]),
+    )
 
 
 def _object_path_value(value: JsonValue, selector: str) -> JsonValue:
@@ -295,7 +334,10 @@ def prepare_next_serial_step(
     except KeyError:
         raise PreparationError("SERIAL_VARIABLE_MISSING") from None
     return PreparedSerialHttpStep(
-        next_step.snapshot, parameters, MappingProxyType(next_step.query_bindings.copy())
+        next_step.snapshot,
+        parameters,
+        MappingProxyType(next_step.query_bindings.copy()),
+        MappingProxyType(next_step.body_bindings.copy()),
     )
 
 
@@ -306,10 +348,10 @@ def validate_serial_http_scenario(
     resolved = []
     for step in draft.steps:
         key = (project_id, step.request_id, step.version, step.content_sha256)
-        if step.query_bindings:
+        if step.query_bindings or step.body_bindings:
             snapshot = assets.snapshot_published(*key)
             try:
-                check_query_binding_targets(snapshot.payload.spec, step.query_bindings.values())
+                step.check_binding_targets(snapshot.payload.spec)
             except PreparationError:
                 raise HttpScenarioDraftVersionError("HTTP_SCENARIO_DRAFT_INVALID") from None
             reference = snapshot.payload.publication
@@ -324,6 +366,7 @@ def validate_serial_http_scenario(
                         "extract",
                         "variables",
                         "query_bindings",
+                        "body_bindings",
                         "expected_status",
                         "body_assertion",
                     }
@@ -387,6 +430,7 @@ class HttpScenarioDraftVersionStore:
                         "extract",
                         "variables",
                         "query_bindings",
+                        "body_bindings",
                         "expected_status",
                         "body_assertion",
                     }
