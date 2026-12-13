@@ -8,16 +8,14 @@ from pydantic import model_validator
 from pts_platform.datasets.execution import DatasetExecutionConfig
 from pts_platform.datasets.models import ID, Contract, Digest
 from pts_platform.execution_authorization import ExecutionAuthorization, ExecutionEnvironment
+from pts_platform.http_spec.assets import HttpPublishedVersion, PublishedSnapshot
 from pts_platform.http_spec.models import Snapshot, checksum
 
 from .models import LeaseError, RunnerCommand
 
 
-class DatasetExecutionPlan(Contract):
-    """The complete immutable input for the single HTTP snapshot plan."""
-
+class _DatasetPlanInputs(Contract):
     schema_version: Literal[1] = 1
-    snapshot: Snapshot
     dataset: DatasetExecutionConfig
 
     @model_validator(mode="after")
@@ -25,6 +23,12 @@ class DatasetExecutionPlan(Contract):
         if self.dataset.read_policy.mode != "unique":
             raise ValueError("DATASET_POLICY_UNSUPPORTED")
         return self
+
+
+class DatasetExecutionPlan(_DatasetPlanInputs):
+    """The complete immutable input for the single HTTP snapshot plan."""
+
+    snapshot: Snapshot
 
     def target_origin(self, project_id: str) -> str:
         if (
@@ -55,6 +59,21 @@ class DatasetExecutionPlan(Contract):
 class DatasetExecutionAdmission(Contract):
     environment: ExecutionEnvironment
     plan: DatasetExecutionPlan
+
+
+class PublishedDatasetExecutionSelection(_DatasetPlanInputs):
+    publication: HttpPublishedVersion
+
+
+class DatasetExecutionAdmissionRequest(Contract):
+    environment: ExecutionEnvironment
+    plan: DatasetExecutionPlan | PublishedDatasetExecutionSelection
+
+
+class PublishedDatasetExecutionPlan(DatasetExecutionPlan):
+    """The server-resolved plan whose digest includes the fixed publication."""
+
+    snapshot: PublishedSnapshot
 
 
 class StagedDatasetCommand(RunnerCommand):

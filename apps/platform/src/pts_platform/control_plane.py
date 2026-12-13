@@ -45,7 +45,11 @@ from pts_platform.http_spec.draft import (
 )
 from pts_platform.http_spec.models import strict_json
 from pts_platform.leases import LeaseError
-from pts_platform.leases.plan import DatasetExecutionAdmission
+from pts_platform.leases.plan import (
+    DatasetExecutionAdmissionRequest,
+    PublishedDatasetExecutionPlan,
+    PublishedDatasetExecutionSelection,
+)
 from pts_platform.project_membership import (
     ExecutionAuditPage,
     ManagedRole,
@@ -208,6 +212,12 @@ def create_control_plane(
         return approved_targets.get(key) == authorization.target_origins
 
     app = FastAPI(title="PTS Control Plane")
+
+    @app.exception_handler(HttpDraftVersionError)
+    async def draft_version_error(_request: Request, exc: HttpDraftVersionError) -> JSONResponse:
+        code = str(exc)
+        return JSONResponse({"detail": {"code": code}}, status_code=_DRAFT_VERSION_ERRORS[code])
+
     if membership is not None:
 
         async def require_admin(project_id: str, principal: Authenticated) -> ProjectMember:
@@ -297,12 +307,38 @@ def create_control_plane(
         ) -> Response:
             submission = await _read_json_request(
                 request,
-                DatasetExecutionAdmission,
+                DatasetExecutionAdmissionRequest,
                 _MAX_ADMISSION_BYTES,
                 "DATASET_EXECUTION_ADMISSION",
             )
+            plan = submission.plan
+            if isinstance(plan, PublishedDatasetExecutionSelection):
+                reference = plan.publication
+                if (
+                    project_id != reference.project_id
+                    or project_id != plan.dataset.dataset_ref.project_id
+                ):
+                    raise HTTPException(403, detail={"code": "PERMISSION_DENIED"})
+                if (
+                    "\x00" in project_id
+                    or "\x00" in reference.request_id
+                    or not _DRAFT_VERSION.fullmatch(str(reference.version))
+                ):
+                    raise HTTPException(422, detail={"code": "DATASET_EXECUTION_ADMISSION_INVALID"})
+                if draft_versions is None:
+                    raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_STORAGE_UNAVAILABLE")
+                snapshot = await run_in_threadpool(
+                    draft_versions.snapshot_published,
+                    project_id,
+                    reference.request_id,
+                    reference.version,
+                    reference.content_sha256,
+                )
+                plan = PublishedDatasetExecutionPlan(
+                    schema_version=plan.schema_version, dataset=plan.dataset, snapshot=snapshot
+                )
             try:
-                authorization = submission.plan.authorization(project_id, submission.environment)
+                authorization = plan.authorization(project_id, submission.environment)
             except LeaseError as exc:
                 raise HTTPException(403, detail={"code": exc.code}) from None
             except ValueError:
@@ -381,13 +417,6 @@ def create_control_plane(
     if draft_versions is not None:
         draft_version_path = "/api/v1/projects/{project_id}/apis/{request_id}/versions/{version}"
         publication_path = f"{draft_version_path}/publication"
-
-        @app.exception_handler(HttpDraftVersionError)
-        async def draft_version_error(
-            _request: Request, exc: HttpDraftVersionError
-        ) -> JSONResponse:
-            code = str(exc)
-            return JSONResponse({"detail": {"code": code}}, status_code=_DRAFT_VERSION_ERRORS[code])
 
         async def draft_version_key(
             request_id: str,
