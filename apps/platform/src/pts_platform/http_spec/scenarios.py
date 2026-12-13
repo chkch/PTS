@@ -2,15 +2,20 @@
 
 import hashlib
 import sqlite3
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 import psycopg
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from pts_platform.version_storage import VersionKey, VersionRow, VersionRows
 
-from .assets import HTTP_ASSET_VERSION, HttpDraftVersionStore, HttpPublishedVersion
-from .models import ID, Contract, Digest, Positive, canonical, strict_json
+from .assets import (
+    HTTP_ASSET_VERSION,
+    HttpDraftVersionStore,
+    HttpPublishedVersion,
+    PublishedSnapshot,
+)
+from .models import ID, Contract, Digest, Positive, canonical, checksum, strict_json
 
 
 class HttpScenarioDraftVersionError(ValueError):
@@ -42,6 +47,42 @@ class HttpScenarioDraftVersion(Contract):
     status: Literal["draft"] = "draft"
     content_sha256: Digest
     draft: SerialHttpScenarioDraft
+
+
+class SerialHttpScenarioSnapshotStep(Contract):
+    on_failure: Literal["stop_transaction"]
+    snapshot: PublishedSnapshot
+
+
+class SerialHttpScenarioSnapshotPayload(Contract):
+    project_id: ID
+    scenario_id: ID
+    version: Positive
+    content_sha256: Digest
+    mode: Literal["serial"]
+    steps: Annotated[
+        tuple[SerialHttpScenarioSnapshotStep, ...], Field(min_length=1, max_length=100)
+    ]
+
+    @model_validator(mode="after")
+    def check_step_projects(self) -> Self:
+        if any(
+            step.snapshot.payload.publication.project_id != self.project_id for step in self.steps
+        ):
+            raise ValueError("step publication must match the scenario project")
+        return self
+
+
+class SerialHttpScenarioSnapshot(Contract):
+    schema_version: Literal[1] = 1
+    payload: SerialHttpScenarioSnapshotPayload
+    digest: Digest
+
+    @model_validator(mode="after")
+    def verify_digest(self) -> Self:
+        if self.digest != checksum(self.payload.model_dump(mode="json")):
+            raise ValueError("scenario snapshot digest mismatch")
+        return self
 
 
 def validate_serial_http_scenario(
@@ -98,6 +139,33 @@ class HttpScenarioDraftVersionStore:
         if row is None:
             raise HttpScenarioDraftVersionError("HTTP_SCENARIO_DRAFT_VERSION_NOT_FOUND")
         return self._decode(key, version, row)
+
+    def snapshot(
+        self, project_id: str, scenario_id: str, version: int, content_sha256: str
+    ) -> SerialHttpScenarioSnapshot:
+        saved = self.read(project_id, scenario_id, version)
+        if saved.content_sha256 != content_sha256:
+            raise HttpScenarioDraftVersionError("HTTP_SCENARIO_DRAFT_REF_MISMATCH")
+        steps = tuple(
+            SerialHttpScenarioSnapshotStep(
+                on_failure=step.on_failure,
+                snapshot=self._assets.snapshot_published(
+                    project_id, step.request_id, step.version, step.content_sha256
+                ),
+            )
+            for step in saved.draft.steps
+        )
+        payload = SerialHttpScenarioSnapshotPayload(
+            project_id=saved.project_id,
+            scenario_id=saved.scenario_id,
+            version=saved.version,
+            content_sha256=saved.content_sha256,
+            mode=saved.draft.mode,
+            steps=steps,
+        )
+        return SerialHttpScenarioSnapshot(
+            payload=payload, digest=checksum(payload.model_dump(mode="json"))
+        )
 
     @staticmethod
     def _decode(key: VersionKey, version: int, row: VersionRow) -> HttpScenarioDraftVersion:
