@@ -250,3 +250,134 @@ def test_denials_are_redacted_and_do_not_send(browser_page, setup):
     expect(result).to_have_text("目标与服务端为该项目配置的 Mock 不匹配。")
     assert SYNTHETIC not in page.locator("body").inner_text()
     assert mock_verification(admin) == {"received": 0, "matched": 0, "mismatched": 0}
+
+
+def test_save_retry_conflict_and_read_original_version_after_refresh(browser_page, setup):
+    from playwright.sync_api import expect
+
+    origin, mock_origin, admin = setup
+    page = browser_page
+    request_id = "fixed-request"
+    first_version = "9007199254740993"
+    target = mock_origin + TARGET_PATH
+    result = page.get_by_role("status")
+    assert page.get_by_role("button", name="保存草稿").count() == 1
+
+    def version_url(version):
+        return f"{origin}/api/v1/projects/{PROJECT}/apis/{request_id}/versions/{version}"
+
+    def fill_context():
+        page.get_by_label("项目 ID").fill(PROJECT)
+        page.get_by_label("项目访问令牌").fill(EDITOR)
+        page.get_by_label("请求 ID").fill(request_id)
+
+    def import_source(value):
+        page.get_by_label("URL 或 cURL").fill(value)
+        with page.expect_response(
+            f"{origin}/api/v1/projects/{PROJECT}/http-request-drafts"
+        ) as response:
+            page.get_by_role("button", name="导入").click()
+        assert response.value.status == 200
+        return response.value.json()
+
+    def save(version, status):
+        page.get_by_label("固定版本").fill(version)
+        with page.expect_response(version_url(version)) as response:
+            page.get_by_role("button", name="保存草稿").click()
+        assert response.value.request.method == "PUT"
+        assert response.value.status == status
+        return response.value.json()
+
+    fill_context()
+    original = import_source(target)
+    first = save(first_version, 200)
+    assert first["version"] == int(first_version)
+    assert first["status"] == "draft"
+    assert first["draft"] == original
+    assert first["draft"]["spec"]["request_id"] == request_id
+    digest = first["content_sha256"]
+    expect(result).to_have_text(f"已保存草稿 · 版本 {first_version} · GET · {digest}")
+    assert save(first_version, 200) == first
+    assert mock_verification(admin)["received"] == 0
+
+    updated = import_source(f"""curl '{target}' --json '{{"value":"{SYNTHETIC}"}}'""")
+    save(first_version, 409)
+    expect(result).to_contain_text("草稿版本冲突")
+    second = save("2", 200)
+    expect(result).to_contain_text("已保存草稿 · 版本 2 · POST")
+    assert second["draft"] == updated
+    assert second["content_sha256"] != first["content_sha256"]
+    assert mock_verification(admin)["received"] == 0
+
+    assert page.reload().status == 200
+    fill_context()
+    expect(page.get_by_role("button", name="保存草稿")).to_be_disabled()
+    expect(page.get_by_role("button", name="发送一次")).to_be_disabled()
+    page.get_by_label("固定版本").fill(first_version)
+    with page.expect_response(version_url(first_version)) as response:
+        page.get_by_role("button", name="读取固定版本").click()
+    assert response.value.request.method == "GET"
+    assert response.value.status == 200
+    assert response.value.json() == first
+    expect(result).to_have_text(f"已读取草稿 · 版本 {first_version} · GET · {digest}")
+    assert target not in page.locator("body").inner_text()
+    assert SYNTHETIC not in page.locator("body").inner_text()
+    assert mock_verification(admin) == {"received": 0, "matched": 0, "mismatched": 0}
+
+
+def test_draft_controls_preserve_authorization_and_redact_denials(browser_page, setup):
+    from playwright.sync_api import expect
+
+    origin, mock_origin, admin = setup
+    page = browser_page
+    project = page.get_by_label("项目 ID")
+    credential = page.get_by_label("项目访问令牌")
+    request_id = page.get_by_label("请求 ID")
+    version = page.get_by_label("固定版本")
+    read = page.get_by_role("button", name="读取固定版本")
+    save = page.get_by_role("button", name="保存草稿")
+    result = page.get_by_role("status")
+    target = mock_origin + TARGET_PATH
+    assert read.count() == 1
+
+    project.fill(PROJECT)
+    request_id.fill("denials")
+    version.fill("01")
+    read.click()
+    expect(result).to_contain_text("请输入有效的固定版本")
+    version.fill("1")
+
+    def read_version(project_id, token, status, message):
+        project.fill(project_id)
+        credential.fill(token)
+        with page.expect_response(
+            f"{origin}/api/v1/projects/{project_id}/apis/denials/versions/1"
+        ) as response:
+            read.click()
+        assert response.value.status == status
+        expect(result).to_have_text(message)
+
+    read_version(PROJECT, "", 401, "需要有效的项目访问令牌。")
+    read_version(PROJECT, VIEWER, 403, "当前凭据没有此项目的编辑权限。")
+    read_version("other", EDITOR, 403, "当前凭据没有此项目的编辑权限。")
+    read_version(PROJECT, EDITOR, 404, "未找到该固定草稿版本。")
+
+    source = page.get_by_label("URL 或 cURL")
+    source.fill(target)
+    page.get_by_role("button", name="导入").click()
+    expect(save).to_be_enabled()
+    request_id.fill("other-id")
+    expect(save).to_be_disabled()
+
+    source.fill(f"curl '{target}' -H 'Authorization: Bearer {SYNTHETIC}'")
+    with page.expect_response(
+        f"{origin}/api/v1/projects/{PROJECT}/http-request-drafts"
+    ) as rejected:
+        page.get_by_role("button", name="导入").click()
+    assert rejected.value.status == 422
+    assert SYNTHETIC not in rejected.value.text()
+    expect(result).to_have_text("请求配置无效。")
+    expect(source).to_have_value("")
+    expect(save).to_be_disabled()
+    assert SYNTHETIC not in page.locator("body").inner_text()
+    assert mock_verification(admin) == {"received": 0, "matched": 0, "mismatched": 0}

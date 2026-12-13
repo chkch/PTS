@@ -18,9 +18,22 @@
         <input id="project" required maxlength="128" spellcheck="false">
         <label for="credential">项目访问令牌</label>
         <input id="credential" type="password" maxlength="43">
+        <label for="request-id">请求 ID</label>
+        <input id="request-id" value="browser-debug" required maxlength="128" spellcheck="false">
         <label for="source">URL 或 cURL</label>
         <textarea id="source" rows="5" required spellcheck="false"></textarea>
         <button type="submit">导入</button>
+      </fieldset>
+    </form>
+
+    <form id="draft-form" autocomplete="off">
+      <fieldset id="draft-fields">
+        <label for="version">固定版本</label>
+        <input id="version" value="1" inputmode="numeric" maxlength="128" spellcheck="false">
+        <div class="draft-actions">
+          <button id="save-draft" type="button" disabled>保存草稿</button>
+          <button type="submit">读取固定版本</button>
+        </div>
       </fieldset>
     </form>
 
