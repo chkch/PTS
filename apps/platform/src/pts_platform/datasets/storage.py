@@ -1,32 +1,26 @@
 """Project-scoped persistence for validated parameter file versions."""
 
-import sqlite3
-from abc import ABC, abstractmethod
-from contextlib import closing
 from pathlib import Path
 
-import psycopg
-from psycopg import IsolationLevel
 from pydantic import ValidationError
+
+from pts_platform.version_storage import (
+    PostgresVersionRows,
+    SQLiteVersionRows,
+    VersionRows,
+    VersionTable,
+)
 
 from .models import DatasetDefinition, DatasetLimits, DatasetMetadata, DatasetRef, ParsedDataset
 from .parser import DatasetError, parse_dataset
 from .relations import KeyJoin, RowAlignment, _materialize_dataset
 
-_CREATE = """
-CREATE TABLE IF NOT EXISTS dataset_versions (
-    project_id TEXT NOT NULL,
-    dataset_id TEXT NOT NULL,
-    version TEXT NOT NULL,
-    metadata TEXT NOT NULL,
-    content BLOB NOT NULL,
-    PRIMARY KEY (project_id, dataset_id, version)
-)
-"""
 
-
-class DatasetStore(ABC):
+class DatasetStore:
     """Publish and resolve immutable project-scoped parameter files."""
+
+    def __init__(self, rows: VersionRows):
+        self._rows = rows
 
     def upload(
         self,
@@ -40,7 +34,7 @@ class DatasetStore(ABC):
         metadata = parse_dataset(content, definition, limits).metadata
         key = self._key(metadata.ref.project_id, metadata.ref.dataset_id, metadata.ref.version)
         stored = (metadata.model_dump_json(), content)
-        existing = self._insert(key, stored)
+        existing = self._rows.insert(key, stored)
         if existing is not None and existing != stored:
             raise DatasetError("DATASET_VERSION_CONFLICT")
         return metadata
@@ -94,7 +88,7 @@ class DatasetStore(ABC):
     def _lookup(
         self, project_id: str, dataset_id: str, version: int, *, include_content: bool = True
     ) -> tuple[DatasetMetadata, bytes]:
-        row = self._select(self._key(project_id, dataset_id, version), include_content)
+        row = self._rows.select(self._key(project_id, dataset_id, version), include_content)
         if row is None:
             raise DatasetError("DATASET_VERSION_NOT_FOUND")
         try:
@@ -116,82 +110,16 @@ class DatasetStore(ABC):
         # Versions can exceed the databases' native integer ranges.
         return project_id, dataset_id, str(version)
 
-    @abstractmethod
-    def _insert(
-        self, key: tuple[str, str, str], stored: tuple[str, bytes]
-    ) -> tuple[str, bytes] | None:
-        """Insert the complete version or return the version that already owns the key."""
-
-    @abstractmethod
-    def _select(self, key: tuple[str, str, str], include_content: bool) -> tuple[str, bytes] | None:
-        """Return metadata and optionally content, or None if the key is absent."""
-
 
 class DatasetVersionStore(DatasetStore):
     """Store bounded files in a SQLite database in a private directory."""
 
     def __init__(self, path: Path):
-        self._path = path
-        with closing(sqlite3.connect(self._path)) as db, db:
-            db.execute(_CREATE)
-
-    def _insert(
-        self, key: tuple[str, str, str], stored: tuple[str, bytes]
-    ) -> tuple[str, bytes] | None:
-        with closing(sqlite3.connect(self._path)) as db, db:
-            cursor = db.execute(
-                "INSERT INTO dataset_versions VALUES (?, ?, ?, ?, ?) "
-                "ON CONFLICT (project_id, dataset_id, version) DO NOTHING",
-                (*key, *stored),
-            )
-            if cursor.rowcount == 0:
-                return db.execute(
-                    "SELECT metadata, content FROM dataset_versions "
-                    "WHERE project_id = ? AND dataset_id = ? AND version = ?",
-                    key,
-                ).fetchone()
-        return None
-
-    def _select(self, key: tuple[str, str, str], include_content: bool) -> tuple[str, bytes] | None:
-        with closing(sqlite3.connect(self._path)) as db:
-            return db.execute(
-                "SELECT metadata, CASE WHEN ? THEN content ELSE X'' END FROM dataset_versions "
-                "WHERE project_id = ? AND dataset_id = ? AND version = ?",
-                (include_content, *key),
-            ).fetchone()
+        super().__init__(SQLiteVersionRows(path, VersionTable.DATASET))
 
 
 class PostgresDatasetVersionStore(DatasetStore):
     """Share parameter files across replicas using an Alembic-managed database."""
 
     def __init__(self, dsn: str):
-        self._dsn = dsn
-
-    def _insert(
-        self, key: tuple[str, str, str], stored: tuple[str, bytes]
-    ) -> tuple[str, bytes] | None:
-        with psycopg.connect(self._dsn) as db:
-            # The follow-up SELECT must see a concurrent winner after INSERT waits for it.
-            db.isolation_level = IsolationLevel.READ_COMMITTED
-            cursor = db.execute(
-                "INSERT INTO parameter_dataset_versions "
-                "(project_id, dataset_id, version, metadata, content) VALUES (%s, %s, %s, %s, %s) "
-                "ON CONFLICT (project_id, dataset_id, version) DO NOTHING",
-                (*key, *stored),
-            )
-            if cursor.rowcount == 0:
-                return db.execute(
-                    "SELECT metadata, content FROM parameter_dataset_versions "
-                    "WHERE project_id = %s AND dataset_id = %s AND version = %s",
-                    key,
-                ).fetchone()
-        return None
-
-    def _select(self, key: tuple[str, str, str], include_content: bool) -> tuple[str, bytes] | None:
-        with psycopg.connect(self._dsn) as db:
-            return db.execute(
-                "SELECT metadata, CASE WHEN %s THEN content ELSE ''::bytea END "
-                "FROM parameter_dataset_versions "
-                "WHERE project_id = %s AND dataset_id = %s AND version = %s",
-                (include_content, *key),
-            ).fetchone()
+        super().__init__(PostgresVersionRows(dsn, VersionTable.DATASET))
