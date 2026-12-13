@@ -29,7 +29,12 @@ from pts_platform.http_spec.debug import (
     HttpDebugResult,
     debug_http_request,
 )
-from pts_platform.http_spec.draft import DraftError, HttpRequestDraft, parse_http_request_draft
+from pts_platform.http_spec.draft import (
+    DraftError,
+    HttpRequestDraft,
+    parse_http_request_draft,
+    validate_http_request_draft_edit,
+)
 from pts_platform.http_spec.models import strict_json
 from pts_platform.leases import LeaseError
 from pts_platform.leases.plan import DatasetExecutionAdmission
@@ -303,6 +308,34 @@ def create_control_plane(
         authorized_project: Annotated[str, Depends(authorize_write)],
     ) -> HttpRequestDraft:
         draft = await _read_http_draft(request, authorized_project)
+        response.headers["Cache-Control"] = "no-store"
+        return draft
+
+    @app.post(
+        "/api/v1/projects/{project_id}/http-request-drafts/edit",
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {
+                        "schema": {"$ref": "#/components/schemas/HttpRequestDraft"}
+                    }
+                },
+            }
+        },
+    )
+    async def edit_http_draft(
+        request: Request,
+        response: Response,
+        authorized_project: Annotated[str, Depends(authorize_write)],
+    ) -> HttpRequestDraft:
+        draft = await _read_json_request(
+            request, HttpRequestDraft, _MAX_DRAFT_BYTES, "HTTP_REQUEST_DRAFT"
+        )
+        try:
+            validate_http_request_draft_edit(authorized_project, draft)
+        except DraftError as exc:
+            raise HTTPException(422, detail={"code": str(exc)}) from None
         response.headers["Cache-Control"] = "no-store"
         return draft
 

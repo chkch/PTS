@@ -137,6 +137,29 @@ async def test_imported_curl_debug_sends_one_request_and_returns_only_metadata(
     assert "authorization" not in normalized
 
 
+async def test_draft_edit_with_secret_ref_cannot_send_to_debug(app_client, mock_fixture):
+    port, received = mock_fixture
+    import_route = ROUTE.replace("http-request-debug", "http-request-drafts")
+    async with app_client(port) as client:
+        imported = await client.post(
+            import_route, headers=AUTH, json={"request_id": "d", "source": target(port)}
+        )
+        assert imported.status_code == 200
+        draft = imported.json()
+        draft["config"]["headers"] = [
+            {"name": "Authorization", "value": {"secret_id": "test-token", "version": 1}}
+        ]
+        edited = await client.post(f"{import_route}/edit", headers=AUTH, json=draft)
+        assert edited.status_code == 200
+        assert received == []
+
+        response = await client.post(ROUTE, headers=AUTH, json=edited.json())
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_INVALID"}}
+    assert received == []
+
+
 @pytest.mark.parametrize(
     "auth,path,code",
     [
