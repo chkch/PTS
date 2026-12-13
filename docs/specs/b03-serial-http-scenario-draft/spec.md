@@ -93,3 +93,9 @@ PTS_TEST_CHROMIUM=/absolute/path/to/chromium \
 保存并读回完整的两步固定场景快照后，调用 `prepare_next_serial_step` 选择步骤，再调用 `prepare_serial_http_request` 生成临时请求。空响应前缀准备首步。合成的成功响应按首步 `extract` 提取值，经次步 `variables` 和固定 `query_bindings` 交给 S002 编码。调用方只提供快照和响应前缀，绑定仅替换对应 query 值。绑定值只进入临时请求的目标 query，其他响应值不进入请求，响应、准备对象及请求的文本表示不暴露这些值。
 
 首步失败、响应正文无效或提取值缺失时，只返回固定错误码，且不调用请求渲染。两步都完成时返回 `None`。验收在进程内使用合成数据，探针拦截 DNS 和目标连接，并核对场景快照字节及摘要。P05 整链验收保留 `NOT_RUN`。
+
+## 固定步骤离线状态码断言
+
+串行草稿的每一步可选填 `expected_status`，沿用 [B02 状态码断言](../b02-controlled-http-debug/spec.md#响应断言) 的严格整数 100–599 和等值比较。显式 null 及其他非法值在校验和保存入口返回 422 / `HTTP_SCENARIO_DRAFT_INVALID`。已声明的值随草稿版本固定并进入快照，参与两处摘要。省略字段时沿用原序列化、摘要和精确重试行为。
+
+调用方通过合成响应 `SerialHttpStepResponse.status_code` 提供实际状态。对于声明断言的已完成步骤，缺少状态、非整数或不等于预期值均按 `stop_transaction` 返回 `SERIAL_STEP_FAILED`，先于该步正文解析、变量提取和次步准备。匹配状态仍要求该步的 `succeeded` 为真。未声明断言的固定步骤继续只用 `succeeded` 判定。最后一步同样检查断言后才报告完成。验收使用合成响应和离线请求准备。

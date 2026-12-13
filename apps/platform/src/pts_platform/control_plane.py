@@ -8,7 +8,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import Field, StrictInt, StrictStr, TypeAdapter, field_validator
+from pydantic import Field, StrictStr, TypeAdapter
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse
@@ -45,7 +45,7 @@ from pts_platform.http_spec.draft import (
     parse_http_request_draft,
     validate_http_request_draft_edit,
 )
-from pts_platform.http_spec.models import strict_json
+from pts_platform.http_spec.models import OptionalExpectedHttpStatus, strict_json
 from pts_platform.http_spec.scenarios import (
     HttpScenarioDraftVersion,
     HttpScenarioDraftVersionError,
@@ -119,18 +119,8 @@ class HttpDraftImport(Contract):
     source: StrictStr
 
 
-ExpectedHttpStatus = Annotated[StrictInt, Field(ge=100, le=599)]
-
-
 class HttpDebugSubmission(HttpDraftImport):
-    expected_status: ExpectedHttpStatus | None = Field(default=None, validate_default=False)
-
-    @field_validator("expected_status", mode="before", json_schema_input_type=ExpectedHttpStatus)
-    @classmethod
-    def reject_null_status(cls, value: object) -> object:
-        if value is None:
-            raise ValueError("expected_status must be an integer")
-        return value
+    expected_status: OptionalExpectedHttpStatus = Field(default=None, validate_default=False)
 
 
 def create_control_plane(

@@ -19,7 +19,16 @@ from .assets import (
     HttpPublishedVersion,
     PublishedSnapshot,
 )
-from .models import ID, Contract, Digest, Positive, canonical, checksum, strict_json
+from .models import (
+    ID,
+    Contract,
+    Digest,
+    OptionalExpectedHttpStatus,
+    Positive,
+    canonical,
+    checksum,
+    strict_json,
+)
 from .runtime import PreparationError, RuntimeRequest, check_query_binding_targets, prepare_request
 
 
@@ -44,7 +53,7 @@ def _check_query_bindings(bindings: Mapping[str, str], parameters: Mapping[str, 
         raise PreparationError("SERIAL_QUERY_BINDINGS_INVALID")
 
 
-class SerialHttpScenarioVariables(Contract):
+class SerialHttpScenarioStepOptions(Contract):
     extract: dict[VariableName, ExtractSelector] = Field(
         default_factory=dict, exclude_if=lambda v: not v
     )
@@ -53,6 +62,10 @@ class SerialHttpScenarioVariables(Contract):
     )
     query_bindings: dict[VariableName, StrictStr] = Field(
         default_factory=dict, exclude_if=lambda v: not v
+    )
+
+    expected_status: OptionalExpectedHttpStatus = Field(
+        default=None, validate_default=False, exclude_if=lambda status: status is None
     )
 
     @model_validator(mode="after")
@@ -66,7 +79,7 @@ def _transaction_name(reference: str) -> str:
     return reference[len(_TXN_PREFIX) : -1]
 
 
-def _check_variable_order(steps: tuple[SerialHttpScenarioVariables, ...]) -> None:
+def _check_variable_order(steps: tuple[SerialHttpScenarioStepOptions, ...]) -> None:
     declared: set[str] = set()
     for step in steps:
         for reference in step.variables.values():
@@ -75,7 +88,7 @@ def _check_variable_order(steps: tuple[SerialHttpScenarioVariables, ...]) -> Non
         declared.update(step.extract)
 
 
-class SerialHttpScenarioStep(HttpPublishedVersion, SerialHttpScenarioVariables):
+class SerialHttpScenarioStep(HttpPublishedVersion, SerialHttpScenarioStepOptions):
     on_failure: Literal["stop_transaction"] = "stop_transaction"
 
 
@@ -107,7 +120,7 @@ class HttpScenarioDraftVersion(Contract):
     draft: SerialHttpScenarioDraft
 
 
-class SerialHttpScenarioSnapshotStep(SerialHttpScenarioVariables):
+class SerialHttpScenarioSnapshotStep(SerialHttpScenarioStepOptions):
     on_failure: Literal["stop_transaction"]
     snapshot: PublishedSnapshot
 
@@ -151,10 +164,11 @@ class SerialHttpScenarioSnapshot(Contract):
 
 @dataclass(frozen=True)
 class SerialHttpStepResponse:
-    """Caller-supplied outcome and synthetic body for a completed step."""
+    """Caller-supplied outcome, synthetic body, and HTTP status for a completed step."""
 
     succeeded: bool
     body: bytes | None = field(default=None, repr=False)
+    status_code: int | None = None
 
 
 @dataclass(frozen=True)
@@ -199,7 +213,13 @@ def prepare_next_serial_step(
 
     transaction: dict[str, JsonValue] = {}
     for step, response in zip(steps[:completed], responses, strict=True):
-        if not response.succeeded:
+        if not response.succeeded or (
+            step.expected_status is not None
+            and (
+                type(response.status_code) is not int
+                or response.status_code != step.expected_status
+            )
+        ):
             # The snapshot contract permits only stop_transaction.
             raise PreparationError("SERIAL_STEP_FAILED")
         if step.extract:
@@ -244,10 +264,15 @@ def validate_serial_http_scenario(
         resolved.append(
             SerialHttpScenarioStep(
                 **reference.model_dump(),
-                on_failure=step.on_failure,
-                extract=step.extract,
-                variables=step.variables,
-                query_bindings=step.query_bindings,
+                **step.model_dump(
+                    include={
+                        "on_failure",
+                        "extract",
+                        "variables",
+                        "query_bindings",
+                        "expected_status",
+                    }
+                ),
             )
         )
     return SerialHttpScenarioDraft(mode=draft.mode, steps=tuple(resolved))
@@ -301,10 +326,15 @@ class HttpScenarioDraftVersionStore:
             raise HttpScenarioDraftVersionError("HTTP_SCENARIO_DRAFT_REF_MISMATCH")
         steps = tuple(
             SerialHttpScenarioSnapshotStep(
-                on_failure=step.on_failure,
-                extract=step.extract,
-                variables=step.variables,
-                query_bindings=step.query_bindings,
+                **step.model_dump(
+                    include={
+                        "on_failure",
+                        "extract",
+                        "variables",
+                        "query_bindings",
+                        "expected_status",
+                    }
+                ),
                 snapshot=self._assets.snapshot_published(
                     project_id, step.request_id, step.version, step.content_sha256
                 ),

@@ -1390,6 +1390,115 @@ async def test_serial_scenario_pins_query_bindings(storage, forbid_target_connec
         SerialHttpScenarioSnapshot.model_validate(tampered)
 
 
+async def test_serial_scenario_pins_and_checks_offline_status(
+    storage, forbid_target_connections, monkeypatch
+):
+    url = f"{SCENARIO_VERSION}/13"
+    legacy_url = f"{SCENARIO_VERSION}/14"
+    async with client() as api:
+        produce = await _scenario_asset(api, "produce", 1)
+        consume = await _scenario_asset(api, "consume", 1, query=[("id", "old")])
+        first = {**produce, "extract": {"sample": "$.id"}}
+        second = {
+            **consume,
+            "variables": {"sample": "${txn.sample}"},
+            "query_bindings": {"sample": "id"},
+        }
+        legacy_draft = {"mode": "serial", "steps": [first, second]}
+        legacy = await api.put(legacy_url, headers=AUTH, json=legacy_draft)
+        assert legacy.status_code == 200
+        draft = {
+            "mode": "serial",
+            "steps": [{**first, "expected_status": 201}, {**second, "expected_status": 204}],
+        }
+        validated = await api.post(SCENARIO_VALIDATION, headers=AUTH, json=draft)
+        assert validated.status_code == 200
+        saved = await api.put(url, headers=AUTH, json=draft)
+        assert saved.status_code == 200
+        assert validated.json() == saved.json()["draft"]
+        assert [step["expected_status"] for step in validated.json()["steps"]] == [201, 204]
+        assert saved.json()["content_sha256"] != legacy.json()["content_sha256"]
+        changed = {**draft, "steps": [{**first, "expected_status": 200}, draft["steps"][1]]}
+        assert (await api.put(url, headers=AUTH, json=changed)).status_code == 409
+
+    async with client() as restarted:
+        assert (await restarted.put(url, headers=AUTH, json=draft)).content == saved.content
+        assert (
+            await restarted.put(legacy_url, headers=AUTH, json=legacy_draft)
+        ).content == legacy.content
+        snapshots = []
+        for path, version in ((url, saved), (legacy_url, legacy)):
+            result = await restarted.get(
+                f"{path}/snapshot",
+                headers=AUTH,
+                params={"content_sha256": version.json()["content_sha256"]},
+            )
+            assert result.status_code == 200
+            snapshots.append(SerialHttpScenarioSnapshot.model_validate_json(result.content))
+    snapshot, legacy_snapshot = snapshots
+    assert [step.expected_status for step in snapshot.payload.steps] == [201, 204]
+    assert all(
+        "expected_status" not in step
+        for step in legacy_snapshot.payload.model_dump(mode="json")["steps"]
+    )
+    tampered = snapshot.model_dump(mode="json")
+    tampered["payload"]["steps"][0]["expected_status"] = 200
+    with pytest.raises(ValueError, match="scenario snapshot digest mismatch"):
+        SerialHttpScenarioSnapshot.model_validate(tampered)
+
+    body = b'{"id":"synthetic-marker"}'
+    matched = SerialHttpStepResponse(True, body, status_code=201)
+    prepared = prepare_next_serial_step(snapshot, (matched,))
+    assert scenarios.prepare_serial_http_request(prepared).url == (
+        "https://example.invalid/v1?id=synthetic-marker"
+    )
+    assert prepare_next_serial_step(legacy_snapshot, (SerialHttpStepResponse(True, body),))
+    assert (
+        prepare_next_serial_step(snapshot, (matched, SerialHttpStepResponse(True, status_code=204)))
+        is None
+    )
+
+    def unexpected_work(*args, **kwargs):
+        pytest.fail("failed status assertion reached body parsing or request rendering")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scenarios, "strict_json", unexpected_work)
+        patch.setattr(scenarios, "prepare_request", unexpected_work)
+        for response in (
+            SerialHttpStepResponse(True, body, status_code=200),
+            SerialHttpStepResponse(True, body),
+            SerialHttpStepResponse(True, body, status_code=201.0),
+            SerialHttpStepResponse(False, body, status_code=201),
+        ):
+            with pytest.raises(PreparationError, match="^SERIAL_STEP_FAILED$"):
+                scenarios.prepare_serial_http_request(
+                    prepare_next_serial_step(snapshot, (response,))
+                )
+        with pytest.raises(PreparationError, match="^SERIAL_STEP_FAILED$"):
+            prepare_next_serial_step(
+                snapshot,
+                (
+                    SerialHttpStepResponse(True, status_code=500),
+                    SerialHttpStepResponse(True, status_code=204),
+                ),
+            )
+    with pytest.raises(PreparationError, match="^SERIAL_STEP_FAILED$"):
+        prepare_next_serial_step(snapshot, (matched, SerialHttpStepResponse(True, status_code=200)))
+
+
+async def test_serial_scenario_rejects_invalid_expected_status(storage, forbid_target_connections):
+    url = f"{SCENARIO_VERSION}/15"
+    async with client() as api:
+        ref = await _scenario_asset(api, "sample", 1)
+        for invalid in (99, 600, True, 200.0, "200", None, {"equals": 200}):
+            draft = {"mode": "serial", "steps": [{**ref, "expected_status": invalid}]}
+            for method, path in (("POST", SCENARIO_VALIDATION), ("PUT", url)):
+                rejected = await api.request(method, path, headers=AUTH, json=draft)
+                assert rejected.status_code == 422
+                assert rejected.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_INVALID"}}
+        assert (await api.get(url, headers=AUTH)).status_code == 404
+
+
 async def test_prepare_serial_http_request_from_saved_snapshot(storage, forbid_target_connections):
     url = f"{SCENARIO_VERSION}/10"
     async with client() as api:

@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StrictBool,
@@ -20,9 +21,22 @@ from pydantic import (
 ID = Annotated[StrictStr, Field(min_length=1, max_length=128, pattern=r"^\S+$")]
 Digest = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
 Positive = Annotated[StrictInt, Field(gt=0)]
+ExpectedHttpStatus = Annotated[StrictInt, Field(ge=100, le=599)]
 Scope = Literal["platform", "project", "environment", "scenario", "chain", "api", "execution"]
 SCOPES = ("platform", "project", "environment", "scenario", "chain", "api", "execution")
 SENSITIVE_HEADERS = {"authorization", "proxy-authorization", "cookie", "x-api-key"}
+
+
+def _reject_null_status(value: object) -> object:
+    if value is None:
+        raise ValueError("expected_status must be an integer")
+    return value
+
+
+OptionalExpectedHttpStatus = Annotated[
+    ExpectedHttpStatus | None,
+    BeforeValidator(_reject_null_status, json_schema_input_type=ExpectedHttpStatus),
+]
 
 
 class Contract(BaseModel):
