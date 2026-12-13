@@ -93,6 +93,8 @@
 
 - B01 / B02 在固定计划准入入口接入已发布 HTTP API 引用。控制面按项目从存储生成固定 S002 快照，将发布引用、快照和固定数据集纳入现有 B01 审批摘要。[已发布 API 准入规格](../specs/b01-p04-plan-admission/spec.md#已发布-http-api)
 
+- B02 将已发布 HTTP API 接入正式预留。PostgreSQL 租约事务从固定引用生成 S002 快照，按原计划摘要重检审批，并将完整计划绑定到 fencing token。[发布快照预留规格](../specs/b01-p04-plan-reservation/spec.md#已发布-http-api-的正式预留)
+
 ## 验证结果
 
 - 核对 #54 main 的 Linux/macOS 两组冒烟门槛及每平台 16 条用例结果，读回保存文件并验证 SHA-256 和仓库引用。#50 和 #53 的等效冒烟归档已跳过。[发布证据](../poc/foundation-49040617555.md)
@@ -190,11 +192,13 @@
 
 - 已发布 API 准入的两项入口回归先因入口不识别发布引用返回 422。实现后 8 项准入回归通过，覆盖 SQLite 与 PostgreSQL 17.12 发布存储、固定摘要绑定、同内容不同发布版本、跨项目、未发布、错误摘要、审批与环境拒绝，以及既有准入行为。探针禁止目标 DNS 或连接，数据库核验租约、Outbox 与 Runner 命令均为零。[准入规格](../specs/b01-p04-plan-admission/spec.md#已发布-http-api)
 
+- 已发布 API 正式预留的首批十条拒绝用例先在调度入口失败。实现后，隔离 PostgreSQL 17.12 和合成数据上的相关回归通过 42 项，2 项孤立发布记录用例因 PostgreSQL 外键约束跳过。覆盖完整计划与原摘要、跨实例精确重试、旧计划兼容、发布和绑定损坏、撤销审批与角色、拒绝外部快照以及审计写入失败时的原子回滚。测试探针禁止目标 DNS 和连接，并核验预留写入正式 Outbox 事件时 Runner 命令表为空。Ruff 和 Python 构建通过。[发布快照预留规格](../specs/b01-p04-plan-reservation/spec.md#已发布-http-api-的正式预留)
+
 ## 待办
 
 - Foundation 49040617555 的原 ZIP 核验因 Cloud 下载代理返回 403 阻塞，最早于 2026-12-19 23:33:08 UTC 到期。现有持久结果来自 CI 作业，整体验收沿用追踪矩阵状态。[发布证据](../poc/foundation-49040617555.md#原-zip-来源)
 
-- FR02 的快照生成沿用 PostgreSQL 迁移 `0014_http_api_publications`。已发布快照的正式预留、运行接入和调度仍待完成。P02 的实际 UI、团队 60 秒配置及端到端请求与断言验收保留 `NOT_RUN`。
+- FR02 的快照生成和正式预留沿用 PostgreSQL 迁移 `0014_http_api_publications`。已发布快照的正式命令暂存、运行接入和 UI 仍待完成。P02 的实际 UI、团队 60 秒配置及端到端请求与断言验收保留 `NOT_RUN`。
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
 - P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，升级到 `0012_formal_runner_receipts`，配置共享成员目录、PostgreSQL 审批、节点专用执行目录与可信 IP/端口表，同时部署支持租约停流标志的 Gateway 和 Go Runner。
@@ -202,6 +206,6 @@
 
 ## 下一轮入口
 
-已发布快照的下一代码入口是 `scheduler.py::reserve_dataset_plan` 和 `leases/postgres.py::PostgresLeaseStore.reserve_execution_plan`。先定义持久绑定如何保留完整发布快照、原计划摘要及审批重检，再用合成数据验证事务内拒绝和旧计划兼容。[正式预留规格](../specs/b01-p04-plan-reservation/spec.md)
+已发布快照的下一代码入口是 `leases/postgres.py::_bound_submission` 和 `PostgresLeaseStore._stage_formal_command`。先定义发布快照的命令暂存格式和审批重检契约，再用合成数据验证原计划摘要、撤权、损坏与命令隔离。[正式预留规格](../specs/b01-p04-plan-reservation/spec.md)
 
 指定非生产部署及授权目标确认后，在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据。按清单填写脱敏代号，用 `python3 scripts/runner-evidence-preflight.py <清单.json>` 预检，再复核证据并推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 整栈验收。[跨主机脱敏清单与离线预检](../specs/p15-p16-offline-evidence/spec.md) · [验收追踪](V1.2-traceability.md)

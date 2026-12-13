@@ -26,6 +26,8 @@ from pts_platform.datasets.models import DatasetDefinition, ShardDemand
 from pts_platform.datasets.parser import DatasetError
 from pts_platform.datasets.storage import PostgresDatasetVersionStore
 from pts_platform.execution_authorization import ExecutionApproval
+from pts_platform.http_spec.assets import HttpDraftVersionStore
+from pts_platform.http_spec.draft import HttpRequestDraft
 from pts_platform.http_spec.models import Header, HttpConfig, HttpRequestSpec, Layer, checksum
 from pts_platform.http_spec.resolver import resolve_http
 from pts_platform.leases import (
@@ -36,9 +38,11 @@ from pts_platform.leases import (
     Resources,
     RunnerRegistration,
 )
-from pts_platform.leases.plan import DatasetExecutionAdmission
+from pts_platform.leases.plan import DatasetExecutionAdmission, DatasetExecutionAdmissionRequest
 from pts_platform.project_membership import PostgresProjectMembership
 from pts_platform.scheduler import RunnerDatasetInput, prepare_dataset_shard, reserve_dataset_plan
+from pts_platform.version_storage import PostgresVersionRows, VersionTable
+from pydantic import ValidationError
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = "/api/v1/projects/p1"
@@ -968,7 +972,7 @@ def formal_submission(dsn, *, url="https://Shop.example:443/v1", render=False):
     return submission, approval
 
 
-def reserve_formal(dsn, ledger, submission, *, attempt=1):
+def reserve_formal(dsn, ledger, submission, *, attempt=1, accounts=None):
     return reserve_dataset_plan(
         PostgresDatasetVersionStore(dsn),
         ledger,
@@ -979,7 +983,243 @@ def reserve_formal(dsn, ledger, submission, *, attempt=1):
         resources=Resources(cpu_millicores=1, memory_bytes=1),
         ttl_seconds=30,
         rows=2,
+        accounts=accounts,
     )
+
+
+@pytest.fixture
+def published_reservation(scheduler_db, monkeypatch):
+    def no_target_network(*_args, **_kwargs):
+        pytest.fail("reservation must not resolve or contact a target")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_target_network)
+    monkeypatch.setattr(socket.socket, "connect", no_target_network)
+    dsn = scheduler_db
+    drafts = HttpDraftVersionStore(
+        PostgresVersionRows(dsn, VersionTable.HTTP_DRAFT),
+        PostgresVersionRows(dsn, VersionTable.HTTP_PUBLICATION),
+    )
+    draft = HttpRequestDraft.model_validate(
+        {
+            "spec": {"project_id": "p1", "request_id": "orders", "path": "/orders"},
+            "config": {
+                "base_url": "https://shop.example",
+                "headers": [
+                    {"name": "Authorization", "value": {"secret_id": "synthetic", "version": 2}},
+                ],
+            },
+        }
+    )
+    original = drafts.save("p1", "orders", 1, draft)
+    publication = drafts.publish("p1", "orders", 1, original.content_sha256)
+    legacy, _ = formal_submission(dsn)
+    selection = {
+        "environment": "SIT",
+        "plan": {
+            "publication": publication.model_dump(mode="json"),
+            "dataset": legacy.plan.dataset.model_dump(mode="json"),
+        },
+    }
+    snapshot = drafts.snapshot_published("p1", "orders", 1, original.content_sha256)
+    plan = {
+        "schema_version": 1,
+        "snapshot": snapshot.model_dump(mode="json"),
+        "dataset": selection["plan"]["dataset"],
+    }
+    approval = ExecutionApproval(
+        project_id="p1",
+        environment="SIT",
+        plan_sha256=checksum(plan),
+        target_origins=("https://shop.example",),
+    )
+    membership = PostgresProjectMembership(dsn)
+    membership.replace_execution_approvals("p1", (approval,))
+    ledger = PostgresLeaseStore(dsn, execution_members=lambda: {"qa": {"p1": "operator"}})
+    with psycopg.connect(dsn) as db:
+        db.execute("INSERT INTO account_pools VALUES ('p1', 'pool')")
+        db.execute("INSERT INTO test_accounts VALUES ('p1', 'synthetic', 'pool', 'ref')")
+    return drafts, draft, selection, plan, membership, ledger
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ("project", "PERMISSION_DENIED"),
+        ("digest", "HTTP_REQUEST_DRAFT_REF_MISMATCH"),
+        ("unpublished", "HTTP_REQUEST_DRAFT_PUBLICATION_NOT_FOUND"),
+        ("marker", "HTTP_REQUEST_DRAFT_VERSION_CORRUPT"),
+        ("draft", "HTTP_REQUEST_DRAFT_VERSION_CORRUPT"),
+        ("version", "EXECUTION_NOT_APPROVED"),
+        ("environment", "EXECUTION_NOT_APPROVED"),
+        ("origin", "EXECUTION_NOT_APPROVED"),
+        ("approval", "EXECUTION_NOT_APPROVED"),
+        ("role", "PERMISSION_DENIED"),
+        ("audit", None),
+    ],
+)
+def test_published_formal_reservation_rejects_without_partial_writes(
+    scheduler_db, published_reservation, change, error
+):
+    dsn = scheduler_db
+    drafts, draft, selection, plan, membership, ledger = published_reservation
+    reference = selection["plan"]["publication"]
+    if change == "project":
+        reference["project_id"] = "p2"
+    elif change == "digest":
+        reference["content_sha256"] = "0" * 64
+    elif change in ("unpublished", "version"):
+        saved = drafts.save("p1", "orders", 2, draft)
+        assert saved.content_sha256 == reference["content_sha256"]
+        reference["version"] = 2
+        if change == "version":
+            drafts.publish("p1", "orders", 2, saved.content_sha256)
+    elif change == "origin":
+        membership.replace_execution_approvals(
+            "p1",
+            (
+                ExecutionApproval(
+                    project_id="p1",
+                    environment="SIT",
+                    plan_sha256=checksum(plan),
+                    target_origins=("https://other.example",),
+                ),
+            ),
+        )
+    elif change == "approval":
+        membership.replace_execution_approvals("p1", ())
+    elif change == "environment":
+        selection["environment"] = "UAT"
+    elif change == "role":
+        membership.change("p1", "admin", "qa", "operator", None)
+    elif change in ("marker", "draft"):
+        table = "http_api_publications" if change == "marker" else "http_draft_versions"
+        with psycopg.connect(dsn) as db:
+            db.execute(
+                sql.SQL("UPDATE {} SET content = %s").format(sql.Identifier(table)), (b"bad",)
+            )
+    elif change == "audit":
+        with psycopg.connect(dsn) as db:
+            db.execute("ALTER TABLE project_execution_audit ADD CHECK (decision <> 'authorized')")
+
+    submission = DatasetExecutionAdmissionRequest.model_validate(selection)
+    exception = LeaseError if error else psycopg.errors.CheckViolation
+    with pytest.raises(exception, match=error):
+        reserve_formal(dsn, ledger, submission, accounts=AccountDemand(pool_id="pool", count=1))
+    with psycopg.connect(dsn) as db:
+        for table in (
+            "scheduled_runs",
+            "lease_shards",
+            "resource_leases",
+            "dataset_allocations",
+            "account_leases",
+            "dataset_execution_plans",
+            "outbox_events",
+            "runner_commands",
+        ):
+            assert db.execute(
+                sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))
+            ).fetchone() == (0,)
+    audited = change in ("version", "environment", "origin", "approval", "role")
+    assert [event.decision for event in membership.execution_audit("p1", 0).items] == (
+        [error.lower()] if audited else []
+    )
+
+
+def test_published_formal_reservation_persists_original_plan(scheduler_db, published_reservation):
+    dsn = scheduler_db
+    drafts, draft, selection, plan, membership, ledger = published_reservation
+    with pytest.raises(ValidationError):
+        DatasetExecutionAdmissionRequest.model_validate(
+            {**selection, "plan": {**selection["plan"], "snapshot": plan["snapshot"]}}
+        )
+    with pytest.raises(ValidationError):
+        DatasetExecutionAdmissionRequest.model_validate({**selection, "plan": plan})
+
+    newer = drafts.save(
+        "p1",
+        "orders",
+        2,
+        draft.model_copy(update={"config": HttpConfig(base_url="https://v2.example")}),
+    )
+    drafts.publish("p1", "orders", 2, newer.content_sha256)
+    submission = DatasetExecutionAdmissionRequest.model_validate(selection)
+    accounts = AccountDemand(pool_id="pool", count=1)
+    grant = reserve_formal(dsn, ledger, submission, accounts=accounts)
+    other_ledger = PostgresLeaseStore(dsn, execution_members=lambda: {"qa": {"p1": "operator"}})
+    assert reserve_formal(dsn, other_ledger, submission, accounts=accounts) == grant
+    token = grant.lease.fencing_token
+    digest = checksum(plan)
+    with psycopg.connect(dsn) as db:
+        assert db.execute(
+            "SELECT fencing_token, actor_member_id, environment, plan_sha256, plan "
+            "FROM dataset_execution_plans"
+        ).fetchall() == [(token, "qa", "SIT", digest, plan)]
+        assert db.execute(
+            "SELECT fencing_token, event_type, completed_at FROM outbox_events"
+        ).fetchall() == [(token, "formal_reserved", None)]
+        assert db.execute(
+            "SELECT fencing_token, start_row, end_row FROM dataset_allocations"
+        ).fetchall() == [(token, 0, 2)]
+        assert db.execute("SELECT fencing_token, account_id FROM account_leases").fetchall() == [
+            (token, "synthetic")
+        ]
+        assert db.execute("SELECT count(*) FROM runner_commands").fetchone() == (0,)
+    assert [
+        (event.phase, event.plan_sha256, event.fencing_token, event.decision)
+        for event in membership.execution_audit("p1", 0).items
+    ] == [("reservation", digest, token, "authorized")] * 2
+
+
+def test_legacy_formal_reservation_preserves_original_binding(scheduler_db):
+    dsn = scheduler_db
+    submission, approval = formal_submission(dsn)
+    membership = PostgresProjectMembership(dsn)
+    membership.replace_execution_approvals("p1", (approval,))
+    ledger = PostgresLeaseStore(dsn, execution_members=lambda: {"qa": {"p1": "operator"}})
+    grant = reserve_formal(dsn, ledger, submission)
+    assert reserve_formal(dsn, ledger, submission) == grant
+    with psycopg.connect(dsn) as db:
+        assert db.execute(
+            "SELECT fencing_token, plan_sha256, plan FROM dataset_execution_plans"
+        ).fetchall() == [
+            (
+                grant.lease.fencing_token,
+                approval.plan_sha256,
+                submission.plan.model_dump(mode="json"),
+            )
+        ]
+
+
+@pytest.mark.parametrize("change", ["approval", "plan"])
+def test_published_formal_reservation_retry_rejects_changed_state(
+    scheduler_db, published_reservation, change
+):
+    dsn = scheduler_db
+    _, _, selection, _, membership, ledger = published_reservation
+    submission = DatasetExecutionAdmissionRequest.model_validate(selection)
+    token = reserve_formal(dsn, ledger, submission).lease.fencing_token
+    if change == "approval":
+        membership.replace_execution_approvals("p1", ())
+        error = "EXECUTION_NOT_APPROVED"
+    else:
+        with psycopg.connect(dsn) as db:
+            db.execute(
+                "UPDATE dataset_execution_plans SET plan = plan #- '{snapshot,payload,publication}'"
+            )
+        error = "EXECUTION_PLAN_INVALID"
+    with pytest.raises(LeaseError, match=error):
+        reserve_formal(dsn, ledger, submission)
+    with psycopg.connect(dsn) as db:
+        for table in (
+            "resource_leases",
+            "dataset_allocations",
+            "dataset_execution_plans",
+            "outbox_events",
+        ):
+            assert db.execute(
+                sql.SQL("SELECT fencing_token FROM {}").format(sql.Identifier(table))
+            ).fetchall() == [(token,)]
+        assert db.execute("SELECT count(*) FROM runner_commands").fetchone() == (0,)
 
 
 @pytest.mark.parametrize("change", ["none", "approval", "role", "catalog", "plan"])
