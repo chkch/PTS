@@ -530,3 +530,150 @@ async def test_resolve_rejects_corrupt_published_versions(storage, corruption, s
         result = await api.get(f"{publication}{suffix}", headers=AUTH, params=digest)
         assert result.status_code == 500
         assert result.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_VERSION_CORRUPT"}}
+
+
+SCENARIO_VALIDATION = f"{PROJECT}/http-scenario-drafts/validate"
+
+
+async def _scenario_asset(api, request_id, version, *, project="p1", publish=True):
+    url = f"/api/v1/projects/{project}/apis/{request_id}/versions/{version}"
+    draft = {
+        "spec": {"project_id": project, "request_id": request_id, "path": f"/v{version}"},
+        "config": {"base_url": "https://example.invalid"},
+    }
+    headers = AUTH if project == "p1" else OTHER_AUTH
+    saved = await api.put(url, headers=headers, json=draft)
+    assert saved.status_code == 200
+    digest = {"content_sha256": saved.json()["content_sha256"]}
+    reference = {
+        "project_id": project,
+        "request_id": request_id,
+        "version": version,
+        "status": "published",
+        **digest,
+    }
+    if publish:
+        response = await api.put(f"{url}/publication", headers=headers, json=digest)
+        assert response.status_code == 200
+        assert response.json() == reference
+    return reference
+
+
+@pytest.fixture
+def forbid_target_connections(monkeypatch):
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("scenario validation attempted a target connection")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unexpected_connection)
+    monkeypatch.setattr(socket.socket, "connect", unexpected_connection)
+
+
+async def test_serial_scenario_preserves_order_and_pinned_versions(
+    storage, forbid_target_connections
+):
+    async with client() as api:
+        first = await _scenario_asset(api, "create", 1)
+        second = await _scenario_asset(api, "query", 1)
+        newer = await _scenario_asset(api, "create", 2)
+        assert first["content_sha256"] != newer["content_sha256"]
+
+    async with client() as restarted:
+        for steps in ([second, first, second, newer], [newer, second, first]):
+            draft = {"mode": "serial", "steps": steps}
+            result = await restarted.post(SCENARIO_VALIDATION, headers=AUTH, json=draft)
+            assert result.status_code == 200
+            assert result.json() == draft
+            assert result.headers["cache-control"] == "no-store"
+
+    connect = sqlite3.connect if isinstance(storage, Path) else psycopg.connect
+    with connect(storage) as db:
+        assert db.execute("SELECT COUNT(*) FROM http_draft_versions").fetchone() == (3,)
+        assert db.execute("SELECT COUNT(*) FROM http_api_publications").fetchone() == (3,)
+
+
+async def test_serial_scenario_checks_authorization_before_body(storage, forbid_target_connections):
+    async def unread_body():
+        pytest.fail("unauthorized scenario read the request body")
+        yield b"{}"
+
+    async with client() as api:
+        for headers, status in (
+            ({}, 401),
+            ({"Authorization": f"Bearer {VIEWER}"}, 403),
+            (OTHER_AUTH, 403),
+        ):
+            reply = await api.post(
+                SCENARIO_VALIDATION,
+                headers={**headers, "Content-Type": "application/json"},
+                content=unread_body(),
+            )
+            assert reply.status_code == status
+
+
+async def test_serial_scenario_rejects_unpublished_digest_mismatch_and_cross_project(
+    storage, forbid_target_connections
+):
+    async with client() as api:
+        valid = await _scenario_asset(api, "create", 1)
+        unpublished = await _scenario_asset(api, "create", 2, publish=False)
+        foreign = await _scenario_asset(api, "create", 1, project="p2")
+        mismatch = {**valid, "content_sha256": unpublished["content_sha256"]}
+        for steps, status, error in (
+            ([valid, unpublished], 404, "HTTP_REQUEST_DRAFT_PUBLICATION_NOT_FOUND"),
+            ([valid, mismatch], 409, "HTTP_REQUEST_DRAFT_REF_MISMATCH"),
+            ([valid, foreign], 422, "HTTP_SCENARIO_DRAFT_INVALID"),
+            ([unpublished, foreign], 422, "HTTP_SCENARIO_DRAFT_INVALID"),
+            ([mismatch, unpublished], 409, "HTTP_REQUEST_DRAFT_REF_MISMATCH"),
+        ):
+            reply = await api.post(
+                SCENARIO_VALIDATION, headers=AUTH, json={"mode": "serial", "steps": steps}
+            )
+            assert reply.status_code == status
+            assert reply.json() == {"detail": {"code": error}}
+
+    connect = sqlite3.connect if isinstance(storage, Path) else psycopg.connect
+    with connect(storage) as db:
+        assert db.execute("SELECT COUNT(*) FROM http_draft_versions").fetchone() == (3,)
+        assert db.execute("SELECT COUNT(*) FROM http_api_publications").fetchone() == (2,)
+
+
+async def test_serial_scenario_rejects_invalid_shape(storage, forbid_target_connections):
+    async with client() as api:
+        ref = await _scenario_asset(api, "create", 1)
+        drafts = [
+            {"steps": [ref]},
+            {"mode": "parallel", "steps": [ref]},
+            {"mode": "serial", "steps": []},
+            {"mode": "serial", "steps": [ref] * 101},
+            {"mode": "serial", "steps": [ref], "weight": 1},
+        ]
+        for changes in (
+            {"version": "latest"},
+            {"version": "1"},
+            {"version": True},
+            {"version": 0},
+            {"version": 10**128},
+            {"request_id": "create\x00"},
+            {"status": "draft"},
+            {"content_sha256": "synthetic-private-marker"},
+            {"body": "synthetic-private-marker"},
+        ):
+            drafts.append({"mode": "serial", "steps": [{**ref, **changes}]})
+        drafts.append(
+            {
+                "mode": "serial",
+                "steps": [{key: value for key, value in ref.items() if key != "content_sha256"}],
+            }
+        )
+        for draft in drafts:
+            reply = await api.post(SCENARIO_VALIDATION, headers=AUTH, json=draft)
+            assert reply.status_code == 422
+            assert reply.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_INVALID"}}
+
+        oversized = await api.post(
+            SCENARIO_VALIDATION,
+            headers={**AUTH, "Content-Type": "application/json"},
+            content=b" " * (64 * 1024) + b"{}",
+        )
+        assert oversized.status_code == 413
+        assert oversized.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_LIMIT_EXCEEDED"}}
