@@ -23,6 +23,12 @@ from pts_platform.datasets.storage import (
 )
 from pts_platform.datasets.upload import dataset_upload_router
 from pts_platform.execution_authorization import ExecutionApproval, ExecutionAuthorization
+from pts_platform.http_spec.debug import (
+    HttpDebugError,
+    HttpDebugFixture,
+    HttpDebugResult,
+    debug_http_request,
+)
 from pts_platform.http_spec.draft import DraftError, HttpRequestDraft, parse_http_request_draft
 from pts_platform.http_spec.models import strict_json
 from pts_platform.leases import LeaseError
@@ -74,6 +80,7 @@ def create_control_plane(
     members: tuple[ProjectMember, ...] = (),
     membership: PostgresProjectMembership | None = None,
     execution_approvals: tuple[ExecutionApproval, ...] = (),
+    debug_fixtures: tuple[HttpDebugFixture, ...] = (),
 ) -> FastAPI:
     """Mount control-plane endpoints with operator-provisioned project roles."""
     managed_projects = {
@@ -150,6 +157,9 @@ def create_control_plane(
     }
     if len(approved_targets) != len(execution_approvals):
         raise ValueError("duplicate execution approval")
+    fixtures_by_project = {fixture.project_id: fixture for fixture in debug_fixtures}
+    if len(fixtures_by_project) != len(debug_fixtures):
+        raise ValueError("duplicate HTTP debug fixture project")
 
     def is_approved(project_id: str, authorization: ExecutionAuthorization) -> bool:
         key = (project_id, authorization.environment, authorization.plan_sha256)
@@ -279,31 +289,39 @@ def create_control_plane(
         dataset_upload_router(store, authorize_write, limits=limits), prefix="/api/v1"
     )
 
-    @app.post(
-        "/api/v1/projects/{project_id}/http-request-drafts",
-        openapi_extra={
-            "requestBody": {
-                "required": True,
-                "content": {"application/json": {"schema": HttpDraftImport.model_json_schema()}},
-            }
-        },
-    )
+    draft_body = {
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": HttpDraftImport.model_json_schema()}},
+        }
+    }
+
+    @app.post("/api/v1/projects/{project_id}/http-request-drafts", openapi_extra=draft_body)
     async def import_http_draft(
         request: Request,
         response: Response,
         authorized_project: Annotated[str, Depends(authorize_write)],
     ) -> HttpRequestDraft:
-        submission = await _read_json_request(
-            request, HttpDraftImport, _MAX_DRAFT_BYTES, "HTTP_REQUEST_DRAFT"
-        )
-        try:
-            draft = parse_http_request_draft(
-                authorized_project, submission.request_id, submission.source
-            )
-        except DraftError as exc:
-            raise HTTPException(422, detail={"code": str(exc)}) from None
+        draft = await _read_http_draft(request, authorized_project)
         response.headers["Cache-Control"] = "no-store"
         return draft
+
+    @app.post("/api/v1/projects/{project_id}/http-request-debug", openapi_extra=draft_body)
+    async def debug_http_draft(
+        request: Request,
+        response: Response,
+        authorized_project: Annotated[str, Depends(authorize_write)],
+    ) -> HttpDebugResult:
+        fixture = fixtures_by_project.get(authorized_project)
+        if fixture is None:
+            raise HTTPException(403, detail={"code": "HTTP_DEBUG_TARGET_DENIED"})
+        draft = await _read_http_draft(request, authorized_project)
+        try:
+            result = await debug_http_request(draft, fixture)
+        except HttpDebugError as exc:
+            raise HTTPException(exc.status, detail={"code": str(exc)}) from None
+        response.headers["Cache-Control"] = "no-store"
+        return result
 
     @app.post(
         "/api/v1/projects/{project_id}/dataset-execution-config",
@@ -377,6 +395,16 @@ def create_control_plane(
     return app
 
 
+async def _read_http_draft(request: Request, project_id: str) -> HttpRequestDraft:
+    submission = await _read_json_request(
+        request, HttpDraftImport, _MAX_DRAFT_BYTES, "HTTP_REQUEST_DRAFT"
+    )
+    try:
+        return parse_http_request_draft(project_id, submission.request_id, submission.source)
+    except DraftError as exc:
+        raise HTTPException(422, detail={"code": str(exc)}) from None
+
+
 async def _read_json_request[Submission: Contract](
     request: Request, model: type[Submission], limit: int, error_prefix: str
 ) -> Submission:
@@ -446,6 +474,20 @@ def app_from_environment() -> FastAPI:
         approvals = TypeAdapter(tuple[ExecutionApproval, ...]).validate_python(
             strict_json(Path(approvals_file).read_text(encoding="utf-8"))
         )
+    debug_fixtures_file = os.getenv("PTS_HTTP_DEBUG_FIXTURES_FILE")
+    debug_fixtures = ()
+    if debug_fixtures_file:
+        try:
+            debug_fixtures = TypeAdapter(tuple[HttpDebugFixture, ...]).validate_python(
+                strict_json(Path(debug_fixtures_file).read_text(encoding="utf-8"))
+            )
+        except (OSError, ValueError, RecursionError):
+            raise ValueError("invalid PTS_HTTP_DEBUG_FIXTURES_FILE") from None
     return create_control_plane(
-        store, writers, members=members, membership=membership, execution_approvals=approvals
+        store,
+        writers,
+        members=members,
+        membership=membership,
+        execution_approvals=approvals,
+        debug_fixtures=debug_fixtures,
     )
