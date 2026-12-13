@@ -24,9 +24,11 @@ from pts_platform.datasets.storage import (
 from pts_platform.datasets.upload import dataset_upload_router
 from pts_platform.execution_authorization import ExecutionApproval, ExecutionAuthorization
 from pts_platform.http_spec.assets import (
+    HttpDraftPublication,
     HttpDraftVersion,
     HttpDraftVersionError,
     HttpDraftVersionStore,
+    HttpPublishedVersion,
 )
 from pts_platform.http_spec.debug import (
     HttpDebugError,
@@ -65,12 +67,14 @@ _MAX_ROLE_BYTES = 1024
 _MAX_EXECUTION_BYTES = 12 * 1024
 _MAX_ADMISSION_BYTES = 64 * 1024
 _MAX_DRAFT_BYTES = 64 * 1024
+_MAX_PUBLICATION_BYTES = 1024
 _DRAFT_VERSION = re.compile(r"[1-9][0-9]{0,127}")
 _DRAFT_ASSET_ID = TypeAdapter(ID)
 _DRAFT_VERSION_ERRORS = {
     "HTTP_REQUEST_DRAFT_INVALID": 422,
     "HTTP_REQUEST_DRAFT_VERSION_NOT_FOUND": 404,
     "HTTP_REQUEST_DRAFT_VERSION_CONFLICT": 409,
+    "HTTP_REQUEST_DRAFT_REF_MISMATCH": 409,
     "HTTP_REQUEST_DRAFT_VERSION_CORRUPT": 500,
     "HTTP_REQUEST_DRAFT_STORAGE_UNAVAILABLE": 503,
 }
@@ -416,6 +420,32 @@ def create_control_plane(
             response.headers["Cache-Control"] = "no-store"
             return saved
 
+        @app.put(
+            f"{draft_version_path}/publication",
+            openapi_extra={
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": HttpDraftPublication.model_json_schema()}
+                    },
+                }
+            },
+        )
+        async def publish_http_draft(
+            request: Request, response: Response, key: DraftVersionKey
+        ) -> HttpPublishedVersion:
+            submission = await _read_json_request(
+                request,
+                HttpDraftPublication,
+                _MAX_PUBLICATION_BYTES,
+                "HTTP_REQUEST_DRAFT_PUBLICATION",
+            )
+            reference = await run_in_threadpool(
+                draft_versions.publish, *key, submission.content_sha256
+            )
+            response.headers["Cache-Control"] = "no-store"
+            return reference
+
     @app.post(
         "/api/v1/projects/{project_id}/http-request-debug",
         response_model_exclude_none=True,
@@ -588,10 +618,12 @@ def app_from_environment() -> FastAPI:
     if postgres_dsn:
         store = PostgresDatasetVersionStore(postgres_dsn)
         draft_rows = PostgresVersionRows(postgres_dsn, VersionTable.HTTP_DRAFT)
+        publication_rows = PostgresVersionRows(postgres_dsn, VersionTable.HTTP_PUBLICATION)
     else:
         path = Path(sqlite_path)
         store = DatasetVersionStore(path)
         draft_rows = SQLiteVersionRows(path, VersionTable.HTTP_DRAFT)
+        publication_rows = SQLiteVersionRows(path, VersionTable.HTTP_PUBLICATION)
     membership_dsn = os.getenv("PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN")
     membership = PostgresProjectMembership(membership_dsn) if membership_dsn else None
     approvals_file = os.getenv("PTS_EXECUTION_APPROVALS_FILE")
@@ -616,5 +648,5 @@ def app_from_environment() -> FastAPI:
         membership=membership,
         execution_approvals=approvals,
         debug_fixtures=debug_fixtures,
-        draft_versions=HttpDraftVersionStore(draft_rows),
+        draft_versions=HttpDraftVersionStore(draft_rows, publication_rows),
     )

@@ -85,7 +85,7 @@
 
 - B02 在受控单请求调试入口接入可选状态码等值断言。对于收到的 HTTP 响应，结果摘要返回断言布尔值。非法配置在连接前以 422 拒绝，传输失败或超时仍使用固定的 502 或 504。[断言规格](../specs/b02-controlled-http-debug/spec.md#响应断言)
 
-- B02 草稿资产随本检查点所在修订合并至 `main` 后纳入已交付。项目内按请求标识与固定版本保存和读取，支持 SQLite 与 PostgreSQL，同键异内容返回冲突，敏感头仅保留固定版本引用。[草稿资产保存与固定版本读取](../specs/b02-http-draft-assets/spec.md)
+- B02 草稿资产由 #59 合入 `main`。项目内按请求标识与固定版本保存和读取，支持 SQLite 与 PostgreSQL，同键异内容返回冲突，敏感头仅保留固定版本引用。[草稿资产保存与固定版本读取](../specs/b02-http-draft-assets/spec.md)
 
 ## 验证结果
 
@@ -176,11 +176,13 @@
 
 - B02 草稿资产的 5 项 SQLite 入口契约先因路由缺失返回 404。实现后 SQLite 和 PostgreSQL 17.12 的 10 项契约通过，覆盖跨实例读取、角色与项目隔离、敏感头脱敏、损坏检测及并发冲突。独立回环 ASGI 进程在两种存储配置下重启后均读取同一版本，回环目标收到 0 次请求。默认 Python 回归 593 项通过、113 项依赖外部服务或部署的用例在本地跳过。Ruff 和 Python 构建通过。[草稿资产保存与固定版本读取](../specs/b02-http-draft-assets/spec.md)
 
+- B02 固定 API 版本发布的 3 项 SQLite 入口契约先因路由缺失返回 404。实现后 SQLite 与 PostgreSQL 17.12 的草稿和发布入口回归共 14 项通过，覆盖授权、缺失与损坏、摘要不匹配、并发与跨实例精确重试、旧引用保留及无目标连接。[发布契约](../specs/b02-http-asset-publication/spec.md)
+
 ## 待办
 
 - Foundation 49040617555 的原 ZIP 核验因 Cloud 下载代理返回 403 阻塞，最早于 2026-12-19 23:33:08 UTC 到期。现有持久结果来自 CI 作业，整体验收沿用追踪矩阵状态。[发布证据](../poc/foundation-49040617555.md#原-zip-来源)
 
-- FR02 草稿资产合并前待完成 PR 检查和差异复核。合并后，使用 PostgreSQL 的控制面部署须先升级到 `0013_http_draft_versions`。资产发布和运行仍待接入。P02 的实际 UI、团队 60 秒配置及端到端请求与断言验收保留 `NOT_RUN`。
+- FR02 固定 API 版本发布随对应 PR 合入后可用。使用 PostgreSQL 的控制面须先升级到 `0014_http_api_publications`。运行待接入。P02 的实际 UI、团队 60 秒配置及端到端请求与断言验收保留 `NOT_RUN`。
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
 - P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，升级到 `0012_formal_runner_receipts`，配置共享成员目录、PostgreSQL 审批、节点专用执行目录与可信 IP/端口表，同时部署支持租约停流标志的 Gateway 和 Go Runner。
@@ -188,6 +190,6 @@
 
 ## 下一轮入口
 
-本轮草稿资产合并后，下一入口为 B02 固定 API 版本的发布契约。先定义发布校验及不可变引用边界。[草稿资产保存与固定版本读取](../specs/b02-http-draft-assets/spec.md)
+固定 API 版本发布合入并复核主干 CI 后，本轮结束。B02 后继切片等待另行授权。[发布契约](../specs/b02-http-asset-publication/spec.md)
 
 指定非生产部署及授权目标确认后，在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据。按清单填写脱敏代号，用 `python3 scripts/runner-evidence-preflight.py <清单.json>` 预检，再复核证据并推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 整栈验收。[跨主机脱敏清单与离线预检](../specs/p15-p16-offline-evidence/spec.md) · [验收追踪](V1.2-traceability.md)

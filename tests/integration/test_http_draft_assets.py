@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import socket
 import sqlite3
 from pathlib import Path
 from uuid import uuid4
@@ -269,3 +270,100 @@ async def test_corrupted_draft_returns_fixed_error(storage):
         loaded = await api.get(url, headers=AUTH)
         assert loaded.status_code == 500
         assert loaded.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_VERSION_CORRUPT"}}
+        publication = await api.put(
+            f"{url}/publication", headers=AUTH, json={"content_sha256": checksum}
+        )
+        assert publication.status_code == 500
+        assert publication.json() == loaded.json()
+
+
+async def test_publish_fixed_version_and_retry_across_instances(storage, monkeypatch):
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("publication attempted a target connection")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unexpected_connection)
+    monkeypatch.setattr(socket.socket, "connect", unexpected_connection)
+    version = 10**30
+    url = f"{ASSET}/{version}"
+    publication = f"{url}/publication"
+    async with client() as first, client() as second:
+        saved = await first.put(url, headers=AUTH, json=DRAFT)
+        assert saved.status_code == 200
+        submission = {"content_sha256": saved.json()["content_sha256"]}
+        expected = {
+            **submission,
+            "project_id": "p1",
+            "request_id": "status",
+            "version": version,
+            "status": "published",
+        }
+        replies = await asyncio.gather(
+            first.put(publication, headers=AUTH, json=submission),
+            second.put(publication, headers=AUTH, json=submission),
+            second.put(publication, headers=AUTH, json={"content_sha256": "0" * 64}),
+        )
+        for reply in replies[:2]:
+            assert reply.status_code == 200
+            assert reply.headers["cache-control"] == "no-store"
+            assert reply.json() == expected
+        assert replies[2].status_code == 409
+        assert replies[2].json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_REF_MISMATCH"}}
+        changed = {**DRAFT, "spec": {**DRAFT["spec"], "path": "/new"}}
+        assert (await second.put(f"{ASSET}/{version + 1}", headers=AUTH, json=changed)).is_success
+
+    async with client() as restarted:
+        retry = await restarted.put(publication, headers=AUTH, json=submission)
+        assert retry.status_code == 200
+        assert retry.json() == expected
+        assert (await restarted.get(url, headers=AUTH)).json() == saved.json()
+    connect = sqlite3.connect if isinstance(storage, Path) else psycopg.connect
+    with connect(storage) as db:
+        assert db.execute(
+            "SELECT project_id, request_id, version, content_sha256, content "
+            "FROM http_api_publications"
+        ).fetchall() == [("p1", "status", str(version), submission["content_sha256"], b"")]
+
+
+async def test_publish_rejects_missing_invalid_and_unauthorized_versions(storage):
+    url = f"{ASSET}/1"
+    publication = f"{url}/publication"
+
+    async def unread_body():
+        pytest.fail("unauthorized publication read the request body")
+        yield b"{}"
+
+    async with client() as api:
+        saved = await api.put(url, headers=AUTH, json=DRAFT)
+        assert saved.status_code == 200
+        submission = {"content_sha256": saved.json()["content_sha256"]}
+        for headers, status in (
+            ({}, 401),
+            ({"Authorization": f"Bearer {VIEWER}"}, 403),
+            (OTHER_AUTH, 403),
+        ):
+            reply = await api.put(
+                publication,
+                headers={**headers, "Content-Type": "application/json"},
+                content=unread_body(),
+            )
+            assert reply.status_code == status
+
+        for path, headers in (
+            (f"{ASSET}/2/publication", AUTH),
+            (publication.replace("/status/", "/missing/"), AUTH),
+            (publication.replace("/p1/", "/p2/"), OTHER_AUTH),
+        ):
+            reply = await api.put(path, headers=headers, json=submission)
+            assert reply.status_code == 404
+            assert reply.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_VERSION_NOT_FOUND"}}
+
+        for invalid in ({}, {"content_sha256": "private-marker"}, {**submission, "draft": DRAFT}):
+            reply = await api.put(publication, headers=AUTH, json=invalid)
+            assert reply.status_code == 422
+            assert reply.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_PUBLICATION_INVALID"}}
+        denied = await api.put(publication, headers=AUTH, json={"content_sha256": "0" * 64})
+        assert denied.status_code == 409
+        connect = sqlite3.connect if isinstance(storage, Path) else psycopg.connect
+        with connect(storage) as db:
+            assert db.execute("SELECT COUNT(*) FROM http_api_publications").fetchone() == (0,)
+        assert (await api.put(publication, headers=AUTH, json=submission)).status_code == 200

@@ -9,7 +9,7 @@ import psycopg
 from pts_platform.version_storage import VersionKey, VersionRow, VersionRows
 
 from .draft import DraftError, HttpRequestDraft, validate_http_request_draft_edit
-from .models import Contract, Digest, Positive, canonical, strict_json
+from .models import ID, Contract, Digest, Positive, canonical, strict_json
 
 
 class HttpDraftVersion(Contract):
@@ -19,13 +19,25 @@ class HttpDraftVersion(Contract):
     draft: HttpRequestDraft
 
 
+class HttpDraftPublication(Contract):
+    content_sha256: Digest
+
+
+class HttpPublishedVersion(HttpDraftPublication):
+    project_id: ID
+    request_id: ID
+    version: Positive
+    status: Literal["published"] = "published"
+
+
 class HttpDraftVersionError(ValueError):
     """Input-independent errors from the saved draft store."""
 
 
 class HttpDraftVersionStore:
-    def __init__(self, rows: VersionRows):
+    def __init__(self, rows: VersionRows, publications: VersionRows):
         self._rows = rows
+        self._publications = publications
 
     def save(
         self, project_id: str, request_id: str, version: int, draft: HttpRequestDraft
@@ -57,6 +69,29 @@ class HttpDraftVersionStore:
         if row is None:
             raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_VERSION_NOT_FOUND")
         return self._decode(key, version, row)
+
+    def publish(
+        self, project_id: str, request_id: str, version: int, content_sha256: str
+    ) -> HttpPublishedVersion:
+        saved = self.read(project_id, request_id, version)
+        if saved.content_sha256 != content_sha256:
+            raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_REF_MISMATCH")
+
+        key = (project_id, request_id, str(version))
+        # Publish the digest only. The immutable draft row owns the content.
+        marker = (saved.content_sha256, b"")
+        try:
+            existing = self._publications.insert(key, marker)
+        except (psycopg.Error, sqlite3.Error):
+            raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_STORAGE_UNAVAILABLE") from None
+        if existing is not None and existing != marker:
+            raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_VERSION_CORRUPT")
+        return HttpPublishedVersion(
+            project_id=project_id,
+            request_id=request_id,
+            version=version,
+            content_sha256=saved.content_sha256,
+        )
 
     @staticmethod
     def _decode(key: VersionKey, version: int, row: VersionRow) -> HttpDraftVersion:
