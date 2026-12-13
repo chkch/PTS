@@ -2091,3 +2091,215 @@ def test_formal_runner_mtls_and_loopback(scheduler_db, tmp_path, formal_runner_b
         target.server_close()
         thread.join(timeout=2)
         server.stop(0).wait(timeout=3)
+
+
+@pytest.mark.parametrize(
+    ("case", "code"),
+    [
+        ("delivery", None),
+        ("legacy_formal_delivery", None),
+        ("legacy", "DEADLINE_EXCEEDED"),
+        ("formal_only", "DEADLINE_EXCEEDED"),
+        ("published_only", "DEADLINE_EXCEEDED"),
+        ("unknown_capability", "DEADLINE_EXCEEDED"),
+        ("disabled", "DEADLINE_EXCEEDED"),
+        ("outside_test_nodes", "DEADLINE_EXCEEDED"),
+        ("different_test_node", "DEADLINE_EXCEEDED"),
+        ("peer", "DEADLINE_EXCEEDED"),
+        ("unmapped", "UNAUTHENTICATED"),
+        ("unregistered", "FAILED_PRECONDITION"),
+        ("expired", "DEADLINE_EXCEEDED"),
+        ("stopping", "DEADLINE_EXCEEDED"),
+        ("role_revoked", "PERMISSION_DENIED"),
+        ("approval_revoked", "PERMISSION_DENIED"),
+        ("wrong_origin", "PERMISSION_DENIED"),
+        ("different_version_approved", "PERMISSION_DENIED"),
+        ("tampered_digest", "FAILED_PRECONDITION"),
+        ("tampered_snapshot", "FAILED_PRECONDITION"),
+        ("tampered_publication", "FAILED_PRECONDITION"),
+    ],
+)
+def test_published_snapshot_mtls_delivery(
+    scheduler_db, published_reservation, tmp_path, case, code
+):
+    import ssl
+    from queue import Queue
+
+    import grpc
+    from google.protobuf.empty_pb2 import Empty
+    from pts_platform.runner_gateway import create_server
+    from pts_platform.runner_proto import runner_pb2 as wire
+    from pts_platform.runner_proto.runner_pb2_grpc import RunnerGatewayStub
+    from runner_deployment import eventually
+    from runner_tls import certificates
+
+    dsn = scheduler_db
+    drafts, draft, selection, plan, membership, store = published_reservation
+    ca, root, pairs = certificates(tmp_path)
+    with psycopg.connect(dsn) as db:
+        db.execute("INSERT INTO runner_nodes VALUES ('peer', 'h', 10, 10, 10, 10, 10, 2)")
+    for node in ("n", "peer"):
+        if node != "n" or case != "unregistered":
+            store.register_runner(
+                RunnerRegistration(node_id=node, node_name=node, agent_version="1")
+            )
+    if case == "legacy_formal_delivery":
+        submission, approval = formal_submission(dsn)
+        membership.replace_execution_approvals("p1", (approval,))
+    else:
+        submission = DatasetExecutionAdmissionRequest.model_validate(selection)
+    lease = reserve_formal(dsn, store, submission).lease
+    assert store.deliver_runner_command() == "delivered"
+    if case == "delivery":
+        (staged,) = store.list_staged_plan_commands("n", include_published=True)
+
+    saved = drafts.save("p1", "orders", 2, draft)
+    drafts.publish("p1", "orders", 2, saved.content_sha256)
+    if case == "role_revoked":
+        membership.change("p1", "admin", "qa", "operator", None)
+    if case == "approval_revoked":
+        membership.replace_execution_approvals("p1", ())
+    if case in {"wrong_origin", "different_version_approved"}:
+        next_snapshot = drafts.snapshot_published("p1", "orders", 2, saved.content_sha256)
+        next_plan = {**plan, "snapshot": next_snapshot.model_dump(mode="json")}
+        membership.replace_execution_approvals(
+            "p1",
+            (
+                ExecutionApproval(
+                    project_id="p1",
+                    environment="SIT",
+                    plan_sha256=checksum(plan if case == "wrong_origin" else next_plan),
+                    target_origins=(
+                        "https://elsewhere.example"
+                        if case == "wrong_origin"
+                        else "https://shop.example",
+                    ),
+                ),
+            ),
+        )
+    with psycopg.connect(dsn) as db:
+        if case == "expired":
+            db.execute("UPDATE resource_leases SET expires_at = clock_timestamp()")
+        if case == "stopping":
+            db.execute("UPDATE resource_leases SET stop_requested = true")
+        if case == "tampered_digest":
+            db.execute("UPDATE dataset_execution_plans SET plan_sha256 = %s", ("0" * 64,))
+        if case == "tampered_snapshot":
+            db.execute(
+                "UPDATE dataset_execution_plans "
+                "SET plan = jsonb_set(plan, '{snapshot,digest}', %s)",
+                (Jsonb("0" * 64),),
+            )
+        if case == "tampered_publication":
+            db.execute(
+                "UPDATE dataset_execution_plans "
+                "SET plan = jsonb_set(plan, '{snapshot,payload,publication,version}', '2')"
+            )
+
+    options = {}
+    if case != "outside_test_nodes":
+        options["published_snapshot_test_nodes"] = (
+            {"peer"} if case == "different_test_node" else {"n", "peer"}
+        )
+    server, port = create_server(
+        store,
+        "127.0.0.1:0",
+        server_key=pairs["server"][0],
+        server_chain=pairs["server"][1],
+        runner_ca=ca,
+        certificate_nodes={
+            hashlib.sha256(ssl.PEM_cert_to_DER_cert(pairs[cert][1].decode())).hexdigest(): node
+            for cert, node in (("n1", "n"), ("n2", "peer"))
+        },
+        formal_enabled=case != "disabled",
+        **options,
+    )
+    server.start()
+    cert = {"peer": "n2", "unmapped": "unknown"}.get(case, "n1")
+    formal = wire.RUNNER_CAPABILITY_FORMAL_PLAN_V1
+    published = wire.RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1
+    assert published == 4
+    capabilities = {
+        "legacy": [],
+        "formal_only": [formal],
+        "legacy_formal_delivery": [formal],
+        "published_only": [published],
+        "unknown_capability": [formal, 127],
+    }.get(case, [formal, published])
+    ready = wire.RunnerEvent(ready=Empty(), capabilities=capabilities)
+    try:
+        with grpc.secure_channel(
+            f"localhost:{port}", grpc.ssl_channel_credentials(root, *pairs[cert])
+        ) as channel:
+            stub = RunnerGatewayStub(channel)
+            grpc.channel_ready_future(channel).result(timeout=3)
+            if code is not None:
+                stream = stub.Connect(
+                    iter([ready]), timeout=0.5 if code == "DEADLINE_EXCEEDED" else 3
+                )
+                with pytest.raises(grpc.RpcError) as rejected:
+                    next(stream)
+                assert rejected.value.code() == grpc.StatusCode[code]
+                return
+
+            first = stub.Connect(iter([ready]), timeout=3)
+            command = next(first)
+            first.cancel()
+            request = wire.AuthorizeConnectionRequest(
+                command_id=command.command_id,
+                fencing_token=command.lease.fencing_token,
+                plan_sha256=command.formal_plan.plan_sha256,
+            )
+            if case == "legacy_formal_delivery":
+                assert command.formal_plan.plan_sha256 == approval.plan_sha256
+                assert json.loads(
+                    command.formal_plan.snapshot_json
+                ) == submission.plan.snapshot.model_dump(mode="json")
+                stub.AuthorizeConnection(request, timeout=3)
+                return
+
+            assert command.notice_type == wire.LEASE_NOTICE_TYPE_RESERVED
+            assert command.command_id == staged.command_id
+            assert command.lease.fencing_token == lease.fencing_token
+            assert command.lease.key.project_id == "p1"
+            assert command.formal_plan.target_origin == "https://shop.example"
+            assert command.formal_plan.plan_sha256 == checksum(plan)
+            assert json.loads(command.formal_plan.snapshot_json) == plan["snapshot"]
+            assert command.dataset_input.ref == wire.DatasetReference(
+                **staged.dataset_input.allocation.dataset_ref.model_dump()
+            )
+            assert command.dataset_input.start_row == staged.dataset_input.allocation.start_row
+            assert command.dataset_input.end_row == staged.dataset_input.allocation.end_row
+            assert command.dataset_input.read_policy.mode == staged.dataset_input.read_policy.mode
+            assert command.dataset_input.read_policy.order == staged.dataset_input.read_policy.order
+            assert (
+                command.dataset_input.read_policy.exhaustion
+                == staged.dataset_input.read_policy.exhaustion
+            )
+            with pytest.raises(grpc.RpcError) as rejected:
+                stub.AuthorizeConnection(request, timeout=3)
+            assert rejected.value.code() == grpc.StatusCode.NOT_FOUND
+
+            wrong_receipt = wire.RunnerEvent(ack_command_id=command.command_id + 1)
+            wrong_ack_stream = stub.Connect(iter([ready, wrong_receipt]), timeout=3)
+            assert next(wrong_ack_stream) == command
+            with pytest.raises(grpc.RpcError) as rejected:
+                next(wrong_ack_stream)
+            assert rejected.value.details() == "RUNNER_COMMAND_ACK_MISMATCH"
+
+            events = Queue()
+            events.put(ready)
+            replay = stub.Connect(iter(events.get, None), timeout=3)
+            try:
+                assert next(replay) == command
+                events.put(wire.RunnerEvent(ack_command_id=command.command_id))
+                eventually(
+                    "published delivery ACK",
+                    lambda: not store.list_staged_plan_commands("n", include_published=True),
+                )
+                assert store.reconcile_runner("n")[0].fencing_token == lease.fencing_token
+            finally:
+                events.put(None)
+                replay.cancel()
+    finally:
+        server.stop(0).wait()
