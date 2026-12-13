@@ -87,6 +87,8 @@
 
 - B02 草稿资产由 #59 合入 `main`。项目内按请求标识与固定版本保存和读取，支持 SQLite 与 PostgreSQL，同键异内容返回冲突，敏感头仅保留固定版本引用。[草稿资产保存与固定版本读取](../specs/b02-http-draft-assets/spec.md)
 
+- B02 固定 HTTP API 版本发布由 #60 合入 `main`（`9685587`）。按项目、请求标识、版本与摘要发布不可变引用。[发布契约](../specs/b02-http-asset-publication/spec.md)
+
 ## 验证结果
 
 - 核对 #54 main 的 Linux/macOS 两组冒烟门槛及每平台 16 条用例结果，读回保存文件并验证 SHA-256 和仓库引用。#50 和 #53 的等效冒烟归档已跳过。[发布证据](../poc/foundation-49040617555.md)
@@ -178,11 +180,13 @@
 
 - B02 固定 API 版本发布的 3 项 SQLite 入口契约先因路由缺失返回 404。实现后 SQLite 与 PostgreSQL 17.12 的草稿和发布入口回归共 14 项通过，覆盖授权、缺失与损坏、摘要不匹配、并发与跨实例精确重试、旧引用保留及无目标连接。[发布契约](../specs/b02-http-asset-publication/spec.md)
 
+- B02 已发布引用的只读解析。新增的 6 项 SQLite 入口契约在实现前因 GET 尚未注册返回 405。实现后通过实际控制面工厂运行 SQLite 和 PostgreSQL 17.12 的草稿、发布及解析回归，25 项通过，PostgreSQL 的孤立发布记录用例因外键约束跳过。覆盖未发布、跨项目、摘要不匹配、记录损坏、跨实例及保存更新草稿后仍解析原发布引用，探针未发现解析触发 DNS 或目标连接。默认 Python 回归 601 项通过、121 项跳过，Ruff 和 Python 构建通过。[只读解析契约](../specs/b02-http-asset-publication/spec.md#已发布引用的只读解析)
+
 ## 待办
 
 - Foundation 49040617555 的原 ZIP 核验因 Cloud 下载代理返回 403 阻塞，最早于 2026-12-19 23:33:08 UTC 到期。现有持久结果来自 CI 作业，整体验收沿用追踪矩阵状态。[发布证据](../poc/foundation-49040617555.md#原-zip-来源)
 
-- FR02 固定 API 版本发布随对应 PR 合入后可用。使用 PostgreSQL 的控制面须先升级到 `0014_http_api_publications`。运行待接入。P02 的实际 UI、团队 60 秒配置及端到端请求与断言验收保留 `NOT_RUN`。
+- FR02 的只读解析随本轮 PR 合入后可用。PostgreSQL 控制面沿用 `0014_http_api_publications`。后续运行须消费固定发布资产。P02 的实际 UI、团队 60 秒配置及端到端请求与断言验收保留 `NOT_RUN`。
 
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
 - P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，升级到 `0012_formal_runner_receipts`，配置共享成员目录、PostgreSQL 审批、节点专用执行目录与可信 IP/端口表，同时部署支持租约停流标志的 Gateway 和 Go Runner。
@@ -190,6 +194,6 @@
 
 ## 下一轮入口
 
-固定 API 版本发布合入并复核主干 CI 后，本轮结束。B02 后继切片等待另行授权。[发布契约](../specs/b02-http-asset-publication/spec.md)
+下一项 B02 从 `http_spec/assets.py::HttpDraftVersionStore.resolve_published` 的校验路径接入 `http_spec/resolver.py::resolve_http`。复用解析时已校验的草稿，构建绑定发布引用的 S002 快照，测试新草稿存在时旧引用生成的快照保持稳定，并以 `control_plane.py::dataset_execution_admission` 为后续运行接入边界。[只读解析契约](../specs/b02-http-asset-publication/spec.md#已发布引用的只读解析)
 
 指定非生产部署及授权目标确认后，在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据。按清单填写脱敏代号，用 `python3 scripts/runner-evidence-preflight.py <清单.json>` 预检，再复核证据并推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 整栈验收。[跨主机脱敏清单与离线预检](../specs/p15-p16-offline-evidence/spec.md) · [验收追踪](V1.2-traceability.md)

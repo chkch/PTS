@@ -62,10 +62,7 @@ class HttpDraftVersionStore:
 
     def read(self, project_id: str, request_id: str, version: int) -> HttpDraftVersion:
         key = (project_id, request_id, str(version))
-        try:
-            row = self._rows.select(key)
-        except (psycopg.Error, sqlite3.Error):
-            raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_STORAGE_UNAVAILABLE") from None
+        row = self._select(self._rows, key)
         if row is None:
             raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_VERSION_NOT_FOUND")
         return self._decode(key, version, row)
@@ -92,6 +89,35 @@ class HttpDraftVersionStore:
             version=version,
             content_sha256=saved.content_sha256,
         )
+
+    def resolve_published(
+        self, project_id: str, request_id: str, version: int, content_sha256: str
+    ) -> HttpPublishedVersion:
+        key = (project_id, request_id, str(version))
+        marker = self._select(self._publications, key)
+        if marker is None:
+            raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_PUBLICATION_NOT_FOUND")
+        row = self._select(self._rows, key)
+        if row is None:
+            raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_VERSION_CORRUPT")
+        saved = self._decode(key, version, row)
+        if marker != (saved.content_sha256, b""):
+            raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_VERSION_CORRUPT")
+        if saved.content_sha256 != content_sha256:
+            raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_REF_MISMATCH")
+        return HttpPublishedVersion(
+            project_id=project_id,
+            request_id=request_id,
+            version=version,
+            content_sha256=content_sha256,
+        )
+
+    @staticmethod
+    def _select(rows: VersionRows, key: VersionKey) -> VersionRow | None:
+        try:
+            return rows.select(key)
+        except (psycopg.Error, sqlite3.Error):
+            raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_STORAGE_UNAVAILABLE") from None
 
     @staticmethod
     def _decode(key: VersionKey, version: int, row: VersionRow) -> HttpDraftVersion:

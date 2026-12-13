@@ -72,6 +72,8 @@ _DRAFT_VERSION = re.compile(r"[1-9][0-9]{0,127}")
 _DRAFT_ASSET_ID = TypeAdapter(ID)
 _DRAFT_VERSION_ERRORS = {
     "HTTP_REQUEST_DRAFT_INVALID": 422,
+    "HTTP_REQUEST_DRAFT_PUBLICATION_INVALID": 422,
+    "HTTP_REQUEST_DRAFT_PUBLICATION_NOT_FOUND": 404,
     "HTTP_REQUEST_DRAFT_VERSION_NOT_FOUND": 404,
     "HTTP_REQUEST_DRAFT_VERSION_CONFLICT": 409,
     "HTTP_REQUEST_DRAFT_REF_MISMATCH": 409,
@@ -377,6 +379,7 @@ def create_control_plane(
 
     if draft_versions is not None:
         draft_version_path = "/api/v1/projects/{project_id}/apis/{request_id}/versions/{version}"
+        publication_path = f"{draft_version_path}/publication"
 
         @app.exception_handler(HttpDraftVersionError)
         async def draft_version_error(
@@ -421,7 +424,7 @@ def create_control_plane(
             return saved
 
         @app.put(
-            f"{draft_version_path}/publication",
+            publication_path,
             openapi_extra={
                 "requestBody": {
                     "required": True,
@@ -445,6 +448,35 @@ def create_control_plane(
             )
             response.headers["Cache-Control"] = "no-store"
             return reference
+
+        @app.get(
+            publication_path,
+            openapi_extra={
+                "parameters": [
+                    {
+                        "name": "content_sha256",
+                        "in": "query",
+                        "required": True,
+                        "schema": HttpDraftPublication.model_json_schema()["properties"][
+                            "content_sha256"
+                        ],
+                    }
+                ]
+            },
+        )
+        async def resolve_http_publication(
+            request: Request, response: Response, key: DraftVersionKey
+        ) -> HttpPublishedVersion:
+            try:
+                (checksum,) = request.query_params.getlist("content_sha256")
+                reference = HttpDraftPublication(content_sha256=checksum)
+            except ValueError:
+                raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_PUBLICATION_INVALID") from None
+            resolved = await run_in_threadpool(
+                draft_versions.resolve_published, *key, reference.content_sha256
+            )
+            response.headers["Cache-Control"] = "no-store"
+            return resolved
 
     @app.post(
         "/api/v1/projects/{project_id}/http-request-debug",

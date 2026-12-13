@@ -367,3 +367,106 @@ async def test_publish_rejects_missing_invalid_and_unauthorized_versions(storage
         with connect(storage) as db:
             assert db.execute("SELECT COUNT(*) FROM http_api_publications").fetchone() == (0,)
         assert (await api.put(publication, headers=AUTH, json=submission)).status_code == 200
+
+
+async def test_resolve_published_version_across_instances(storage, monkeypatch):
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("resolution attempted a target connection")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unexpected_connection)
+    monkeypatch.setattr(socket.socket, "connect", unexpected_connection)
+    version = 10**30
+    url = f"{ASSET}/{version}"
+    publication = f"{url}/publication"
+    changed = {**DRAFT, "spec": {**DRAFT["spec"], "path": "/new"}}
+    async with client() as first:
+        saved = await first.put(url, headers=AUTH, json=DRAFT)
+        assert saved.is_success
+        digest = {"content_sha256": saved.json()["content_sha256"]}
+        published = await first.put(publication, headers=AUTH, json=digest)
+        assert published.is_success
+        newer = await first.put(f"{ASSET}/{version + 1}", headers=AUTH, json=changed)
+        assert newer.is_success
+        assert newer.json()["content_sha256"] != digest["content_sha256"]
+
+    async with client() as restarted:
+        result = await restarted.get(publication, headers=AUTH, params=digest)
+        assert result.status_code == 200
+        assert result.headers["cache-control"] == "no-store"
+        assert result.json() == published.json()
+        assert (await restarted.get(url, headers=AUTH)).json() == saved.json()
+
+        wrong = await restarted.get(
+            publication, headers=AUTH, params={"content_sha256": newer.json()["content_sha256"]}
+        )
+        assert wrong.status_code == 409
+        assert wrong.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_REF_MISMATCH"}}
+
+
+async def test_resolve_requires_project_permission_valid_digest_and_publication(storage):
+    url = f"{ASSET}/1"
+    publication = f"{url}/publication"
+    other_url = url.replace("/p1/", "/p2/")
+    async with client() as api:
+        saved = await api.put(url, headers=AUTH, json=DRAFT)
+        assert saved.is_success
+        digest = {"content_sha256": saved.json()["content_sha256"]}
+        missing = await api.get(publication, headers=AUTH, params=digest)
+        assert missing.status_code == 404
+        assert missing.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_PUBLICATION_NOT_FOUND"}}
+        connect = sqlite3.connect if isinstance(storage, Path) else psycopg.connect
+        with connect(storage) as db:
+            assert db.execute("SELECT COUNT(*) FROM http_api_publications").fetchone() == (0,)
+        assert (await api.put(publication, headers=AUTH, json=digest)).is_success
+
+        for headers, status in (
+            ({}, 401),
+            ({"Authorization": f"Bearer {VIEWER}"}, 403),
+            (OTHER_AUTH, 403),
+        ):
+            response = await api.get(publication, headers=headers)
+            assert response.status_code == status
+
+        other_draft = {**DRAFT, "spec": {**DRAFT["spec"], "project_id": "p2"}}
+        other = await api.put(other_url, headers=OTHER_AUTH, json=other_draft)
+        assert other.is_success
+        response = await api.get(f"{other_url}/publication", headers=OTHER_AUTH, params=digest)
+        assert response.status_code == 404
+        assert response.json() == missing.json()
+
+        for params in ({}, {"content_sha256": "private-marker"}, list(digest.items()) * 2):
+            response = await api.get(publication, headers=AUTH, params=params)
+            assert response.status_code == 422
+            assert response.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_PUBLICATION_INVALID"}}
+
+        invalid_version = await api.get(f"{ASSET}/01/publication", headers=AUTH, params=digest)
+        assert invalid_version.status_code == 422
+        assert invalid_version.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_INVALID"}}
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    [
+        "UPDATE http_api_publications SET content = 'synthetic-private-marker'",
+        f"UPDATE http_api_publications SET content_sha256 = '{'0' * 64}'",
+        "UPDATE http_draft_versions SET content = 'synthetic-private-marker'",
+        "DELETE FROM http_draft_versions",
+    ],
+    ids=["marker-content", "marker-digest", "draft-content", "missing-draft"],
+)
+async def test_resolve_rejects_corrupt_published_versions(storage, corruption):
+    if corruption == "DELETE FROM http_draft_versions" and not isinstance(storage, Path):
+        pytest.skip("PostgreSQL prevents orphan publications with a foreign key")
+    url = f"{ASSET}/1"
+    publication = f"{url}/publication"
+    async with client() as api:
+        saved = await api.put(url, headers=AUTH, json=DRAFT)
+        assert saved.is_success
+        digest = {"content_sha256": saved.json()["content_sha256"]}
+        assert (await api.put(publication, headers=AUTH, json=digest)).is_success
+        connect = sqlite3.connect if isinstance(storage, Path) else psycopg.connect
+        with connect(storage) as db:
+            db.execute(corruption)
+        result = await api.get(publication, headers=AUTH, params=digest)
+        assert result.status_code == 500
+        assert result.json() == {"detail": {"code": "HTTP_REQUEST_DRAFT_VERSION_CORRUPT"}}
