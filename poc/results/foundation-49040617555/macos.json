@@ -1,0 +1,146 @@
+{
+  "source": "GitHub Actions engine job outcome lines",
+  "job_id": 150845872654,
+  "artifact_id": 16644982375,
+  "runner": "macos-latest",
+  "engine_smoke": [
+    {
+      "time": "2026-12-12T23:33:22.4280910Z",
+      "engine": "k6",
+      "scenario": "success",
+      "status": "COMPLETED",
+      "mock": {
+        "received": 3,
+        "completed": 3,
+        "failed": 0
+      }
+    },
+    {
+      "time": "2026-12-12T23:33:22.9663070Z",
+      "engine": "k6",
+      "scenario": "http_failure",
+      "status": "FAILED",
+      "mock": {
+        "received": 3,
+        "completed": 3,
+        "failed": 3
+      }
+    },
+    {
+      "time": "2026-12-12T23:33:27.4654580Z",
+      "engine": "k6",
+      "scenario": "timeout",
+      "status": "TIMED_OUT",
+      "mock": {
+        "received": 4,
+        "completed": 3,
+        "failed": 0
+      }
+    },
+    {
+      "time": "2026-12-12T23:33:27.9957440Z",
+      "engine": "k6",
+      "scenario": "cancel",
+      "status": "CANCELED",
+      "mock": {
+        "received": 1,
+        "completed": 0,
+        "failed": 0
+      }
+    },
+    {
+      "time": "2026-12-12T23:33:30.5384920Z",
+      "engine": "locust",
+      "scenario": "success",
+      "status": "COMPLETED",
+      "mock": {
+        "received": 3,
+        "completed": 3,
+        "failed": 0
+      }
+    },
+    {
+      "time": "2026-12-12T23:33:31.7617740Z",
+      "engine": "locust",
+      "scenario": "http_failure",
+      "status": "FAILED",
+      "mock": {
+        "received": 3,
+        "completed": 3,
+        "failed": 3
+      }
+    },
+    {
+      "time": "2026-12-12T23:33:37.0559710Z",
+      "engine": "locust",
+      "scenario": "timeout",
+      "status": "TIMED_OUT",
+      "mock": {
+        "received": 4,
+        "completed": 3,
+        "failed": 0
+      }
+    },
+    {
+      "time": "2026-12-12T23:33:38.8282620Z",
+      "engine": "locust",
+      "scenario": "cancel",
+      "status": "CANCELED",
+      "mock": {
+        "received": 1,
+        "completed": 0,
+        "failed": 0
+      }
+    }
+  ],
+  "engine_snapshot_smoke": [
+    {
+      "time": "2026-12-12T23:34:15.5255060Z",
+      "engine": "k6",
+      "scenario": "success",
+      "status": "COMPLETED"
+    },
+    {
+      "time": "2026-12-12T23:34:16.0979090Z",
+      "engine": "k6",
+      "scenario": "assertion_failure",
+      "status": "FAILED"
+    },
+    {
+      "time": "2026-12-12T23:34:16.6651370Z",
+      "engine": "k6",
+      "scenario": "numeric_equal",
+      "status": "COMPLETED"
+    },
+    {
+      "time": "2026-12-12T23:34:17.2380220Z",
+      "engine": "k6",
+      "scenario": "type_mismatch",
+      "status": "FAILED"
+    },
+    {
+      "time": "2026-12-12T23:34:18.4863940Z",
+      "engine": "locust",
+      "scenario": "success",
+      "status": "COMPLETED"
+    },
+    {
+      "time": "2026-12-12T23:34:19.7501320Z",
+      "engine": "locust",
+      "scenario": "assertion_failure",
+      "status": "FAILED"
+    },
+    {
+      "time": "2026-12-12T23:34:21.0448380Z",
+      "engine": "locust",
+      "scenario": "numeric_equal",
+      "status": "COMPLETED"
+    },
+    {
+      "time": "2026-12-12T23:34:22.4065440Z",
+      "engine": "locust",
+      "scenario": "type_mismatch",
+      "status": "FAILED"
+    }
+  ]
+}
