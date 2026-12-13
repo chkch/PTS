@@ -29,6 +29,7 @@ from pts_platform.http_spec.assets import (
     HttpDraftVersionError,
     HttpDraftVersionStore,
     HttpPublishedVersion,
+    PublishedSnapshot,
 )
 from pts_platform.http_spec.debug import (
     HttpDebugError,
@@ -449,34 +450,43 @@ def create_control_plane(
             response.headers["Cache-Control"] = "no-store"
             return reference
 
-        @app.get(
-            publication_path,
-            openapi_extra={
-                "parameters": [
-                    {
-                        "name": "content_sha256",
-                        "in": "query",
-                        "required": True,
-                        "schema": HttpDraftPublication.model_json_schema()["properties"][
-                            "content_sha256"
-                        ],
-                    }
-                ]
-            },
-        )
-        async def resolve_http_publication(
-            request: Request, response: Response, key: DraftVersionKey
-        ) -> HttpPublishedVersion:
+        publication_query = {
+            "parameters": [
+                {
+                    "name": "content_sha256",
+                    "in": "query",
+                    "required": True,
+                    "schema": HttpDraftPublication.model_json_schema()["properties"][
+                        "content_sha256"
+                    ],
+                }
+            ]
+        }
+
+        def publication_checksum(request: Request) -> str:
             try:
                 (checksum,) = request.query_params.getlist("content_sha256")
-                reference = HttpDraftPublication(content_sha256=checksum)
+                return HttpDraftPublication(content_sha256=checksum).content_sha256
             except ValueError:
                 raise HttpDraftVersionError("HTTP_REQUEST_DRAFT_PUBLICATION_INVALID") from None
-            resolved = await run_in_threadpool(
-                draft_versions.resolve_published, *key, reference.content_sha256
-            )
+
+        PublicationChecksum = Annotated[str, Depends(publication_checksum)]
+
+        @app.get(publication_path, openapi_extra=publication_query)
+        async def resolve_http_publication(
+            response: Response, key: DraftVersionKey, checksum: PublicationChecksum
+        ) -> HttpPublishedVersion:
+            resolved = await run_in_threadpool(draft_versions.resolve_published, *key, checksum)
             response.headers["Cache-Control"] = "no-store"
             return resolved
+
+        @app.get(f"{publication_path}/snapshot", openapi_extra=publication_query)
+        async def snapshot_http_publication(
+            response: Response, key: DraftVersionKey, checksum: PublicationChecksum
+        ) -> PublishedSnapshot:
+            snapshot = await run_in_threadpool(draft_versions.snapshot_published, *key, checksum)
+            response.headers["Cache-Control"] = "no-store"
+            return snapshot
 
     @app.post(
         "/api/v1/projects/{project_id}/http-request-debug",
