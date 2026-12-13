@@ -31,6 +31,7 @@ from pts_platform.http_spec.assets import (
     HttpPublishedVersion,
     PublishedSnapshot,
 )
+from pts_platform.http_spec.browser import http_debug_browser
 from pts_platform.http_spec.debug import (
     HttpDebugError,
     HttpDebugFixture,
@@ -212,6 +213,8 @@ def create_control_plane(
         return approved_targets.get(key) == authorization.target_origins
 
     app = FastAPI(title="PTS Control Plane")
+    if fixtures_by_project:
+        app.include_router(http_debug_browser)
 
     @app.exception_handler(HttpDraftVersionError)
     async def draft_version_error(_request: Request, exc: HttpDraftVersionError) -> JSONResponse:
