@@ -75,3 +75,9 @@ PTS_TEST_CHROMIUM=/absolute/path/to/chromium \
 成功响应只在该步骤声明了 `extract` 时解析正文。选择器沿用 `$.data.id` 形式，从 JSON 根对象逐层取字段，每段采用前述 ASCII 名称语法，区分大小写。选中的 JSON 值保留原类型。缺失字段、非对象中间节点或 `null` 均视为缺值，空字符串、`false` 和 `0` 保留原值。同名变量取最近一次成功提取。仅按下一步的 `variables` 映射，把值绑定至该步的参数名。准备结果包含固定发布快照和本次调用的临时参数。发布草稿当前只接受字面量请求，参数在此阶段保留于独立映射中。
 
 `stop_transaction` 遇到前序失败立即返回 `SERIAL_STEP_FAILED`。选择器不受支持、提取所需正文缺失或非法、字段缺值分别返回 `SERIAL_EXTRACT_SELECTOR_UNSUPPORTED`、`SERIAL_EXTRACT_BODY_INVALID`、`SERIAL_VARIABLE_MISSING`。错误均阻止本次前缀准备任何后续步骤，返回固定错误码。响应正文和准备参数不出现在对象 `repr` 中，也不写日志或持久化。入口仅做内存准备，供合成响应回归使用。FR05 保留 `IN_PROGRESS`，P05 实际串行业务及指定环境验收保留 `NOT_RUN`。
+
+## 离线请求查询参数绑定
+
+离线调用方通过 `prepare_serial_http_request(prepared, query_bindings=...)` 显式声明「步骤参数名 → 已发布 query 键名」。映射须覆盖本步全部参数，且每个目标须是固定请求中恰好出现一次的 query 键。键名区分大小写。拒绝未知或未映射的参数、重复目标、未发布的目标及有歧义的重复 query 键。映射仅能替换指定 query 的值。方法、路径、origin、Header、凭据、正文和运行配置均来自原快照。
+
+值沿用 S002 的标量转换与 query 编码。值中的模板样式文本按字面编码，对象、数组和 null 返回 `VARIABLE_TYPE`。无参数且省略或传入空映射时沿用原请求准备逻辑，固定快照字节与摘要保持原样。入口在内存中生成 `RuntimeRequest`，无签名回调、SecretRef 解析器或网络调用。错误只暴露固定码。

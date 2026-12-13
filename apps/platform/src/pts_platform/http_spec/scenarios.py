@@ -3,6 +3,7 @@
 import hashlib
 import re
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Annotated, Literal, Self
 
@@ -18,7 +19,7 @@ from .assets import (
     PublishedSnapshot,
 )
 from .models import ID, Contract, Digest, Positive, canonical, checksum, strict_json
-from .runtime import PreparationError
+from .runtime import PreparationError, RuntimeRequest, prepare_request
 
 
 class HttpScenarioDraftVersionError(ValueError):
@@ -136,6 +137,21 @@ class SerialHttpStepResponse:
 class PreparedSerialHttpStep:
     snapshot: PublishedSnapshot
     parameters: dict[str, JsonValue] = field(repr=False)
+
+
+def prepare_serial_http_request(
+    step: PreparedSerialHttpStep, *, query_bindings: Mapping[str, str] | None = None
+) -> RuntimeRequest:
+    """Map synthetic step parameters to fixed query values for offline preparation."""
+    bindings = {} if query_bindings is None else query_bindings
+    if (
+        bindings.keys() != step.parameters.keys()
+        or any(not isinstance(name, str) for name in bindings.values())
+        or len(set(bindings.values())) != len(bindings)
+    ):
+        raise PreparationError("SERIAL_QUERY_BINDINGS_INVALID")
+    query_values = {name: step.parameters[parameter] for parameter, name in bindings.items()}
+    return prepare_request(step.snapshot, {}, query_values=query_values)
 
 
 def _extract_value(value: JsonValue, selector: str) -> JsonValue:
