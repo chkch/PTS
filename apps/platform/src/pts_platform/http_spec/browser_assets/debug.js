@@ -2,9 +2,11 @@
 
 const importForm = document.getElementById("import-form");
 const draftForm = document.getElementById("draft-form");
+const publicationQueryForm = document.getElementById("publication-query-form");
 const debugForm = document.getElementById("debug-form");
 const importFields = document.getElementById("import-fields");
 const draftFields = document.getElementById("draft-fields");
+const publicationQueryFields = document.getElementById("publication-query-fields");
 const debugFields = document.getElementById("debug-fields");
 const project = document.getElementById("project");
 const credential = document.getElementById("credential");
@@ -15,6 +17,7 @@ const saveDraft = document.getElementById("save-draft");
 const publicationSelection = document.getElementById("publication-selection");
 const confirmPublication = document.getElementById("confirm-publication");
 const publishVersion = document.getElementById("publish-version");
+const publicationDigest = document.getElementById("publication-digest");
 const expected = document.getElementById("expected");
 const result = document.getElementById("result");
 
@@ -33,6 +36,12 @@ const messages = new Map([
   ["HTTP_DEBUG_TRANSPORT_FAILED", "无法从 Mock 收到响应。"],
 ]);
 
+const publicationQueryMessages = new Map([
+  ["HTTP_REQUEST_DRAFT_PUBLICATION_NOT_FOUND", "未找到该固定版本的发布引用。"],
+  ["HTTP_REQUEST_DRAFT_REF_MISMATCH", "发布内容摘要不匹配。请核对后重试。"],
+  ["HTTP_REQUEST_DRAFT_PUBLICATION_INVALID", "发布引用查询无效。请核对版本和摘要。"],
+]);
+
 let imported = null;
 let selectedPublication = null;
 let pending = null;
@@ -45,6 +54,7 @@ function show(message, outcome = "") {
 function updateControls() {
   importFields.disabled = pending !== null;
   draftFields.disabled = pending !== null;
+  publicationQueryFields.disabled = pending !== null;
   saveDraft.disabled = imported === null;
   confirmPublication.disabled = selectedPublication === null;
   publishVersion.disabled = selectedPublication === null || !confirmPublication.checked;
@@ -92,7 +102,22 @@ function draftEndpoint(id, pinnedVersion) {
   return `apis/${encodeURIComponent(id)}/versions/${pinnedVersion}`;
 }
 
-async function submit({endpoint, method = "POST", payload, onSuccess}) {
+function validPinnedVersion(pinnedVersion) {
+  if (!/^[1-9][0-9]{0,127}$/.test(pinnedVersion)) {
+    show("请输入有效的固定版本（无前导零的正整数）。", "failed");
+    return false;
+  }
+  return true;
+}
+
+function matchesPublishedReference(data, {projectId, requestId, pinnedVersion, digest}) {
+  // JSON numbers can round. The exact version used for the lookup and display is the path text.
+  return data.status === "published" && data.project_id === projectId
+      && data.request_id === requestId && data.version === Number(pinnedVersion)
+      && data.content_sha256 === digest;
+}
+
+async function submit({endpoint, method = "POST", payload, errorMessages, onSuccess}) {
   const operation = new AbortController();
   pending = operation;
   updateControls();
@@ -124,7 +149,8 @@ async function submit({endpoint, method = "POST", payload, onSuccess}) {
     if (response.ok) {
       onSuccess(data);
     } else {
-      show(messages.get(data.detail?.code) ?? "控制面拒绝了请求。", "failed");
+      const code = data.detail?.code;
+      show(errorMessages?.get(code) ?? messages.get(code) ?? "控制面拒绝了请求。", "failed");
     }
   } catch {
     if (pending === operation) {
@@ -146,6 +172,7 @@ importForm.addEventListener("input", () => {
 });
 
 debugForm.addEventListener("input", showImport);
+publicationDigest.addEventListener("input", showImport);
 version.addEventListener("input", () => {
   selectPublication(null);
   updateControls();
@@ -178,12 +205,9 @@ importForm.addEventListener("submit", (event) => {
 });
 
 function useDraftVersion(method) {
-  if (pending || (method === "PUT" && !imported) || !validContext()) {
-    return;
-  }
   const pinnedVersion = version.value;
-  if (!/^[1-9][0-9]{0,127}$/.test(pinnedVersion)) {
-    show("请输入有效的固定版本（无前导零的正整数）。", "failed");
+  if (pending || (method === "PUT" && !imported) || !validContext()
+      || !validPinnedVersion(pinnedVersion)) {
     return;
   }
   const projectId = project.value.trim();
@@ -227,9 +251,7 @@ publishVersion.addEventListener("click", () => {
     method: "PUT",
     payload: {content_sha256: selection.digest},
     onSuccess(data) {
-      if (data.status !== "published" || data.project_id !== selection.projectId
-          || data.request_id !== selection.requestId || data.version !== Number(selection.pinnedVersion)
-          || data.content_sha256 !== selection.digest) {
+      if (!matchesPublishedReference(data, selection)) {
         show("控制面返回的发布引用与所选草稿不一致。", "failed");
         return;
       }
@@ -243,6 +265,39 @@ saveDraft.addEventListener("click", () => useDraftVersion("PUT"));
 draftForm.addEventListener("submit", (event) => {
   event.preventDefault();
   useDraftVersion("GET");
+});
+
+publicationQueryForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const pinnedVersion = version.value;
+  if (pending || !validContext() || !validPinnedVersion(pinnedVersion)) {
+    return;
+  }
+  const digest = publicationDigest.value;
+  if (!/^[a-f0-9]{64}$/.test(digest)) {
+    show("请输入 64 位小写十六进制内容摘要。", "failed");
+    return;
+  }
+
+  const reference = {
+    projectId: project.value.trim(),
+    requestId: requestId.value,
+    pinnedVersion,
+    digest,
+  };
+  const path = draftEndpoint(reference.requestId, reference.pinnedVersion);
+  submit({
+    endpoint: `${path}/publication?content_sha256=${reference.digest}`,
+    method: "GET",
+    errorMessages: publicationQueryMessages,
+    onSuccess(data) {
+      if (!matchesPublishedReference(data, reference)) {
+        show("控制面返回的发布引用与查询条件不一致。", "failed");
+        return;
+      }
+      show(`已读取发布引用 · ${describeReference(reference)}`, "passed");
+    },
+  });
 });
 
 debugForm.addEventListener("submit", (event) => {
@@ -270,6 +325,7 @@ window.addEventListener("pagehide", () => {
   selectPublication(null);
   importForm.reset();
   draftForm.reset();
+  publicationQueryForm.reset();
   debugForm.reset();
   updateControls();
   showImport();
