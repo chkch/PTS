@@ -37,9 +37,15 @@ fieldset {
   border: 0;
 }
 
-#debug-form {
+#draft-form, #debug-form {
   border-top: 1px solid #cbd5e1;
   margin-top: 1.5rem;
+}
+
+.draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
 }
 
 input, textarea, button {
@@ -81,6 +87,7 @@ button:disabled {
   min-height: 1.5em;
   margin-bottom: 0;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 #result[data-outcome="passed"] {
