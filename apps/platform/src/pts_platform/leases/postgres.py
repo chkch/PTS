@@ -16,6 +16,11 @@ from pts_platform.datasets.models import Allocation, DatasetRef, ReadPolicy, Sha
 from pts_platform.execution_authorization import ExecutionAuthorization
 from pts_platform.http_spec.assets import HttpDraftVersionError, HttpDraftVersionStore
 from pts_platform.http_spec.models import checksum
+from pts_platform.http_spec.scenarios import (
+    HttpScenarioDraftVersionError,
+    HttpScenarioDraftVersionStore,
+    serial_execution_authorization,
+)
 from pts_platform.project_membership import (
     ExecutionDecision,
     PostgresProjectMembership,
@@ -48,7 +53,9 @@ from .plan import (
     PublishedDatasetExecutionAdmission,
     PublishedDatasetExecutionPlan,
     PublishedDatasetExecutionSelection,
+    SerialStepSelection,
     StagedDatasetCommand,
+    StagedSerialStepIdentity,
 )
 
 RECLAIM_BUFFER = timedelta(seconds=5)
@@ -439,6 +446,19 @@ def _bound_submission(
     return submission, auth
 
 
+def _require_command_deadline(conn: Connection[DictRow], row: DictRow) -> None:
+    now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+    if row["expires_at"] <= now:
+        raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
+
+
+def _serial_step_row(conn: Connection[DictRow], command_id: int) -> object:
+    row = conn.execute(
+        "SELECT identity FROM serial_step_identities WHERE command_id = %s", (command_id,)
+    ).fetchone()
+    return row["identity"] if row is not None else None
+
+
 def _stage_runner_command(
     conn: Connection[DictRow], event: OutboxEvent, *, formal: bool = False
 ) -> None:
@@ -732,44 +752,15 @@ class PostgresLeaseStore:
         allow_published: bool = False,
     ) -> StagedDatasetCommand:
         """Reauthorize a staged command under the caller's trusted node policy."""
-        if any(
-            type(value) is not int or not 1 <= value <= MAX_BIGINT
-            for value in (command_id, fencing_token)
-        ):
-            raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
         with self._connect() as conn:
-            project = conn.execute(
-                """
-                SELECT project_id FROM resource_leases WHERE fencing_token = %s AND node_id = %s
-                """,
-                (fencing_token, runner_id),
-            ).fetchone()
-            if project is None:
-                raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
-            project_id = project["project_id"]
-            PostgresProjectMembership.lock_project(conn, project_id)
-            conn.execute(
-                "SELECT 1 FROM resource_leases WHERE fencing_token = %s FOR UPDATE",
-                (fencing_token,),
-            ).fetchone()
-            rows = self._pending_commands(
+            row = self._locked_staged_plan(
                 conn,
                 runner_id,
-                1,
-                True,
-                False,
-                formal=True,
-                command_id=command_id,
-                published=None if allow_published and plan_sha256 is not None else False,
+                command_id,
+                fencing_token,
+                allow_published=allow_published and plan_sha256 is not None,
             )
-            if (
-                not rows
-                or rows[0]["fencing_token"] != fencing_token
-                or rows[0]["project_id"] != project_id
-                or rows[0]["plan"] is None
-            ):
-                raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
-            row = rows[0]
+            project_id = row["project_id"]
             decision: ExecutionDecision = "execution_plan_invalid"
             staged = None
             try:
@@ -800,13 +791,204 @@ class PostgresLeaseStore:
                 fencing_token,
             )
             if decision == "authorized":
-                now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
-                if row["expires_at"] <= now:
-                    raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
+                _require_command_deadline(conn, row)
         if decision != "authorized":
             raise LeaseError(decision.upper())
         assert staged is not None
         return staged
+
+    def _locked_staged_plan(
+        self,
+        conn: Connection[DictRow],
+        runner_id: str,
+        command_id: int,
+        fencing_token: int,
+        *,
+        allow_published: bool,
+        lock_command: bool = False,
+    ) -> DictRow:
+        if any(
+            type(value) is not int or not 1 <= value <= MAX_BIGINT
+            for value in (command_id, fencing_token)
+        ):
+            raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
+        project = conn.execute(
+            """
+            SELECT project_id FROM resource_leases WHERE fencing_token = %s AND node_id = %s
+            """,
+            (fencing_token, runner_id),
+        ).fetchone()
+        if project is None:
+            raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
+        project_id = project["project_id"]
+        PostgresProjectMembership.lock_project(conn, project_id)
+        conn.execute(
+            "SELECT 1 FROM resource_leases WHERE fencing_token = %s FOR UPDATE",
+            (fencing_token,),
+        ).fetchone()
+        if lock_command:
+            # Formal ACK updates the command independently of the lease row.
+            conn.execute(
+                """
+                SELECT 1 FROM runner_commands c JOIN outbox_events e USING (event_id)
+                WHERE c.event_id = %s AND c.node_id = %s AND e.fencing_token = %s
+                FOR UPDATE OF c
+                """,
+                (command_id, runner_id, fencing_token),
+            ).fetchone()
+        rows = self._pending_commands(
+            conn,
+            runner_id,
+            1,
+            True,
+            False,
+            formal=True,
+            command_id=command_id,
+            published=None if allow_published else False,
+        )
+        if (
+            not rows
+            or rows[0]["fencing_token"] != fencing_token
+            or rows[0]["project_id"] != project_id
+            or rows[0]["plan"] is None
+        ):
+            raise LeaseError("RUNNER_COMMAND_NOT_FOUND")
+        return rows[0]
+
+    def stage_serial_step_identity(
+        self,
+        runner_id: str,
+        command_id: int,
+        fencing_token: int,
+        *,
+        scenario_id: str,
+        version: int,
+        content_sha256: str,
+        snapshot_digest: str,
+        step_number: int,
+    ) -> StagedSerialStepIdentity:
+        """Bind metadata to an existing staged command using the fixed scenario store."""
+        try:
+            selection = SerialStepSelection(
+                scenario_id=scenario_id,
+                version=version,
+                content_sha256=content_sha256,
+                snapshot_digest=snapshot_digest,
+                step_number=step_number,
+            )
+        except ValueError:
+            raise LeaseError("EXECUTION_PLAN_INVALID") from None
+        with self._connect() as conn:
+            command = self._locked_staged_plan(
+                conn, runner_id, command_id, fencing_token, allow_published=True, lock_command=True
+            )
+            identity = self._serial_step_identity(conn, command, runner_id, selection)
+            data = identity.model_dump(mode="json")
+            inserted = conn.execute(
+                """
+                INSERT INTO serial_step_identities (command_id, identity) VALUES (%s, %s)
+                ON CONFLICT (command_id) DO NOTHING RETURNING command_id
+                """,
+                (command_id, Jsonb(data)),
+            ).fetchone()
+            if inserted is None:
+                stored = _serial_step_row(conn, command_id)
+                if stored != data:
+                    raise LeaseError("EXECUTION_PLAN_INVALID")
+            _require_command_deadline(conn, command)
+            return identity
+
+    def recheck_staged_serial_step(
+        self,
+        runner_id: str,
+        command_id: int,
+        fencing_token: int,
+        *,
+        plan_sha256: str,
+        step_number: int,
+        step_sha256: str,
+    ) -> StagedSerialStepIdentity:
+        """Read and verify persisted metadata for the exact requested step."""
+        with self._connect() as conn:
+            command = self._locked_staged_plan(
+                conn, runner_id, command_id, fencing_token, allow_published=True, lock_command=True
+            )
+            stored = _serial_step_row(conn, command_id)
+            try:
+                identity = StagedSerialStepIdentity.model_validate(stored)
+            except ValueError:
+                raise LeaseError("EXECUTION_PLAN_INVALID") from None
+            if (
+                type(step_number) is not int
+                or identity.step_number != step_number
+                or identity.step_sha256 != step_sha256
+                or identity.plan_sha256 != plan_sha256
+            ):
+                raise LeaseError("EXECUTION_PLAN_INVALID")
+            verified = self._serial_step_identity(conn, command, runner_id, identity)
+            if stored != verified.model_dump(mode="json"):
+                raise LeaseError("EXECUTION_PLAN_INVALID")
+            _require_command_deadline(conn, command)
+            return verified
+
+    def _serial_step_identity(
+        self,
+        conn: Connection[DictRow],
+        row: DictRow,
+        runner_id: str,
+        selection: SerialStepSelection,
+    ) -> StagedSerialStepIdentity:
+        project_id = row["project_id"]
+        actor = row["actor_member_id"]
+        if "\x00" in selection.scenario_id or selection.version >= 10**128:
+            raise LeaseError("EXECUTION_PLAN_INVALID")
+        scenarios = HttpScenarioDraftVersionStore(
+            PostgresVersionRows(self._dsn, VersionTable.HTTP_SCENARIO_DRAFT, read_connection=conn),
+            self._http_drafts(conn),
+        )
+        try:
+            command = _runner_command(row)
+            if command.dataset_input is None:
+                raise LeaseError("EXECUTION_PLAN_INVALID")
+            submission, single_auth = _bound_submission(
+                row,
+                command.lease.key,
+                command.dataset_input.allocation,
+                command.dataset_input.read_policy,
+            )
+            snapshot = scenarios.snapshot(
+                project_id, selection.scenario_id, selection.version, selection.content_sha256
+            )
+            if (
+                snapshot.digest != selection.snapshot_digest
+                or selection.step_number > len(snapshot.payload.steps)
+                or not isinstance(submission, PublishedDatasetExecutionAdmission)
+            ):
+                raise LeaseError("EXECUTION_PLAN_INVALID")
+            step = snapshot.payload.steps[selection.step_number - 1]
+            if step.snapshot != submission.plan.snapshot:
+                raise LeaseError("EXECUTION_PLAN_INVALID")
+            serial_auth = serial_execution_authorization(snapshot, submission.environment)
+        except HttpScenarioDraftVersionError as exc:
+            raise LeaseError(str(exc)) from None
+        except ValueError:
+            raise LeaseError("EXECUTION_PLAN_INVALID") from None
+        for auth in (single_auth, serial_auth):
+            decision = self._execution_decision(conn, project_id, actor, auth)
+            if decision != "authorized":
+                raise LeaseError(decision.upper())
+        return StagedSerialStepIdentity(
+            **selection.model_dump(include=set(SerialStepSelection.model_fields)),
+            project_id=project_id,
+            environment=submission.environment,
+            node_id=runner_id,
+            command_id=command.command_id,
+            fencing_token=command.lease.fencing_token,
+            actor_member_id=actor,
+            command_plan_sha256=single_auth.plan_sha256,
+            plan_sha256=serial_auth.plan_sha256,
+            step_sha256=checksum(step.model_dump(mode="json")),
+        )
 
     def _pending_commands(
         self,
@@ -1029,12 +1211,8 @@ class PostgresLeaseStore:
             raise LeaseError("PERMISSION_DENIED")
         if "\x00" in project or "\x00" in reference.request_id or reference.version >= 10**128:
             raise LeaseError("EXECUTION_PLAN_INVALID")
-        drafts = HttpDraftVersionStore(
-            PostgresVersionRows(self._dsn, VersionTable.HTTP_DRAFT, read_connection=conn),
-            PostgresVersionRows(self._dsn, VersionTable.HTTP_PUBLICATION, read_connection=conn),
-        )
         try:
-            snapshot = drafts.snapshot_published(
+            snapshot = self._http_drafts(conn).snapshot_published(
                 project, reference.request_id, reference.version, reference.content_sha256
             )
         except HttpDraftVersionError as exc:
@@ -1044,6 +1222,12 @@ class PostgresLeaseStore:
             plan=PublishedDatasetExecutionPlan(
                 schema_version=plan.schema_version, dataset=plan.dataset, snapshot=snapshot
             ),
+        )
+
+    def _http_drafts(self, conn: Connection[DictRow]) -> HttpDraftVersionStore:
+        return HttpDraftVersionStore(
+            PostgresVersionRows(self._dsn, VersionTable.HTTP_DRAFT, read_connection=conn),
+            PostgresVersionRows(self._dsn, VersionTable.HTTP_PUBLICATION, read_connection=conn),
         )
 
     def _reserve(
