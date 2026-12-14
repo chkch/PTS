@@ -1422,6 +1422,177 @@ def test_p05_serial_snapshot_cannot_use_single_snapshot_command(
     )
 
 
+def test_p05_staged_serial_step_identity(scheduler_db, published_reservation):
+    dsn = scheduler_db
+    drafts, draft, selection, single_plan, membership, ledger = published_reservation
+    publication = selection["plan"]["publication"]
+    other = drafts.save(
+        "p1",
+        "orders",
+        2,
+        draft.model_copy(update={"config": HttpConfig(base_url="https://example.invalid")}),
+    )
+    other_publication = drafts.publish("p1", "orders", 2, other.content_sha256).model_dump(
+        mode="json"
+    )
+    scenarios = HttpScenarioDraftVersionStore(
+        PostgresVersionRows(dsn, VersionTable.HTTP_SCENARIO_DRAFT), drafts
+    )
+    saved = scenarios.save(
+        "p1",
+        "checkout",
+        1,
+        SerialHttpScenarioDraft.model_validate(
+            {"mode": "serial", "steps": [publication, publication, other_publication]}
+        ),
+    )
+    snapshot = scenarios.snapshot("p1", "checkout", 1, saved.content_sha256)
+    serial_auth = serial_execution_authorization(snapshot, "SIT")
+    single_digest = checksum(single_plan)
+    single_approval = ExecutionApproval(
+        project_id="p1",
+        environment="SIT",
+        plan_sha256=single_digest,
+        target_origins=("https://shop.example",),
+    )
+    serial_approval = ExecutionApproval(project_id="p1", **serial_auth.model_dump())
+    offline = scenarios.save(
+        "p1",
+        "checkout",
+        2,
+        SerialHttpScenarioDraft.model_validate(
+            {
+                "mode": "serial",
+                "steps": [
+                    {**publication, "extract": {"token": "$.token"}},
+                    {
+                        **other_publication,
+                        "variables": {"bearer": "${txn.token}"},
+                        "synthetic_bearer_parameter": "bearer",
+                    },
+                ],
+            }
+        ),
+    )
+    offline_snapshot = scenarios.snapshot("p1", "checkout", 2, offline.content_sha256)
+    offline_approval = serial_approval.model_copy(
+        update={"plan_sha256": checksum(offline_snapshot.model_dump(mode="json"))}
+    )
+    membership.replace_execution_approvals(
+        "p1", (single_approval, serial_approval, offline_approval)
+    )
+    with psycopg.connect(dsn) as db:
+        db.execute("INSERT INTO runner_nodes VALUES ('other', 'h', 10, 10, 10, 10, 10, 2)")
+    for node in ("n", "other"):
+        ledger.register_runner(
+            RunnerRegistration(node_id=node, node_name="test", agent_version="test")
+        )
+    submission = DatasetExecutionAdmissionRequest.model_validate(selection)
+    lease = reserve_formal(dsn, ledger, submission, rows=1).lease
+    fence = lease.fencing_token
+    assert ledger.deliver_runner_command() == "delivered"
+    (original,) = ledger.list_staged_plan_commands("n", include_published=True)
+    command_id = original.command_id
+    fixed = dict(
+        scenario_id="checkout",
+        version=1,
+        content_sha256=saved.content_sha256,
+        snapshot_digest=snapshot.digest,
+    )
+    with pytest.raises(LeaseError, match="^HTTP_SCENARIO_SYNTHETIC_BEARER_OFFLINE_ONLY$"):
+        ledger.stage_serial_step_identity(
+            "n",
+            command_id,
+            fence,
+            scenario_id="checkout",
+            version=2,
+            content_sha256=offline.content_sha256,
+            snapshot_digest=offline_snapshot.digest,
+            step_number=1,
+        )
+    with psycopg.connect(dsn) as db:
+        assert db.execute("SELECT count(*) FROM serial_step_identities").fetchone() == (0,)
+    with pytest.raises(LeaseError, match="^EXECUTION_PLAN_INVALID$"):
+        ledger.stage_serial_step_identity(
+            "n", command_id, fence, step_number=2, **(fixed | {"snapshot_digest": "0" * 64})
+        )
+    with pytest.raises(LeaseError, match="^EXECUTION_PLAN_INVALID$"):
+        ledger.stage_serial_step_identity("n", command_id, fence, step_number=3, **fixed)
+    identity = ledger.stage_serial_step_identity("n", command_id, fence, step_number=2, **fixed)
+    step_digest = checksum(snapshot.payload.steps[1].model_dump(mode="json"))
+    assert identity.model_dump(mode="json") == {
+        **fixed,
+        "plan_kind": "serial",
+        "project_id": "p1",
+        "environment": "SIT",
+        "node_id": "n",
+        "command_id": command_id,
+        "fencing_token": fence,
+        "actor_member_id": "qa",
+        "command_plan_sha256": single_digest,
+        "plan_sha256": serial_auth.plan_sha256,
+        "step_number": 2,
+        "step_sha256": step_digest,
+    }
+    replica = PostgresLeaseStore(dsn, execution_members=lambda: {"qa": {"p1": "operator"}})
+    expected = dict(plan_sha256=serial_auth.plan_sha256, step_number=2, step_sha256=step_digest)
+    assert replica.recheck_staged_serial_step("n", command_id, fence, **expected) == identity
+    assert (
+        replica.stage_serial_step_identity("n", command_id, fence, step_number=2, **fixed)
+        == identity
+    )
+    assert checksum(snapshot.payload.steps[0].model_dump(mode="json")) == step_digest
+    with pytest.raises(LeaseError, match="^EXECUTION_PLAN_INVALID$"):
+        replica.stage_serial_step_identity("n", command_id, fence, step_number=1, **fixed)
+    for change in (
+        {"step_number": 1},
+        {"step_sha256": "0" * 64},
+        {"plan_sha256": single_digest},
+    ):
+        with pytest.raises(LeaseError, match="^EXECUTION_PLAN_INVALID$"):
+            replica.recheck_staged_serial_step("n", command_id, fence, **(expected | change))
+    for node, candidate in (("other", command_id), ("n", command_id + 1)):
+        with pytest.raises(LeaseError, match="^RUNNER_COMMAND_NOT_FOUND$"):
+            replica.recheck_staged_serial_step(node, candidate, fence, **expected)
+    with psycopg.connect(dsn) as db:
+        db.execute(
+            "UPDATE serial_step_identities SET identity = identity || %s WHERE command_id = %s",
+            (Jsonb({"step_sha256": "0" * 64}), command_id),
+        )
+    with pytest.raises(LeaseError, match="^EXECUTION_PLAN_INVALID$"):
+        replica.recheck_staged_serial_step(
+            "n", command_id, fence, **(expected | {"step_sha256": "0" * 64})
+        )
+    with psycopg.connect(dsn) as db:
+        db.execute(
+            "UPDATE serial_step_identities SET identity = %s WHERE command_id = %s",
+            (Jsonb(identity.model_dump(mode="json")), command_id),
+        )
+        assert db.execute("SELECT count(*) FROM runner_commands").fetchone() == (1,)
+        assert db.execute("SELECT count(*) FROM outbox_events").fetchone() == (1,)
+    membership.replace_execution_approvals("p1", (single_approval,))
+    with pytest.raises(LeaseError, match="^EXECUTION_NOT_APPROVED$"):
+        replica.recheck_staged_serial_step("n", command_id, fence, **expected)
+    membership.replace_execution_approvals("p1", (single_approval, serial_approval))
+    assert replica.list_staged_plan_commands("n", include_published=True) == (original,)
+    assert (
+        replica.recheck_staged_plan_command(
+            "n", command_id, fence, plan_sha256=single_digest, allow_published=True
+        )
+        == original
+    )
+    with pytest.raises(LeaseError, match="^EXECUTION_PLAN_INVALID$"):
+        replica.recheck_staged_plan_command(
+            "n", command_id, fence, plan_sha256=serial_auth.plan_sha256, allow_published=True
+        )
+    ledger.confirm_stopped(lease.key, fence)
+    new_fence = reserve_formal(dsn, ledger, submission, attempt=2, rows=1).lease.fencing_token
+    assert new_fence > fence
+    for candidate in (fence, new_fence):
+        with pytest.raises(LeaseError, match="^RUNNER_COMMAND_NOT_FOUND$"):
+            replica.recheck_staged_serial_step("n", command_id, candidate, **expected)
+
+
 def test_published_formal_staging_rolls_back_command_and_audit(scheduler_db, published_reservation):
     dsn = scheduler_db
     _, _, selection, _, membership, ledger = published_reservation

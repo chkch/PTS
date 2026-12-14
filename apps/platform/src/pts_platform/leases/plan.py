@@ -1,11 +1,11 @@
 """Immutable inputs for formal dataset execution and internal command replay."""
 
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import model_validator
+from pydantic import Field, StrictInt, model_validator
 
 from pts_platform.datasets.execution import DatasetExecutionConfig
-from pts_platform.datasets.models import ID, Contract, Digest
+from pts_platform.datasets.models import ID, Contract, Digest, Positive
 from pts_platform.execution_authorization import (
     ExecutionAuthorization,
     ExecutionEnvironment,
@@ -14,7 +14,7 @@ from pts_platform.execution_authorization import (
 from pts_platform.http_spec.assets import HttpPublishedVersion, PublishedSnapshot
 from pts_platform.http_spec.models import Snapshot, checksum
 
-from .models import LeaseError, RunnerCommand
+from .models import MAX_BIGINT, LeaseError, RunnerCommand
 
 
 class _DatasetPlanInputs(Contract):
@@ -86,3 +86,26 @@ class ExecutionPlanBinding(Contract):
     actor_member_id: ID
     plan_sha256: Digest
     submission: DatasetExecutionAdmission | PublishedDatasetExecutionAdmission
+
+
+class SerialStepSelection(Contract):
+    scenario_id: ID
+    version: Positive
+    content_sha256: Digest
+    snapshot_digest: Digest
+    step_number: Annotated[StrictInt, Field(ge=1, le=100)]
+
+
+class StagedSerialStepIdentity(SerialStepSelection):
+    """Trusted metadata for one step of a fixed serial scenario."""
+
+    plan_kind: Literal["serial"] = "serial"
+    project_id: ID
+    environment: ExecutionEnvironment
+    node_id: ID
+    command_id: Annotated[StrictInt, Field(ge=1, le=MAX_BIGINT)]
+    fencing_token: Annotated[StrictInt, Field(ge=1, le=MAX_BIGINT)]
+    actor_member_id: ID
+    command_plan_sha256: Digest
+    plan_sha256: Digest
+    step_sha256: Digest

@@ -151,6 +151,8 @@
 
 - P05 定义[串行命令绑定契约](../specs/b03-serial-http-scenario-draft/spec.md#串行命令绑定契约)。完整串行摘要与步骤序号及步骤摘要须共同绑定证书节点、命令和当前 fencing token。既有单快照边界增加拒绝回归。
 
+- P05 交付 [PostgreSQL 内部步骤身份](../specs/b03-serial-http-scenario-draft/spec.md#postgresql-内部步骤身份)。租约存储从固定场景版本推导完整计划摘要、步骤序号和步骤摘要，将身份绑定到现有暂存命令、节点和当前 fencing token。读取时重新推导并按原成员重检单快照和完整场景审批。
+
 ## 验证结果
 
 - 核对 #54 main 的 Linux/macOS 两组冒烟门槛及每平台 16 条用例结果，读回保存文件并验证 SHA-256 和仓库引用。#50 和 #53 的等效冒烟归档已跳过。[发布证据](../poc/foundation-49040617555.md)
@@ -308,6 +310,8 @@
 
 - P05 在 `e2a6fd9` 现有代码上通过两项新增拒绝回归和七项既有重检回归。隔离 PostgreSQL 17.12 只使用 Unix socket。用合成固定串行快照和精确项目审批验证，串行快照进入单快照记录后，暂存边界丢弃事件，已暂存命令重检拒绝缺少摘要、完整串行摘要及旧单快照摘要。原单快照和原摘要的正向对照通过。探针拦截目标 DNS 和连接。
 
+- P05 新增持久化用例在 `44f9337` 因缺少登记入口失败，接入后与两项既有单快照拒绝回归一并通过。隔离 PostgreSQL 17.12 仅使用 Unix socket。合成固定版本验证跨实例读回、精确重试、摘要修改、相同步骤内容的错序号、错命令、错节点、旧 fencing token、审批撤销和合成 Bearer 拒绝。原单快照读回与重检通过，登记前后 Outbox 和 Runner 命令计数一致，探针拦截目标 DNS 和连接。
+
 ## 待办
 
 - Foundation 49040617555 的原 ZIP 核验因 Cloud 下载代理返回 403 阻塞，最早于 2026-12-19 23:33:08 UTC 到期。现有持久结果来自 CI 作业，整体验收沿用追踪矩阵状态。[发布证据](../poc/foundation-49040617555.md#原-zip-来源)
@@ -317,11 +321,11 @@
 - 在指定部署中配置专用 Runner CA、节点绑定与 S005-M 监督模式，补齐跨主机网络分区、主机故障和 K8s 与 VM 或物理机混合部署的停流证据。开放正式执行前完成 B01 授权。
 - P04 部署时暂停旧调度器写入，迁移 PostgreSQL 后更新调度器、Gateway、命令 Worker 和 Go Runner，再启用参数调度。已有 SQLite 部署切换前须重新发布需保留的版本并核对引用。正式发流保持关闭。部署正式调度前更新租约服务和 Worker，升级到 `0012_formal_runner_receipts`，配置共享成员目录、PostgreSQL 审批、节点专用执行目录与可信 IP/端口表，同时部署支持租约停流标志的 Gateway 和 Go Runner。
 - P15–P18 整栈验收标记为 `NOT_RUN`。整栈与 Scale 验收仍需 Mac M4、Linux ARM64/AMD64 和 Scale 环境。[验收追踪](V1.2-traceability.md)
-- FR05 仍为 `IN_PROGRESS`，真实链路执行、独立链路、并行与漏斗待验收。P05 串行绑定正向校验受阻于两个缺口：暂存记录没有可信步骤身份，现行 Runner RPC 无法携带该身份。精确端点白名单依然由 Runner 校验。P05 正式运行和指定环境验收均为 `NOT_RUN`。
+- FR05 仍为 `IN_PROGRESS`，真实链路执行、独立链路、并行与漏斗待验收。P05 已具备 PostgreSQL 内部步骤身份，Runner RPC 的步骤身份传递待接入。精确端点白名单由 Runner 校验。P05 正式运行和指定环境验收均为 `NOT_RUN`。
 
 ## 下一轮入口
 
-下一轮单独授权后，按[串行命令绑定契约](../specs/b03-serial-http-scenario-draft/spec.md#串行命令绑定契约)补齐可信命令表示和步骤身份传递。复用[现有 Runner 协议](../../proto/pts_platform/runner_proto/runner.proto)及[暂存命令重检](../../apps/platform/src/pts_platform/leases/postgres.py)的授权边界，先验证固定命令、证书节点和有效租约下的精确步骤匹配及拒绝，再验证 Runner 精确白名单。P05 正式运行和指定环境验收待单独授权。
+下一轮单独授权后，按[串行命令绑定契约](../specs/b03-serial-http-scenario-draft/spec.md#串行命令绑定契约)接入 [Runner RPC](../../proto/pts_platform/runner_proto/runner.proto) 的步骤身份字段，调用[现有 PostgreSQL 步骤身份重检](../../apps/platform/src/pts_platform/leases/postgres.py)。验证证书节点、命令、当前租约、完整计划以及精确步骤和 Runner 端点白名单。P05 正式运行和指定环境验收待单独授权。
 
 P02 独立团队成员验收待参与人员与单独授权明确后开始。按[浏览器调试验收步骤](../specs/p02-browser-http-debug/spec.md#任务与验收)使用受控 Mock 和合成参数。从打开页面计时，到配置完成且可发送时停止，核验 V1.2 的 ≤60 秒要求。另报打开页面到结果出现的用时，并独立核对实际请求和断言。正式发布快照执行、真实目标与跨主机验证另行授权。
 
