@@ -137,3 +137,11 @@ PTS_TEST_CHROMIUM=/absolute/path/to/chromium \
 隔离 PostgreSQL 回归经真实控制面保存、发布并读回两个合成固定场景版本。进程内传输收到首步一次并返回 200，随后从现有审批库存撤销当前版本，只保留同一 origin 集合的历史版本审批。次步以原摘要重新准入时返回 403，调度立即停止。回归核对固定快照读回、相同计划摘要的两条准入审计、零租约、零 Outbox 和零 Runner 命令。探针禁止目标 DNS 和连接。缓存首步准入的变体验证次步会触发意外调度断言。配套准入回归覆盖完整 origin 匹配和匹配审批下的离线合成 Bearer 拒绝。设置隔离测试库 `PTS_TEST_POSTGRES_DSN` 后，可运行 `uv run --locked pytest -q tests/integration/test_http_draft_assets.py -k 'p05 and (execution_admission or step_denial)'` 复跑。
 
 受控回归的调度在测试进程内。现有 Runner `AuthorizeConnection` 通过证书节点、已暂存命令、fencing token 和计划摘要重检，`FormalPlan` 表达单个固定 HTTP 快照和一个 origin。串行准入的 204 没有可绑定到该协议的命令。后续受控 Runner 验收须先定义完整串行计划和固定步骤与可信命令的绑定，再验证同一串行审批、有效租约和 Runner 本地 origin/IP/端口白名单的逐连接重检。
+
+### 串行命令绑定契约
+
+暂存边界必须从服务端重建的固定快照计算 B03 准入使用的完整 `plan_sha256`。步骤身份由快照中的 **从 1 开始的序号**和该位置的完整步骤对象的规范 JSON SHA-256 组成。完整步骤对象包含发布快照及步级声明。即使两个位置引用同一发布快照，或者步骤字节完全相同，序号也可区分它们。命令必须在暂存时固定一个确切步骤，并持久绑定计划类型、完整摘要、步骤身份、项目、环境、证书映射的节点、命令 ID 和 fencing token。
+
+逐连接重检以证书映射取得节点，在现有项目及租约锁内读取仍有效的已暂存命令，逐项比较绑定并重算完整摘要及该位置的步骤摘要。请求所指步骤必须等于暂存选定的步骤，单纯证明步骤属于计划不足以放行。缺少绑定、步骤不符、节点或命令不符、fencing token 不当前或过期、摘要不符均拒绝。复用 B03 完整目标 origin 集合的项目审批及 Runner 对该步 origin、解析 IP 和端口的精确白名单。含离线合成 Bearer 绑定的整份快照沿用 B03 拒绝规则。旧单快照授权只适用于原命令，不得用于串行步骤。
+
+当前实现边界为 [既有暂存及逐连接重检](../../../apps/platform/src/pts_platform/leases/postgres.py)。暂存数据只支持单快照计划，`AuthorizeConnectionRequest` 无步骤字段，精确端点白名单位于 [Runner 的目标客户端路径](../../../poc/native-executor/plan.go)。串行绑定的成功路径需要可信命令表示与可携带步骤身份的调用方，两项均待实现。隔离 PostgreSQL 回归通过固定串行快照及精确项目审批，验证把串行内容填入单快照记录时会在既有暂存和逐连接重检处被拒绝。P05 正式运行和指定环境验收保持 `NOT_RUN`。
