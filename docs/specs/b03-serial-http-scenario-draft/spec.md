@@ -129,3 +129,11 @@ PTS_TEST_CHROMIUM=/absolute/path/to/chromium \
 使用现有 PostgreSQL 执行审批库存。运维用固定快照完整响应的规范 JSON SHA-256 作为审批的 `plan_sha256`，其中包括快照模式版本、项目、场景版本和有序步骤。目标是从所有步骤的固定 HTTP base URL 推导的去重 origin 集合，按 B01 规范化并与审批完整集合精确匹配。项目成员与现行审批在项目事务锁下重检，沿用 B01 准入审计。运维撤销审批后，同一副本上的下一次检查即拒绝。包含离线合成 Bearer 绑定的快照即使有匹配审批也直接拒绝。
 
 成功为空 204，表示一次准入检查通过。响应无凭证或执行输入，唯一写入为现有决策审计。此入口不解析目标 DNS、不连接目标、不预留租约、不写 Outbox 或 Runner 命令。APP/Runner 正式串行执行与指定环境验证待单独授权，P05 两项保持 `NOT_RUN`。
+
+### 串行步间重新准入
+
+每步准备和调度前，按同一项目、环境、场景版本、草稿内容摘要及快照摘要重检当前成员与审批。审批继续匹配完整快照的计划摘要和全部 origin。任一步被拒绝时结束本次串行调度。历史版本的审批和前一次 204 均不能作为当前步骤的授权。含离线合成 Bearer 绑定的快照沿用整份快照拒绝规则。
+
+隔离 PostgreSQL 回归经真实控制面保存、发布并读回两个合成固定场景版本。进程内传输收到首步一次并返回 200，随后从现有审批库存撤销当前版本，只保留同一 origin 集合的历史版本审批。次步以原摘要重新准入时返回 403，调度立即停止。回归核对固定快照读回、相同计划摘要的两条准入审计、零租约、零 Outbox 和零 Runner 命令。探针禁止目标 DNS 和连接。缓存首步准入的变体验证次步会触发意外调度断言。配套准入回归覆盖完整 origin 匹配和匹配审批下的离线合成 Bearer 拒绝。设置隔离测试库 `PTS_TEST_POSTGRES_DSN` 后，可运行 `uv run --locked pytest -q tests/integration/test_http_draft_assets.py -k 'p05 and (execution_admission or step_denial)'` 复跑。
+
+受控回归的调度在测试进程内。现有 Runner `AuthorizeConnection` 通过证书节点、已暂存命令、fencing token 和计划摘要重检，`FormalPlan` 表达单个固定 HTTP 快照和一个 origin。串行准入的 204 没有可绑定到该协议的命令。后续受控 Runner 验收须先定义完整串行计划和固定步骤与可信命令的绑定，再验证同一串行审批、有效租约和 Runner 本地 origin/IP/端口白名单的逐连接重检。
