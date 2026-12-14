@@ -1,13 +1,16 @@
 """Immutable inputs for formal dataset execution and internal command replay."""
 
 from typing import Literal, Self
-from urllib.parse import urlsplit
 
 from pydantic import model_validator
 
 from pts_platform.datasets.execution import DatasetExecutionConfig
 from pts_platform.datasets.models import ID, Contract, Digest
-from pts_platform.execution_authorization import ExecutionAuthorization, ExecutionEnvironment
+from pts_platform.execution_authorization import (
+    ExecutionAuthorization,
+    ExecutionEnvironment,
+    target_origin,
+)
 from pts_platform.http_spec.assets import HttpPublishedVersion, PublishedSnapshot
 from pts_platform.http_spec.models import Snapshot, checksum
 
@@ -38,12 +41,7 @@ class DatasetExecutionPlan(_DatasetPlanInputs):
             raise LeaseError("PERMISSION_DENIED")
         url = self.snapshot.payload.config.base_url
         assert url is not None
-        target = urlsplit(url)
-        default_port = 443 if target.scheme == "https" else 80
-        origin = f"{target.scheme}://{target.hostname}"
-        if target.port is not None and target.port != default_port:
-            origin = f"{origin}:{target.port}"
-        return origin
+        return target_origin(url)
 
     def authorization(
         self, project_id: str, environment: ExecutionEnvironment

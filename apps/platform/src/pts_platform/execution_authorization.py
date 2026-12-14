@@ -2,6 +2,7 @@
 
 import re
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, StrictStr, field_validator
 
@@ -10,6 +11,16 @@ from pts_platform.datasets.models import ID, Contract, Digest
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _ORIGIN = re.compile(rf"(https?)://((?:{_LABEL}\.)+{_LABEL})(?::([1-9][0-9]{{0,4}}))?", re.ASCII)
 ExecutionEnvironment = Literal["DEV", "SIT", "UAT", "PRE"]
+
+
+def target_origin(url: str) -> str:
+    """Derive the B01 origin from a validated HTTP base URL without resolving it."""
+    target = urlsplit(url)
+    default_port = 443 if target.scheme == "https" else 80
+    origin = f"{target.scheme}://{target.hostname}"
+    if target.port is not None and target.port != default_port:
+        origin = f"{origin}:{target.port}"
+    return origin
 
 
 class ExecutionAuthorization(Contract):

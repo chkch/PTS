@@ -183,10 +183,16 @@ class PostgresProjectMembership:
         member_id: str,
         file_role: ProjectRole | None,
         authorization: ExecutionAuthorization,
-        approved: bool,
+        *,
+        configured_approval: bool | None = None,
     ) -> ExecutionDecision:
         with self._connection() as db:
             self.lock_project(db, project_id)
+            approved = (
+                self.execution_approved(db, project_id, authorization)
+                if configured_approval is None
+                else configured_approval
+            )
             decision = self.execution_decision(db, project_id, member_id, file_role, approved)
             self.audit_execution(
                 db,
