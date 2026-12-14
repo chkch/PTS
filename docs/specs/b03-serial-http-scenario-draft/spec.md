@@ -102,6 +102,12 @@ PTS_TEST_CHROMIUM=/absolute/path/to/chromium \
 
 声明随固定版本保存并计入草稿和快照摘要，空映射与省略等价。已保存的历史版本及字节沿用原样。通过离线准备入口验证，P05 正式运行和指定环境验收保留 `NOT_RUN`。
 
+## 固定步骤离线合成 Bearer 绑定
+
+步骤可通过 `synthetic_bearer_parameter` 将本步唯一的变量参数绑定到固定的 `Authorization: Bearer` 头。声明必须引用前序步骤，且与 query、JSON 正文绑定互斥。仅允许固定发布 origin `https://example.invalid`。存在显式鉴权、Authorization 头、任意 SecretRef、签名引用或执行覆盖审批时拒绝绑定。校验和保存入口返回 422 / `HTTP_SCENARIO_DRAFT_INVALID`。
+
+只有当前响应前缀中通过失败策略和断言检查的前序步骤才能提供值。缺值沿用 `SERIAL_VARIABLE_MISSING`。严格匹配唯一的公开合成值 `p05-offline-fixture-only`，其他值或类型均返回固定码 `SERIAL_SYNTHETIC_BEARER_INVALID`。提取后只保留匹配结果，合成值仅出现在临时请求的固定授权头中。调用方不能覆盖固定绑定。声明参与草稿及快照摘要，省略时沿用原字节和精确重试。通过 ASGI 保存及读回固定版本，再调用原进程内准备入口验收，探针拦截 DNS 与目标连接。P05 正式运行和指定环境验收保留 `NOT_RUN`。
+
 ## 固定步骤离线状态码断言
 
 串行草稿的每一步可选填 `expected_status`，沿用 [B02 状态码断言](../b02-controlled-http-debug/spec.md#响应断言) 的严格整数 100–599 和等值比较。显式 null 及其他非法值在校验和保存入口返回 422 / `HTTP_SCENARIO_DRAFT_INVALID`。已声明的值随草稿版本固定并进入快照，参与两处摘要。省略字段时沿用原序列化、摘要和精确重试行为。
