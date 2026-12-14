@@ -2085,10 +2085,8 @@ async def test_serial_scenario_rejects_invalid_body_assertion(storage, forbid_ta
         assert (await api.get(url, headers=AUTH)).status_code == 404
 
 
-@pytest.mark.parametrize("storage", ["postgres"], indirect=True)
-async def test_p05_fixed_serial_execution_admission(
-    storage, forbid_target_connections, monkeypatch
-):
+@pytest.fixture
+def serial_admission_operator(storage, monkeypatch):
     operator = "B" * 43
     operator_auth = {"Authorization": f"Bearer {operator}"}
     members = Path(os.environ["PTS_PROJECT_MEMBERS_FILE"])
@@ -2105,7 +2103,26 @@ async def test_p05_fixed_serial_execution_admission(
         )
     )
     monkeypatch.setenv("PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN", storage)
-    membership = PostgresProjectMembership(storage)
+    return operator_auth, PostgresProjectMembership(storage)
+
+
+async def _save_serial_admission_snapshot(editor, version, steps):
+    url = f"{SCENARIO_VERSION}/{version}"
+    saved = await editor.put(url, headers=AUTH, json={"mode": "serial", "steps": steps})
+    assert saved.status_code == 200
+    ref = {"content_sha256": saved.json()["content_sha256"]}
+    fixed = await editor.get(f"{url}/snapshot", headers=AUTH, params=ref)
+    assert fixed.status_code == 200
+    snapshot = fixed.json()
+    payload = {"environment": "SIT", **ref, "snapshot_digest": snapshot["digest"]}
+    return f"{url}/execution-admission", payload, snapshot
+
+
+@pytest.mark.parametrize("storage", ["postgres"], indirect=True)
+async def test_p05_fixed_serial_execution_admission(
+    storage, forbid_target_connections, serial_admission_operator
+):
+    operator_auth, membership = serial_admission_operator
     async with client() as editor, client() as control:
         source = await _scenario_asset(
             editor, "source", 1, config={"base_url": "https://Source.invalid:8443"}
@@ -2118,22 +2135,13 @@ async def test_p05_fixed_serial_execution_admission(
             "synthetic_bearer_parameter": "bearer",
         }
 
-        async def saved_snapshot(version, second_step):
-            url = f"{SCENARIO_VERSION}/{version}"
-            saved = await editor.put(
-                url, headers=AUTH, json={"mode": "serial", "steps": [first, second_step]}
-            )
-            assert saved.status_code == 200
-            ref = {"content_sha256": saved.json()["content_sha256"]}
-            fixed = await editor.get(f"{url}/snapshot", headers=AUTH, params=ref)
-            assert fixed.status_code == 200
-            snapshot = fixed.json()
-            payload = {"environment": "SIT", **ref, "snapshot_digest": snapshot["digest"]}
-            return f"{url}/execution-admission", payload, snapshot
-
-        admission, payload, snapshot = await saved_snapshot(1, target)
-        newer, newer_payload, _ = await saved_snapshot(2, target)
-        synthetic, synthetic_payload, synthetic_snapshot = await saved_snapshot(3, synthetic_step)
+        admission, payload, snapshot = await _save_serial_admission_snapshot(
+            editor, 1, [first, target]
+        )
+        newer, newer_payload, _ = await _save_serial_admission_snapshot(editor, 2, [first, target])
+        synthetic, synthetic_payload, synthetic_snapshot = await _save_serial_admission_snapshot(
+            editor, 3, [first, synthetic_step]
+        )
         origins = ("https://source.invalid:8443", "https://example.invalid")
         approval = ExecutionApproval(
             project_id="p1",
@@ -2250,6 +2258,80 @@ async def test_p05_fixed_serial_execution_admission(
     ]
     assert items[0].plan_sha256 == approval.plan_sha256
     assert all(item.fencing_token is None for item in items)
+    with psycopg.connect(storage) as db:
+        for table in ("resource_leases", "outbox_events", "runner_commands"):
+            assert db.execute(
+                sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))
+            ).fetchone() == (0,)
+
+
+@pytest.mark.parametrize("storage", ["postgres"], indirect=True)
+async def test_p05_serial_step_denial_stops_before_next_dispatch(
+    storage, forbid_target_connections, serial_admission_operator
+):
+    operator_auth, membership = serial_admission_operator
+    async with client() as editor:
+        first = await _scenario_asset(
+            editor, "first", 1, path="/first", config={"base_url": "https://source.invalid:8443"}
+        )
+        second = await _scenario_asset(editor, "second", 1, path="/second")
+        steps = [{**first, "expected_status": 200}, second]
+        _, _, previous = await _save_serial_admission_snapshot(editor, 1, steps)
+        admission, payload, current = await _save_serial_admission_snapshot(editor, 2, steps)
+
+    snapshot = SerialHttpScenarioSnapshot.model_validate(current)
+    origins = ("https://source.invalid:8443", "https://example.invalid")
+    approval = ExecutionApproval(
+        project_id="p1", environment="SIT", plan_sha256=checksum(current), target_origins=origins
+    )
+    old_approval = approval.model_copy(update={"plan_sha256": checksum(previous)})
+    membership.replace_execution_approvals("p1", (old_approval, approval))
+
+    sent = []
+
+    def inert_target(request):
+        sent.append((request.method, str(request.url)))
+        assert sent == [("GET", "https://source.invalid:8443/first")], "unexpected dispatch"
+        assert "authorization" not in request.headers
+        return httpx.Response(200)
+
+    outcomes = []
+    async with (
+        client() as control,
+        httpx.AsyncClient(transport=httpx.MockTransport(inert_target), trust_env=False) as target,
+    ):
+        # The test owns dispatch. The real admission route owns each decision.
+        for _ in snapshot.payload.steps:
+            decision = await control.post(admission, headers=operator_auth, json=payload)
+            if decision.status_code != 204:
+                break
+            step = prepare_next_serial_step(snapshot, tuple(outcomes))
+            request = scenarios.prepare_serial_http_request(step)
+            response = await target.request(
+                request.method, request.url, headers=request.headers, content=request.body
+            )
+            outcomes.append(
+                SerialHttpStepResponse(response.is_success, status_code=response.status_code)
+            )
+            membership.replace_execution_approvals("p1", (old_approval,))
+        reread = await control.get(
+            f"{SCENARIO_VERSION}/2/snapshot",
+            headers=AUTH,
+            params={"content_sha256": payload["content_sha256"]},
+        )
+
+    assert outcomes == [SerialHttpStepResponse(True, status_code=200)]
+    assert decision.status_code == 403
+    assert decision.json() == {"detail": {"code": "EXECUTION_NOT_APPROVED"}}
+    assert reread.status_code == 200
+    assert reread.json() == current
+    assert [
+        (item.phase, item.decision, item.plan_sha256, item.fencing_token)
+        for item in membership.execution_audit("p1", 0).items
+    ] == [
+        ("admission", "authorized", approval.plan_sha256, None),
+        ("admission", "execution_not_approved", approval.plan_sha256, None),
+    ]
     with psycopg.connect(storage) as db:
         for table in ("resource_leases", "outbox_events", "runner_commands"):
             assert db.execute(
