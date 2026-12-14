@@ -20,7 +20,7 @@ from psycopg.conninfo import make_conninfo
 from pts_platform.control_plane import app_from_environment
 from pts_platform.http_spec import scenarios
 from pts_platform.http_spec.assets import PublishedSnapshot
-from pts_platform.http_spec.models import Snapshot
+from pts_platform.http_spec.models import Snapshot, checksum
 from pts_platform.http_spec.runtime import PreparationError, prepare_request
 from pts_platform.http_spec.scenarios import (
     SerialHttpScenarioSnapshot,
@@ -555,6 +555,7 @@ async def _scenario_asset(
     method="GET",
     path=None,
     body_json=None,
+    config=None,
 ):
     url = f"/api/v1/projects/{project}/apis/{request_id}/versions/{version}"
     draft = {
@@ -566,7 +567,7 @@ async def _scenario_asset(
             "query": [{"name": name, "value": value} for name, value in query],
             "body_json": body_json,
         },
-        "config": {"base_url": "https://example.invalid"},
+        "config": {"base_url": "https://example.invalid", **(config or {})},
     }
     headers = AUTH if project == "p1" else OTHER_AUTH
     saved = await api.put(url, headers=headers, json=draft)
@@ -1792,6 +1793,165 @@ async def test_p05_prepares_one_fixed_json_body_field(storage, forbid_target_con
     old = SerialHttpScenarioSnapshot.model_validate_json(old_snapshot)
     prepared = prepare_next_serial_step(old, (SerialHttpStepResponse(True, b'{"data":{"id":1}}'),))
     assert scenarios.prepare_serial_http_request(prepared) == original
+
+
+async def test_p05_prepares_only_the_fixed_synthetic_bearer(
+    storage, forbid_target_connections, monkeypatch, caplog
+):
+    legacy_url = f"{SCENARIO_VERSION}/22"
+    bound_url = f"{SCENARIO_VERSION}/23"
+    marker = "p05-offline-fixture-only"
+
+    async def read_snapshot(api, url, digest):
+        response = await api.get(f"{url}/snapshot", headers=AUTH, params={"content_sha256": digest})
+        assert response.status_code == 200
+        assert marker not in response.text
+        return response.content
+
+    async with client() as api:
+        source = await _scenario_asset(api, "bearer-source", 1)
+        target = await _scenario_asset(
+            api,
+            "bearer-target",
+            1,
+            method="POST",
+            path="/orders",
+            query=(("order", "fixed"),),
+            body_json='{"order":"fixed"}',
+            config={"headers": [{"name": "X-Stage", "value": "mock"}]},
+        )
+        first = {**source, "extract": {"token": "$.data.token"}, "expected_status": 200}
+        legacy_draft = {"mode": "serial", "steps": [first, target]}
+        legacy = await api.put(legacy_url, headers=AUTH, json=legacy_draft)
+        assert legacy.status_code == 200
+        legacy_digest = legacy.json()["content_sha256"]
+        legacy_snapshot = await read_snapshot(api, legacy_url, legacy_digest)
+        bound = {
+            **target,
+            "variables": {"bearer": "${txn.token}"},
+            "synthetic_bearer_parameter": "bearer",
+        }
+        draft = {"mode": "serial", "steps": [first, bound]}
+        saved = await api.put(bound_url, headers=AUTH, json=draft)
+        assert saved.status_code == 200
+        assert marker not in saved.text
+        assert saved.json()["draft"]["steps"][1]["synthetic_bearer_parameter"] == "bearer"
+        assert (await api.put(bound_url, headers=AUTH, json=draft)).content == saved.content
+        assert (await api.put(bound_url, headers=AUTH, json=legacy_draft)).status_code == 409
+
+        for options in (
+            {"synthetic_bearer_parameter": None},
+            {"synthetic_bearer_parameter": "unknown"},
+            {"variables": {"bearer": "${txn.unknown}"}},
+            {"query_bindings": {"bearer": "order"}},
+            {"body_bindings": {"bearer": "order"}},
+            {"header_bindings": {"bearer": "Cookie"}},
+        ):
+            invalid = {"mode": "serial", "steps": [first, {**bound, **options}]}
+            response = await api.post(SCENARIO_VALIDATION, headers=AUTH, json=invalid)
+            assert response.status_code == 422
+            assert response.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_INVALID"}}
+
+        for version, config in enumerate(
+            (
+                {
+                    "headers": [
+                        {"name": "AuThOrIzAtIoN", "value": {"secret_id": "mock", "version": 1}}
+                    ]
+                },
+                {"headers": [{"name": "Cookie", "value": {"secret_id": "mock", "version": 1}}]},
+                {"base_url": "https://other.invalid"},
+            ),
+            start=2,
+        ):
+            conflict = await _scenario_asset(api, "bearer-target", version, config=config)
+            invalid = {"mode": "serial", "steps": [first, {**bound, **conflict}]}
+            response = await api.put(f"{SCENARIO_VERSION}/24", headers=AUTH, json=invalid)
+            assert response.status_code == 422
+            assert response.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_INVALID"}}
+        assert (await api.get(f"{SCENARIO_VERSION}/24", headers=AUTH)).status_code == 404
+
+    async with client() as restarted:
+        digest = saved.json()["content_sha256"]
+        raw = await read_snapshot(restarted, bound_url, digest)
+        assert await read_snapshot(restarted, legacy_url, legacy_digest) == legacy_snapshot
+
+    snapshot = SerialHttpScenarioSnapshot.model_validate_json(raw)
+    assert snapshot.model_dump_json().encode() == raw
+    response = SerialHttpStepResponse(True, json.dumps({"data": {"token": marker}}).encode(), 200)
+    prepared = prepare_next_serial_step(snapshot, (response,))
+    assert prepared.parameters == {}
+    request = scenarios.prepare_serial_http_request(prepared)
+    original = prepare_request(snapshot.payload.steps[1].snapshot, {})
+    assert dict(request.headers) == {**dict(original.headers), "authorization": f"Bearer {marker}"}
+    assert replace(request, headers=original.headers) == original
+    assert all(marker not in repr(value) for value in (response, prepared, request, snapshot))
+    assert marker not in caplog.text
+    with pytest.raises(PreparationError, match="^SERIAL_SYNTHETIC_BEARER_INVALID$"):
+        scenarios.prepare_serial_http_request(prepared, query_bindings={"bearer": "order"})
+
+    old = SerialHttpScenarioSnapshot.model_validate_json(legacy_snapshot)
+    assert (
+        scenarios.prepare_serial_http_request(prepare_next_serial_step(old, (response,)))
+        == original
+    )
+    assert scenarios.prepare_serial_http_request(prepare_next_serial_step(snapshot, ())) == (
+        prepare_request(snapshot.payload.steps[0].snapshot, {})
+    )
+    assert prepare_next_serial_step(snapshot, (response, SerialHttpStepResponse(True))) is None
+    async with client() as restarted:
+        assert await read_snapshot(restarted, bound_url, digest) == raw
+
+    # Published drafts already reject these fields. Even a self-consistent internal
+    # snapshot carrying them must reject the synthetic binding.
+    for update in (
+        {"auth": {"kind": "none"}},
+        {"auth": {"kind": "bearer", "token": {"secret_id": "mock", "version": 1}}},
+        {"signer_ref": {"asset_id": "sign", "version": 1, "content_sha256": "0" * 64}},
+        {"approval_id": "test-approval"},
+    ):
+        modified = json.loads(raw)
+        target_snapshot = modified["payload"]["steps"][1]["snapshot"]
+        payload = target_snapshot["payload"]
+        if "approval_id" in update:
+            payload.update(update)
+        else:
+            payload["config"].update(update)
+        target_snapshot["digest"] = checksum(payload)
+        modified["digest"] = checksum(modified["payload"])
+        with pytest.raises(ValueError, match="SERIAL_SYNTHETIC_BEARER_INVALID"):
+            SerialHttpScenarioSnapshot.model_validate(modified)
+
+    def unexpected_render(*args, **kwargs):
+        pytest.fail("invalid synthetic response reached request rendering")
+
+    monkeypatch.setattr(scenarios, "prepare_request", unexpected_render)
+    for previous, code in (
+        (SerialHttpStepResponse(False, response.body, 200), "SERIAL_STEP_FAILED"),
+        (SerialHttpStepResponse(True, response.body, 401), "SERIAL_STEP_FAILED"),
+        (SerialHttpStepResponse(True, b'{"data":{}}', 200), "SERIAL_VARIABLE_MISSING"),
+        (SerialHttpStepResponse(True, b'{"data":{"token":null}}', 200), "SERIAL_VARIABLE_MISSING"),
+        *(
+            (
+                SerialHttpStepResponse(True, json.dumps({"data": {"token": value}}).encode(), 200),
+                "SERIAL_SYNTHETIC_BEARER_INVALID",
+            )
+            for value in (
+                True,
+                7,
+                {},
+                [],
+                "",
+                "arbitrary-mock",
+                marker + "\r\nX-Mock: injected",
+                marker + "\t",
+            )
+        ),
+    ):
+        with pytest.raises(PreparationError, match=f"^{code}$"):
+            prepare_next_serial_step(snapshot, (previous,))
+    assert marker not in caplog.text
+    assert "arbitrary-mock" not in caplog.text
 
 
 async def test_p05_prepares_fixed_serial_steps_and_stops_on_failure(

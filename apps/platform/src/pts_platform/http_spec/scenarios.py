@@ -4,7 +4,7 @@ import hashlib
 import re
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Annotated, Literal, Self
 
@@ -26,15 +26,16 @@ from .assets import (
     HTTP_ASSET_VERSION,
     HttpDraftVersionStore,
     HttpPublishedVersion,
+    PublishedHttpRequest,
     PublishedSnapshot,
 )
 from .models import (
     ID,
     Contract,
     Digest,
-    HttpRequestSpec,
     OptionalExpectedHttpStatus,
     Positive,
+    SecretRef,
     canonical,
     checksum,
     strict_json,
@@ -58,6 +59,22 @@ ExtractSelector = Annotated[StrictStr, Field(pattern=r"\S")]
 TransactionReference = Annotated[StrictStr, Field(pattern=rf"^\$\{{txn\.{_VARIABLE_NAME}\}}$")]
 _TXN_PREFIX = "${txn."
 _OBJECT_SELECTOR = re.compile(rf"\$\.(?:{_VARIABLE_NAME}\.)*{_VARIABLE_NAME}")
+_SYNTHETIC_BEARER = "p05-offline-fixture-only"
+
+
+def _check_synthetic_bearer_target(payload: PublishedHttpRequest) -> None:
+    config = payload.config
+    if (
+        config.base_url != "https://example.invalid"
+        or config.auth is not None
+        or config.signer_ref is not None
+        or payload.approval_id is not None
+        or any(
+            header.name == "authorization" or isinstance(header.value, SecretRef)
+            for header in config.headers
+        )
+    ):
+        raise PreparationError("SERIAL_SYNTHETIC_BEARER_INVALID")
 
 
 class SerialHttpBodyAssertion(Contract):
@@ -115,6 +132,9 @@ class SerialHttpScenarioStepOptions(Contract):
     body_bindings: dict[VariableName, StrictStr] = Field(
         default_factory=dict, max_length=1, exclude_if=lambda v: not v
     )
+    synthetic_bearer_parameter: VariableName | None = Field(
+        default=None, validate_default=False, exclude_if=lambda parameter: parameter is None
+    )
 
     expected_status: OptionalExpectedHttpStatus = Field(
         default=None, validate_default=False, exclude_if=lambda status: status is None
@@ -132,13 +152,32 @@ class SerialHttpScenarioStepOptions(Contract):
             raise ValueError("body assertion must be an object")
         return assertion
 
+    @field_validator(
+        "synthetic_bearer_parameter", mode="before", json_schema_input_type=VariableName
+    )
+    @classmethod
+    def check_synthetic_bearer_parameter(cls, parameter: object) -> object:
+        if parameter is None:
+            raise ValueError("synthetic bearer parameter must be a variable name")
+        return parameter
+
     @model_validator(mode="after")
     def check_bindings(self) -> Self:
-        if self.query_bindings or self.body_bindings:
+        if self.synthetic_bearer_parameter is not None:
+            if (
+                self.variables.keys() != {self.synthetic_bearer_parameter}
+                or self.query_bindings
+                or self.body_bindings
+            ):
+                raise PreparationError("SERIAL_SYNTHETIC_BEARER_INVALID")
+        elif self.query_bindings or self.body_bindings:
             _check_bindings(self.query_bindings, self.body_bindings, self.variables)
         return self
 
-    def check_binding_targets(self, spec: HttpRequestSpec) -> None:
+    def check_binding_targets(self, payload: PublishedHttpRequest) -> None:
+        spec = payload.spec
+        if self.synthetic_bearer_parameter is not None:
+            _check_synthetic_bearer_target(payload)
         if self.query_bindings:
             check_query_binding_targets(spec, self.query_bindings.values())
         if self.body_bindings:
@@ -214,7 +253,7 @@ class SerialHttpScenarioSnapshotPayload(Contract):
             raise ValueError("step publication must match the scenario project")
         _check_variable_order(self.steps)
         for step in self.steps:
-            step.check_binding_targets(step.snapshot.payload.spec)
+            step.check_binding_targets(step.snapshot.payload)
         return self
 
 
@@ -245,12 +284,22 @@ class PreparedSerialHttpStep:
     parameters: dict[str, JsonValue] = field(repr=False)
     query_bindings: Mapping[str, str] = field(default_factory=dict)
     body_bindings: Mapping[str, str] = field(default_factory=dict)
+    synthetic_bearer: bool = False
 
 
 def prepare_serial_http_request(
     step: PreparedSerialHttpStep, *, query_bindings: Mapping[str, str] | None = None
 ) -> RuntimeRequest:
     """Map synthetic step parameters to fixed request fields for offline preparation."""
+    if step.synthetic_bearer:
+        if step.parameters or step.query_bindings or step.body_bindings or query_bindings:
+            raise PreparationError("SERIAL_SYNTHETIC_BEARER_INVALID")
+        _check_synthetic_bearer_target(step.snapshot.payload)
+        request = prepare_request(step.snapshot, {})
+        headers = tuple(
+            sorted((*request.headers, ("authorization", f"Bearer {_SYNTHETIC_BEARER}")))
+        )
+        return replace(request, headers=headers)
     if (
         (step.query_bindings or step.body_bindings)
         and query_bindings is not None
@@ -333,11 +382,17 @@ def prepare_next_serial_step(
         }
     except KeyError:
         raise PreparationError("SERIAL_VARIABLE_MISSING") from None
+    bearer_parameter = next_step.synthetic_bearer_parameter
+    if bearer_parameter is not None:
+        value = parameters.pop(bearer_parameter)
+        if type(value) is not str or value != _SYNTHETIC_BEARER:
+            raise PreparationError("SERIAL_SYNTHETIC_BEARER_INVALID")
     return PreparedSerialHttpStep(
         next_step.snapshot,
         parameters,
         MappingProxyType(next_step.query_bindings.copy()),
         MappingProxyType(next_step.body_bindings.copy()),
+        synthetic_bearer=bearer_parameter is not None,
     )
 
 
@@ -348,10 +403,10 @@ def validate_serial_http_scenario(
     resolved = []
     for step in draft.steps:
         key = (project_id, step.request_id, step.version, step.content_sha256)
-        if step.query_bindings or step.body_bindings:
+        if step.query_bindings or step.body_bindings or step.synthetic_bearer_parameter is not None:
             snapshot = assets.snapshot_published(*key)
             try:
-                step.check_binding_targets(snapshot.payload.spec)
+                step.check_binding_targets(snapshot.payload)
             except PreparationError:
                 raise HttpScenarioDraftVersionError("HTTP_SCENARIO_DRAFT_INVALID") from None
             reference = snapshot.payload.publication
@@ -367,6 +422,7 @@ def validate_serial_http_scenario(
                         "variables",
                         "query_bindings",
                         "body_bindings",
+                        "synthetic_bearer_parameter",
                         "expected_status",
                         "body_assertion",
                     }
@@ -431,6 +487,7 @@ class HttpScenarioDraftVersionStore:
                         "variables",
                         "query_bindings",
                         "body_bindings",
+                        "synthetic_bearer_parameter",
                         "expected_status",
                         "body_assertion",
                     }
