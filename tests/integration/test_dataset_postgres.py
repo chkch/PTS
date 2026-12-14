@@ -31,6 +31,11 @@ from pts_platform.http_spec.assets import HttpDraftVersionStore
 from pts_platform.http_spec.draft import HttpRequestDraft
 from pts_platform.http_spec.models import Header, HttpConfig, HttpRequestSpec, Layer, checksum
 from pts_platform.http_spec.resolver import resolve_http
+from pts_platform.http_spec.scenarios import (
+    HttpScenarioDraftVersionStore,
+    SerialHttpScenarioDraft,
+    serial_execution_authorization,
+)
 from pts_platform.leases import (
     AccountDemand,
     LeaseError,
@@ -1326,6 +1331,95 @@ def test_published_formal_staging_rechecks_original_binding(
         ("reservation", "qa", digest, token, "authorized"),
         ("staging", audited_actor, audited_digest, token, decision),
     ]
+
+
+@pytest.mark.parametrize("phase", ["staging", "connection"])
+def test_p05_serial_snapshot_cannot_use_single_snapshot_command(
+    scheduler_db, published_reservation, phase
+):
+    dsn = scheduler_db
+    drafts, draft, selection, single_plan, membership, ledger = published_reservation
+    second = drafts.save(
+        "p1",
+        "orders",
+        2,
+        draft.model_copy(update={"config": HttpConfig(base_url="https://other.example")}),
+    )
+    second_publication = drafts.publish("p1", "orders", 2, second.content_sha256)
+    scenarios = HttpScenarioDraftVersionStore(
+        PostgresVersionRows(dsn, VersionTable.HTTP_SCENARIO_DRAFT), drafts
+    )
+    scenario = scenarios.save(
+        "p1",
+        "checkout",
+        1,
+        SerialHttpScenarioDraft.model_validate(
+            {
+                "mode": "serial",
+                "steps": [
+                    selection["plan"]["publication"],
+                    second_publication.model_dump(mode="json"),
+                ],
+            }
+        ),
+    )
+    snapshot = scenarios.snapshot("p1", "checkout", 1, scenario.content_sha256)
+    serial_auth = serial_execution_authorization(snapshot, "SIT")
+    assert serial_auth.target_origins == ("https://other.example", "https://shop.example")
+    single_digest = checksum(single_plan)
+    membership.replace_execution_approvals(
+        "p1",
+        (
+            ExecutionApproval(project_id="p1", **serial_auth.model_dump()),
+            ExecutionApproval(
+                project_id="p1",
+                environment="SIT",
+                plan_sha256=single_digest,
+                target_origins=("https://shop.example",),
+            ),
+        ),
+    )
+    ledger.register_runner(RunnerRegistration(node_id="n", node_name="test", agent_version="test"))
+    submission = DatasetExecutionAdmissionRequest.model_validate(selection)
+    fence = reserve_formal(dsn, ledger, submission).lease.fencing_token
+    if phase == "connection":
+        assert ledger.deliver_runner_command() == "delivered"
+        (staged,) = ledger.list_staged_plan_commands("n", include_published=True)
+        assert (
+            ledger.recheck_staged_plan_command(
+                "n", staged.command_id, fence, plan_sha256=single_digest, allow_published=True
+            )
+            == staged
+        )
+
+    # Seed a serial snapshot in the legacy storage envelope. There is no serial reservation API.
+    with psycopg.connect(dsn) as db:
+        db.execute(
+            "UPDATE dataset_execution_plans SET plan = %s, plan_sha256 = %s "
+            "WHERE fencing_token = %s",
+            (
+                Jsonb({**single_plan, "snapshot": snapshot.model_dump(mode="json")}),
+                serial_auth.plan_sha256,
+                fence,
+            ),
+        )
+    if phase == "staging":
+        assert ledger.deliver_runner_command() == "discarded"
+        assert ledger.list_staged_plan_commands("n", include_published=True) == ()
+    else:
+        # Even an exact approval and the original command, node and fence cannot supply a step.
+        for digest in (None, serial_auth.plan_sha256, single_digest):
+            with pytest.raises(LeaseError, match="^EXECUTION_PLAN_INVALID$"):
+                ledger.recheck_staged_plan_command(
+                    "n", staged.command_id, fence, plan_sha256=digest, allow_published=True
+                )
+    last = membership.execution_audit("p1", 0).items[-1]
+    assert (last.phase, last.decision, last.plan_sha256, last.fencing_token) == (
+        phase,
+        "execution_plan_invalid",
+        serial_auth.plan_sha256,
+        fence,
+    )
 
 
 def test_published_formal_staging_rolls_back_command_and_audit(scheduler_db, published_reservation):
