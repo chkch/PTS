@@ -20,6 +20,11 @@ from pydantic import (
     model_validator,
 )
 
+from pts_platform.execution_authorization import (
+    ExecutionAuthorization,
+    ExecutionEnvironment,
+    target_origin,
+)
 from pts_platform.version_storage import VersionKey, VersionRow, VersionRows
 
 from .assets import (
@@ -267,6 +272,25 @@ class SerialHttpScenarioSnapshot(Contract):
         if self.digest != checksum(self.payload.model_dump(mode="json")):
             raise ValueError("scenario snapshot digest mismatch")
         return self
+
+
+def serial_execution_authorization(
+    snapshot: SerialHttpScenarioSnapshot, environment: ExecutionEnvironment
+) -> ExecutionAuthorization:
+    """Bind a read-only admission decision to a server-resolved serial snapshot."""
+    origins = set()
+    for step in snapshot.payload.steps:
+        if step.synthetic_bearer_parameter is not None:
+            raise HttpScenarioDraftVersionError("HTTP_SCENARIO_SYNTHETIC_BEARER_OFFLINE_ONLY")
+        url = step.snapshot.payload.config.base_url
+        if url is None:
+            raise ValueError("serial step requires a base URL")
+        origins.add(target_origin(url))
+    return ExecutionAuthorization(
+        environment=environment,
+        plan_sha256=checksum(snapshot.model_dump(mode="json")),
+        target_origins=tuple(origins),
+    )
 
 
 @dataclass(frozen=True)

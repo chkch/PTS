@@ -22,7 +22,11 @@ from pts_platform.datasets.storage import (
     PostgresDatasetVersionStore,
 )
 from pts_platform.datasets.upload import dataset_upload_router
-from pts_platform.execution_authorization import ExecutionApproval, ExecutionAuthorization
+from pts_platform.execution_authorization import (
+    ExecutionApproval,
+    ExecutionAuthorization,
+    ExecutionEnvironment,
+)
 from pts_platform.http_spec.assets import (
     HTTP_ASSET_VERSION,
     HttpDraftPublication,
@@ -52,6 +56,7 @@ from pts_platform.http_spec.scenarios import (
     HttpScenarioDraftVersionStore,
     SerialHttpScenarioDraft,
     SerialHttpScenarioSnapshot,
+    serial_execution_authorization,
     validate_serial_http_scenario,
 )
 from pts_platform.leases import LeaseError
@@ -81,6 +86,7 @@ _MAX_CONFIG_BYTES = 8 * 1024
 _MAX_ROLE_BYTES = 1024
 _MAX_EXECUTION_BYTES = 12 * 1024
 _MAX_ADMISSION_BYTES = 64 * 1024
+_MAX_SCENARIO_ADMISSION_BYTES = 1024
 _MAX_DRAFT_BYTES = 64 * 1024
 _MAX_SCENARIO_DRAFT_BYTES = 64 * 1024
 _MAX_PUBLICATION_BYTES = 1024
@@ -100,6 +106,7 @@ _HTTP_VERSION_ERRORS = {
     "HTTP_SCENARIO_DRAFT_REF_MISMATCH": 409,
     "HTTP_SCENARIO_DRAFT_VERSION_CORRUPT": 500,
     "HTTP_SCENARIO_DRAFT_STORAGE_UNAVAILABLE": 503,
+    "HTTP_SCENARIO_SYNTHETIC_BEARER_OFFLINE_ONLY": 403,
 }
 _CONFIG_ERRORS = {
     "PERMISSION_DENIED": 403,
@@ -112,6 +119,12 @@ _CONFIG_ERRORS = {
 class ProjectWriter(Contract):
     token_sha256: Digest = Field(repr=False)
     projects: Annotated[tuple[ID, ...], Field(min_length=1)]
+
+
+class SerialScenarioAdmissionRequest(Contract):
+    environment: ExecutionEnvironment
+    content_sha256: Digest
+    snapshot_digest: Digest
 
 
 class HttpDraftImport(Contract):
@@ -363,11 +376,65 @@ def create_control_plane(
                 actor.member_id,
                 actor.project_roles.get(project_id),
                 authorization,
-                is_approved(project_id, authorization),
+                configured_approval=is_approved(project_id, authorization),
             )
             if decision != "authorized":
                 raise HTTPException(403, detail={"code": decision.upper()})
             return Response(status_code=204)
+
+        if scenario_versions is not None:
+
+            @app.post(
+                "/api/v1/projects/{project_id}/http-scenario-drafts/{scenario_id}"
+                "/versions/{version}/execution-admission",
+                status_code=204,
+                openapi_extra={
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": SerialScenarioAdmissionRequest.model_json_schema()
+                            }
+                        },
+                    }
+                },
+            )
+            async def serial_scenario_execution_admission(
+                project_id: ID,
+                scenario_id: str,
+                version: str,
+                request: Request,
+                actor: Annotated[ProjectMember, Depends(require_operator)],
+            ) -> Response:
+                error = "HTTP_SCENARIO_EXECUTION_ADMISSION"
+                try:
+                    key = _http_version_key(project_id, scenario_id, version)
+                except ValueError:
+                    raise HTTPException(422, detail={"code": f"{error}_INVALID"}) from None
+                submission = await _read_json_request(
+                    request, SerialScenarioAdmissionRequest, _MAX_SCENARIO_ADMISSION_BYTES, error
+                )
+                snapshot = await run_in_threadpool(
+                    scenario_versions.snapshot, *key, submission.content_sha256
+                )
+                if snapshot.digest != submission.snapshot_digest:
+                    raise HttpScenarioDraftVersionError("HTTP_SCENARIO_DRAFT_REF_MISMATCH")
+                try:
+                    authorization = serial_execution_authorization(snapshot, submission.environment)
+                except HttpScenarioDraftVersionError:
+                    raise
+                except ValueError:
+                    raise HTTPException(422, detail={"code": f"{error}_INVALID"}) from None
+                decision = await run_in_threadpool(
+                    membership.record_execution_decision,
+                    project_id,
+                    actor.member_id,
+                    actor.project_roles.get(project_id),
+                    authorization,
+                )
+                if decision != "authorized":
+                    raise HTTPException(403, detail={"code": decision.upper()})
+                return Response(status_code=204)
 
         @app.get("/api/v1/projects/{project_id}/execution-audit-logs")
         async def list_execution_audit(

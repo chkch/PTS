@@ -18,6 +18,7 @@ from alembic.config import Config
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from pts_platform.control_plane import app_from_environment
+from pts_platform.execution_authorization import ExecutionApproval
 from pts_platform.http_spec import scenarios
 from pts_platform.http_spec.assets import PublishedSnapshot
 from pts_platform.http_spec.models import Snapshot, checksum
@@ -27,6 +28,7 @@ from pts_platform.http_spec.scenarios import (
     SerialHttpStepResponse,
     prepare_next_serial_step,
 )
+from pts_platform.project_membership import PostgresProjectMembership
 from pts_platform.version_storage import PostgresVersionRows, SQLiteVersionRows, VersionTable
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2081,3 +2083,175 @@ async def test_serial_scenario_rejects_invalid_body_assertion(storage, forbid_ta
                 assert rejected.status_code == 422
                 assert rejected.json() == {"detail": {"code": "HTTP_SCENARIO_DRAFT_INVALID"}}
         assert (await api.get(url, headers=AUTH)).status_code == 404
+
+
+@pytest.mark.parametrize("storage", ["postgres"], indirect=True)
+async def test_p05_fixed_serial_execution_admission(
+    storage, forbid_target_connections, monkeypatch
+):
+    operator = "B" * 43
+    operator_auth = {"Authorization": f"Bearer {operator}"}
+    members = Path(os.environ["PTS_PROJECT_MEMBERS_FILE"])
+    members.write_text(
+        json.dumps(
+            [
+                *json.loads(members.read_text()),
+                {
+                    "member_id": "operator",
+                    "token_sha256": hashlib.sha256(operator.encode()).hexdigest(),
+                    "project_roles": {"p1": "operator"},
+                },
+            ]
+        )
+    )
+    monkeypatch.setenv("PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN", storage)
+    membership = PostgresProjectMembership(storage)
+    async with client() as editor, client() as control:
+        source = await _scenario_asset(
+            editor, "source", 1, config={"base_url": "https://Source.invalid:8443"}
+        )
+        target = await _scenario_asset(editor, "target", 1)
+        first = {**source, "extract": {"token": "$.token"}}
+        synthetic_step = {
+            **target,
+            "variables": {"bearer": "${txn.token}"},
+            "synthetic_bearer_parameter": "bearer",
+        }
+
+        async def saved_snapshot(version, second_step):
+            url = f"{SCENARIO_VERSION}/{version}"
+            saved = await editor.put(
+                url, headers=AUTH, json={"mode": "serial", "steps": [first, second_step]}
+            )
+            assert saved.status_code == 200
+            ref = {"content_sha256": saved.json()["content_sha256"]}
+            fixed = await editor.get(f"{url}/snapshot", headers=AUTH, params=ref)
+            assert fixed.status_code == 200
+            snapshot = fixed.json()
+            payload = {"environment": "SIT", **ref, "snapshot_digest": snapshot["digest"]}
+            return f"{url}/execution-admission", payload, snapshot
+
+        admission, payload, snapshot = await saved_snapshot(1, target)
+        newer, newer_payload, _ = await saved_snapshot(2, target)
+        synthetic, synthetic_payload, synthetic_snapshot = await saved_snapshot(3, synthetic_step)
+        origins = ("https://source.invalid:8443", "https://example.invalid")
+        approval = ExecutionApproval(
+            project_id="p1",
+            environment="SIT",
+            plan_sha256=checksum(snapshot),
+            target_origins=origins,
+        )
+        offline_approval = ExecutionApproval(
+            project_id="p1",
+            environment="SIT",
+            plan_sha256=checksum(synthetic_snapshot),
+            target_origins=origins,
+        )
+
+        membership.replace_execution_approvals("p1", (approval, offline_approval))
+        accepted = await control.post(admission, headers=operator_auth, json=payload)
+        assert (accepted.status_code, accepted.content) == (204, b"")
+        for url, body, status, code in (
+            (
+                admission,
+                {**payload, "snapshot_digest": "a" * 64},
+                409,
+                "HTTP_SCENARIO_DRAFT_REF_MISMATCH",
+            ),
+            (
+                admission,
+                {**payload, "content_sha256": "a" * 64},
+                409,
+                "HTTP_SCENARIO_DRAFT_REF_MISMATCH",
+            ),
+            (
+                admission.replace("/1/", "/99/"),
+                payload,
+                404,
+                "HTTP_SCENARIO_DRAFT_VERSION_NOT_FOUND",
+            ),
+            (
+                admission.replace("/1/", "/01/"),
+                payload,
+                422,
+                "HTTP_SCENARIO_EXECUTION_ADMISSION_INVALID",
+            ),
+            (newer, newer_payload, 403, "EXECUTION_NOT_APPROVED"),
+            (admission.replace("/p1/", "/p2/"), payload, 403, "PERMISSION_DENIED"),
+            (admission, {**payload, "environment": "UAT"}, 403, "EXECUTION_NOT_APPROVED"),
+            (
+                admission,
+                {**payload, "environment": "PRO"},
+                422,
+                "HTTP_SCENARIO_EXECUTION_ADMISSION_INVALID",
+            ),
+            (
+                admission,
+                {**payload, "status": "unknown"},
+                422,
+                "HTTP_SCENARIO_EXECUTION_ADMISSION_INVALID",
+            ),
+            (synthetic, synthetic_payload, 403, "HTTP_SCENARIO_SYNTHETIC_BEARER_OFFLINE_ONLY"),
+        ):
+            denied = await control.post(url, headers=operator_auth, json=body)
+            assert (denied.status_code, denied.json()) == (status, {"detail": {"code": code}})
+
+        async def unexpected_body():
+            pytest.fail("Editor request body read before project execution authorization")
+            yield b""
+
+        denied = await control.post(
+            admission,
+            headers={**AUTH, "Content-Type": "application/json"},
+            content=unexpected_body(),
+        )
+        assert denied.status_code == 403
+        rejected_plan = await control.post(
+            f"{PROJECT}/dataset-execution-admission",
+            headers=operator_auth,
+            json={"environment": "SIT", "plan": synthetic_snapshot},
+        )
+        assert rejected_plan.status_code == 422
+
+        membership.replace_execution_approvals(
+            "p1", (ExecutionApproval(**{**approval.model_dump(), "target_origins": origins[:1]}),)
+        )
+        missing_origin = await control.post(admission, headers=operator_auth, json=payload)
+        assert missing_origin.json() == {"detail": {"code": "EXECUTION_NOT_APPROVED"}}
+        assert missing_origin.status_code == 403
+
+        membership.replace_execution_approvals(
+            "p2", (ExecutionApproval(**{**approval.model_dump(), "project_id": "p2"}),)
+        )
+        membership.replace_execution_approvals("p1", ())
+        revoked = await control.post(admission, headers=operator_auth, json=payload)
+        assert revoked.json() == {"detail": {"code": "EXECUTION_NOT_APPROVED"}}
+        assert revoked.status_code == 403
+
+        membership.replace_execution_approvals("p1", (approval,))
+
+        async def revoke_role_after_body_starts():
+            membership.change("p1", "test-admin", "operator", "operator", None)
+            yield json.dumps(payload).encode()
+
+        revoked_role = await control.post(
+            admission,
+            headers={**operator_auth, "Content-Type": "application/json"},
+            content=revoke_role_after_body_starts(),
+        )
+        assert revoked_role.status_code == 403
+        assert revoked_role.json() == {"detail": {"code": "PERMISSION_DENIED"}}
+
+    items = membership.execution_audit("p1", 0).items
+    assert [(item.phase, item.decision) for item in items] == [
+        ("admission", "authorized"),
+        *[("admission", "execution_not_approved")] * 4,
+        ("admission", "permission_denied"),
+    ]
+    assert items[0].plan_sha256 == approval.plan_sha256
+    assert all(item.fencing_token is None for item in items)
+    with psycopg.connect(storage) as db:
+        for table in ("resource_leases", "outbox_events", "runner_commands"):
+            assert db.execute(
+                sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))
+            ).fetchone() == (0,)
