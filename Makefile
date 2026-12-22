@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 export UV_CACHE_DIR ?= $(CURDIR)/.local/uv-cache
 GO_BIN ?= go
-.PHONY: bootstrap test lint check mock-test mock-build smoke-tools engine-smoke engine-snapshot-smoke native-test
+.PHONY: bootstrap test lint check mock-test mock-build smoke-tools engine-smoke engine-snapshot-smoke engine-load-p07 engine-ws-p10 native-test
 
 bootstrap:
 	uv sync --locked
@@ -17,6 +17,7 @@ check: lint test
 
 mock-test:
 	cd poc/mock-services/http && $(GO_BIN) test -race ./...
+	cd poc/mock-services/ws && $(GO_BIN) test -race ./...
 
 native-test:
 	cd poc/native-executor && $(GO_BIN) test -race ./...
@@ -24,6 +25,7 @@ native-test:
 mock-build:
 	mkdir -p .local/bin
 	cd poc/mock-services/http && $(GO_BIN) build -trimpath -o $(CURDIR)/.local/bin/mock-http ./cmd/mock-http
+	cd poc/mock-services/ws && $(GO_BIN) build -trimpath -o $(CURDIR)/.local/bin/mock-ws ./cmd/mock-ws
 
 smoke-tools:
 	uv sync --locked --group engines
@@ -34,3 +36,9 @@ engine-smoke: mock-build
 
 engine-snapshot-smoke: mock-build
 	uv run --locked --group engines python scripts/engine-snapshot-smoke.py
+
+engine-load-p07: mock-build
+	uv run --locked --group engines python scripts/engine-load-p07.py
+
+engine-ws-p10: mock-build
+	uv run --locked --group engines python scripts/engine-ws-p10.py

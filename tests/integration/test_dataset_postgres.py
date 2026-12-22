@@ -2200,7 +2200,9 @@ def test_published_snapshot_follow_prepared_plans(
                 assert verification.json() == {"received": count, "matched": count, "mismatched": 0}
                 stats = client.get("/__admin/stats?namespace=published-loopback")
                 stats.raise_for_status()
-                assert stats.json() == {"received": count, "completed": count, "failed": 0}
+                observed = stats.json()
+                assert observed["received"] == observed["completed"] == count
+                assert observed["failed"] == observed["tls"]["business_requests"] == 0
                 if mode in {"default", "invalid"}:
                     assert receipt_and_stop() == ((False,), ("active", None))
                 decisions = {"success": ["authorized"], "revoked": ["execution_not_approved"]}

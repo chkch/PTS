@@ -4,7 +4,15 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import parse_qsl, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    field_validator,
+)
 
 from pts_platform.http_spec.models import canonical, strict_json
 
@@ -55,6 +63,21 @@ class SmokeSpec(BaseModel):
         if not valid:
             raise ValueError("SMOKE_TARGET_NOT_ALLOWED")
         return value
+
+    @classmethod
+    def describes(cls, url: str) -> bool:
+        """Whether `url` is a loopback fixture target under the rules above.
+
+        The smoke fixture itself is plaintext. A load or chain run may name the same
+        fixture over TLS, which differs in the scheme alone, so https is read as http here.
+        """
+        if url.startswith("https://"):
+            url = "http://" + url[8:]
+        try:
+            cls(engine="k6", url=url)
+        except ValidationError:
+            return False
+        return True
 
     @field_validator("body_json")
     @classmethod

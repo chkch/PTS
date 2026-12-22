@@ -1,11 +1,11 @@
 import gzip
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pts_platform.ingest import BatchKey, IngestScope
-from pts_platform.metrics import MetricBatch
+from pts_platform.metrics import MetricBatch, Recorder
 from pts_platform.runner_spool import RunnerSpool, SpoolError
 
 SCOPE = IngestScope(project_id="p", run_id="r", workload_id="w")
@@ -221,3 +221,18 @@ def test_timed_uploader_bounds_backoff_and_retries_same_batch(tmp_path, monkeypa
     assert delays == [1, 2, 4, 4, 1]
     assert payloads == [payloads[0]] * 5
     assert spool.upload_once(attempt) == ()
+
+
+def test_schema_v2_batch_with_slo_counts_keeps_its_exact_payload(tmp_path):
+    recorder = Recorder(**SCOPE.model_dump(), shard_id="s", attempt=1, slo_thresholds_us=(1000,))
+    recorder.record_completed(NOW, "checkout", "success", 400)
+    recorded = recorder.flush_before(NOW + timedelta(seconds=1))
+    spool = RunnerSpool(tmp_path / "runner.sqlite3")
+    spool.enqueue(recorded)
+
+    def accept(scope, body, *, encoding):
+        assert scope == SCOPE
+        assert unpack(body, encoding) == [json.loads(recorded.model_dump_json())]
+        return (key(),)
+
+    assert spool.upload_once(accept) == (key(),)

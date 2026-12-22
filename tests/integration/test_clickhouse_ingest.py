@@ -13,7 +13,7 @@ import clickhouse_connect
 import pytest
 from clickhouse_connect.driver.exceptions import OperationalError
 from pts_platform.ingest import BatchKey, IngestError, IngestScope, TelemetryIngest
-from pts_platform.metrics import MetricBatch, MetricPoint, Recorder
+from pts_platform.metrics import FAIL, INCONCLUSIVE, PASS, MetricBatch, MetricPoint, Recorder
 from pts_platform.metrics.contract import MAX_UINT64
 from pts_platform.runner_spool import RunnerSpool
 
@@ -81,6 +81,29 @@ def test_sync_ack_and_logical_dedup_across_connections(client):
     ) as reader:
         report = TelemetryIngest(reader).report(SCOPE)
     assert (report.sent, report.watermark, report.incomplete) == (2, metrics.watermark, False)
+
+
+def test_pre_v2_row_and_retransmission_have_identical_payloads(client):
+    # Reproduce a row from main written before the loss of its ACK.
+    original = batch().model_dump(mode="json")
+    original.pop("slo_thresholds_us", None)
+    original["points"][0].pop("slo_counts", None)
+    payload = json.dumps(original, separators=(",", ":"))
+    key = BatchKey.from_batch(batch()).model_dump()
+    client.insert(
+        "perf_metric_batches",
+        [[*key.values(), payload]],
+        column_names=[*key, "payload"],
+    )
+    ingest = TelemetryIngest(client)
+    ingest.accept(SCOPE, f"[{payload}]".encode())
+    assert client.query(
+        "SELECT count(), uniqExact(payload) FROM perf_metric_batches"
+    ).first_row == (
+        2,
+        1,
+    )
+    assert ingest.report(SCOPE).sent == 2
 
 
 def test_lost_write_confirmation_allows_retransmission(client, monkeypatch):
@@ -188,7 +211,7 @@ def test_histogram_and_uint64_counters_survive_storage(client):
 
     assert (report.completed, report.failed, report.timeout) == (2, 1, 1)
     assert report.art_us == 250
-    assert report.quantile(0.95) == (250, 500)
+    assert report.quantile(0.95) == (393, 412)
     assert report.bytes_sent == MAX_UINT64
 
 
@@ -248,11 +271,16 @@ def test_database_receipt_ttl_removes_expired_parts_in_background(client):
     print(f"Background TTL and part cleanup completed in {monotonic() - started:.3f}s")
 
 
-def test_known_distribution_survives_batched_replay_and_reports_quantile_bounds(client):
-    durations = [980] * 600 + [1950] * 540 + [2100] * 12 + [4900] * 36 + [12_000_000] * 12
+KNOWN_DURATIONS = [980] * 600 + [1950] * 540 + [2100] * 12 + [4900] * 36 + [12_000_000] * 12
+
+
+def record_known_distribution(durations, thresholds=()):
+    """Two shards, two one-second windows, statuses mixed by sample index."""
     batches = []
     for shard, offset in (("s1", 0), ("s2", 2)):
-        recorder = Recorder(**SCOPE.model_dump(), shard_id=shard, attempt=1)
+        recorder = Recorder(
+            **SCOPE.model_dump(), shard_id=shard, attempt=1, slo_thresholds_us=thresholds
+        )
         for window in range(2):
             at = START + timedelta(seconds=window)
             for index in range(offset + window, len(durations), 4):
@@ -265,8 +293,12 @@ def test_known_distribution_survives_batched_replay_and_reports_quantile_bounds(
                 recorder.record_scheduled(at, "checkout")
                 recorder.record_dropped(at, "checkout")
             batches.append(recorder.flush_before(at + timedelta(seconds=1)))
+    return batches
 
-    first_a, second_a, first_b, second_b = batches
+
+def test_known_distribution_survives_batched_replay_and_reports_quantile_bounds(client):
+    durations = KNOWN_DURATIONS
+    first_a, second_a, first_b, second_b = record_known_distribution(durations)
     ingest = TelemetryIngest(client)
     expected_producers = {("s1", 1), ("s2", 1)}
     ingest.accept(SCOPE, wire(second_a, first_b))
@@ -290,11 +322,11 @@ def test_known_distribution_survives_batched_replay_and_reports_quantile_bounds(
     assert client.query("SELECT count() FROM perf_metric_batches").first_row == (5,)
 
     for percentile, bounds, within_target in (
-        (50, (500, 1000), True),
-        (95, (1000, 2000), True),
-        (96, (2000, 5000), False),
-        (99, (2000, 5000), True),
-        (100, (10_000_000, None), False),
+        (50, (944, 991), True),
+        (95, (1868, 1962), True),
+        (96, (2060, 2163), True),
+        (99, (4721, 4957), True),
+        (100, (9_538_615, None), False),
     ):
         rank = (percentile * len(durations) + 99) // 100
         truth = sorted(durations)[rank - 1]
@@ -310,6 +342,46 @@ def test_known_distribution_survives_batched_replay_and_reports_quantile_bounds(
                 f"P{percentile}: raw {truth}us, bounds {bounds}us, "
                 f"upper error {(upper - truth) / truth:.2%}"
             )
+
+
+def test_schema_v2_slo_counts_and_gate_decisions_survive_storage(client):
+    durations = KNOWN_DURATIONS
+    thresholds = (1000, 2000, 5000)
+    ingest = TelemetryIngest(client)
+    for batch in record_known_distribution(durations, thresholds):
+        ingest.accept(SCOPE, wire(batch))
+    report = ingest.report(SCOPE, expected_producers={("s1", 1), ("s2", 1)})
+    assert (report.incomplete, report.histogram_schema, report.duration_count) == (
+        False,
+        2,
+        len(durations),
+    )
+
+    # Every frozen threshold: the share of samples at or below it is exact.
+    expected_counts = tuple(
+        sum(duration <= limit for duration in durations) for limit in thresholds
+    )
+    assert report.slo_counts == expected_counts == (600, 1140, 1188)
+    assert [count / len(durations) for count in report.slo_counts] == [0.5, 0.95, 0.99]
+
+    for percentile in (50, 95, 99):
+        rank = -(-percentile * len(durations) // 100)
+        truth = sorted(durations)[rank - 1]
+        lower, upper = report.quantile(percentile / 100)
+        assert lower < truth <= upper
+        # 5 % plus the one-microsecond round-up of the bucket's upper bound.
+        assert (upper - lower) * 100 <= 5 * lower + 100
+        print(
+            f"P{percentile}: raw {truth}us, interval ({lower}us, {upper}us], "
+            f"width {(upper - lower) / lower:.2%}"
+        )
+
+    # Gate samples inside, outside and across the P95 interval; then the exact counts.
+    assert report.judge(0.95, 1962, slo_thresholds=thresholds) is PASS
+    assert report.judge(0.95, 1867, slo_thresholds=thresholds) is FAIL
+    assert report.judge(0.95, 1900, slo_thresholds=thresholds) is INCONCLUSIVE
+    assert report.judge(0.95, 2000, slo_thresholds=thresholds) is PASS
+    assert report.judge(0.95, 1000, slo_thresholds=thresholds) is FAIL
 
 
 def test_runner_replays_after_lost_ack_without_double_counting(client, tmp_path):

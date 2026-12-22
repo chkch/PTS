@@ -307,6 +307,7 @@ def run_batch(
             workload_id=telemetry.workload_id,
             shard_id=telemetry.shard_id,
             attempt=telemetry.attempt,
+            slo_thresholds_us=telemetry.slo_thresholds_us,
         )
     served = threading.Event()
 

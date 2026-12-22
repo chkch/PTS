@@ -14,6 +14,7 @@ from urllib.request import ProxyHandler, build_opener
 
 from pts_platform.engines.models import SmokeSpec
 from pts_platform.engines.smoke import VERSIONS, run_smoke
+from pts_platform.engines.truth import http_totals
 
 root = Path(__file__).resolve().parents[1]
 run_root = root / ".local/poc" / ("engines-" + uuid.uuid4().hex)
@@ -34,7 +35,7 @@ try:
 
     def truth(namespace):
         with opener.open(origin + "/__admin/stats?namespace=" + namespace, timeout=2) as response:
-            return json.load(response)
+            return http_totals(json.load(response))
 
     for engine in ("k6", "locust"):
         executable = root / (".local/bin/k6" if engine == "k6" else ".venv/bin/locust")

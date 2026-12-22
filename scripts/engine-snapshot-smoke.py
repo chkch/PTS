@@ -16,6 +16,7 @@ from pts_platform.datasets.models import DatasetDefinition, ShardDemand
 from pts_platform.datasets.parser import parse_dataset
 from pts_platform.engines.batch import fixture_wire_digest, prepare_batch, run_batch
 from pts_platform.engines.snapshot_metrics import SnapshotTelemetry
+from pts_platform.engines.truth import http_totals
 from pts_platform.http_spec.models import HttpConfig, HttpRequestSpec, Layer, ProfileRef, SecretRef
 from pts_platform.http_spec.resolver import resolve_http
 from pts_platform.http_spec.runtime import RuntimeSigner
@@ -133,11 +134,17 @@ try:
                 directory,
                 timeout_seconds=12,
                 telemetry=SnapshotTelemetry(
-                    spool=spool, workload_id="snapshot", shard_id="s", attempt=1, operation="echo"
+                    spool=spool,
+                    workload_id="snapshot",
+                    shard_id="s",
+                    attempt=1,
+                    operation="echo",
+                    # One microsecond is never met and one second always is on the loopback Mock.
+                    slo_thresholds_us=(1, 1_000_000),
                 ),
             )
             with opener.open(origin + "/__admin/stats?namespace=" + namespace, timeout=2) as r:
-                counts = json.load(r)
+                counts = http_totals(json.load(r))
             with opener.open(
                 origin + "/__admin/verification?namespace=" + namespace, timeout=2
             ) as r:
@@ -177,6 +184,14 @@ try:
                 or sum(metrics.bucket_counts) != 2
             ):
                 raise RuntimeError(f"BATCH_TELEMETRY_FAILED {engine}/{case}: {metrics}")
+            lower, upper = metrics.quantile(1.0)
+            if (
+                metrics.histogram_schema != 2
+                or metrics.slo_counts != (0, 2)
+                or upper is None
+                or (lower > 0 and (upper - lower) * 100 > 5 * lower + 100)
+            ):
+                raise RuntimeError(f"BATCH_TELEMETRY_SCHEMA_FAILED {engine}/{case}: {metrics}")
             hashes = {}
             for artifact in directory.iterdir():
                 if artifact.is_file():
@@ -197,7 +212,10 @@ try:
                         "sent": metrics.sent,
                         "completed": metrics.completed,
                         "failed": metrics.failed,
+                        "histogram_schema": metrics.histogram_schema,
+                        "slo_counts": metrics.slo_counts,
                         "bucket_counts": metrics.bucket_counts,
+                        "p100_interval_us": [lower, upper],
                         "incomplete": metrics.incomplete,
                     },
                     "artifacts_sha256": hashes,

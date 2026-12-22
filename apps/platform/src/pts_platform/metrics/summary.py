@@ -1,12 +1,25 @@
 """Logical-batch deduplication, conservative watermark, and histogram arithmetic."""
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
 
-from .contract import BUCKET_COUNT, BUCKET_UPPERS_US, MetricBatch
+from .contract import BUCKET_COUNTS, BUCKET_UPPERS, MAX_UINT64, MetricBatch, frozen_thresholds
 from .recorder import COUNTERS
+
+PASS = "PASS"
+FAIL = "FAIL"
+INCONCLUSIVE = "INCONCLUSIVE"
+
+
+def _rank(q: float, count: int) -> int:
+    """Nearest-rank position of quantile `q` among `count` samples."""
+    if type(q) not in {int, float} or not 0 < q <= 1:
+        raise ValueError("QUANTILE_INVALID")
+    # Use the decimal quantile and integer counts across the entire batch range.
+    return math.ceil(Fraction(str(q)) * count)
 
 
 @dataclass(frozen=True)
@@ -23,6 +36,9 @@ class Aggregate:
     bytes_sent: int
     bytes_received: int
     bucket_counts: tuple[int, ...]
+    histogram_schema: int | None
+    slo_counts: tuple[int, ...]
+    slo_thresholds_us: tuple[int, ...]
     watermark: datetime | None
     incomplete: bool
 
@@ -31,23 +47,51 @@ class Aggregate:
         return self.duration_sum_us / self.duration_count if self.duration_count else None
 
     def quantile(self, q: float) -> tuple[int, int | None] | None:
-        if type(q) not in {int, float} or not math.isfinite(q) or not 0 < q <= 1:
-            raise ValueError("QUANTILE_INVALID")
-        if not self.duration_count:
+        """The [lower, upper] bucket that holds the nearest rank of `q`; None without samples."""
+        rank = _rank(q, max(self.duration_count, 1))
+        schema = self.histogram_schema
+        if not self.duration_count or schema is None:
             return None
-        # Use the decimal quantile and integer counts across the entire batch range.
-        rank = math.ceil(Fraction(str(q)) * self.duration_count)
+        uppers = BUCKET_UPPERS[schema]
         cumulative = 0
         for index, count in enumerate(self.bucket_counts):
             cumulative += count
             if cumulative >= rank:
-                lower = 0 if index == 0 else BUCKET_UPPERS_US[index - 1]
-                upper = BUCKET_UPPERS_US[index] if index < len(BUCKET_UPPERS_US) else None
+                lower = 0 if index == 0 else uppers[index - 1]
+                upper = uppers[index] if index < len(uppers) else None
                 return lower, upper
         raise ValueError("METRIC_BUCKET_INVALID")
 
+    def judge(self, q: float, limit_us: int, *, slo_thresholds: Sequence[int] | None = None) -> str:
+        """Decide the absolute SLO "q-quantile <= limit_us" as PASS, FAIL or INCONCLUSIVE.
 
-def aggregate(batches, *, expected_producers=None) -> Aggregate:
+        A limit that is one of the run's frozen SLO thresholds is decided exactly from
+        `slo_counts`. Any other limit uses the quantile interval; an interval that touches
+        both sides of the limit, or an unbounded one, is INCONCLUSIVE.
+        """
+        rank = _rank(q, max(self.duration_count, 1))
+        if type(limit_us) is not int or not 0 <= limit_us <= MAX_UINT64:
+            raise ValueError("METRIC_SLO_INVALID")
+        if (
+            slo_thresholds is not None
+            and frozen_thresholds(slo_thresholds) != self.slo_thresholds_us
+        ):
+            raise ValueError("METRIC_SLO_MISMATCH")
+        if self.incomplete or not self.duration_count:
+            return INCONCLUSIVE
+        if limit_us in self.slo_thresholds_us:
+            within = self.slo_counts[self.slo_thresholds_us.index(limit_us)]
+            return PASS if within >= rank else FAIL
+        lower, upper = self.quantile(q)
+        if upper is None:
+            return INCONCLUSIVE
+        if upper <= limit_us:
+            return PASS
+        return FAIL if lower > limit_us else INCONCLUSIVE
+
+
+def unique_batches(batches) -> tuple[MetricBatch, ...]:
+    """Deduplicate exact retries in one scope, rejecting conflicting payloads."""
     dedup = {}
     scope = None
     for batch in batches:
@@ -61,11 +105,29 @@ def aggregate(batches, *, expected_producers=None) -> Aggregate:
         if key in dedup and dedup[key] != batch:
             raise ValueError("METRIC_BATCH_CONFLICT")
         dedup[key] = batch
+    return tuple(dedup.values())
+
+
+def aggregate(batches, *, expected_producers=None) -> Aggregate:
+    distinct = unique_batches(batches)
+    # Bucket counts of different schemas and SLO counts of different lists are never merged.
+    schema = thresholds = None
+    for batch in distinct:
+        if batch.points:
+            current_schema = batch.points[0].histogram_schema
+            if schema is not None and current_schema != schema:
+                raise ValueError("METRIC_SCHEMA_MIXED")
+            schema = current_schema
+        if batch.points or batch.slo_thresholds_us:
+            if thresholds is not None and batch.slo_thresholds_us != thresholds:
+                raise ValueError("METRIC_SLO_MISMATCH")
+            thresholds = batch.slo_thresholds_us
     totals = dict.fromkeys(COUNTERS, 0)
-    buckets = [0] * BUCKET_COUNT
+    buckets = [0] * BUCKET_COUNTS[schema] if schema else []
+    slo_counts = [0] * len(thresholds or ())
     by_producer = {}
-    incomplete = not bool(dedup)
-    for batch in dedup.values():
+    incomplete = not distinct
+    for batch in distinct:
         producer = (batch.shard_id, batch.attempt)
         by_producer.setdefault(producer, []).append(batch)
         incomplete |= batch.incomplete
@@ -74,6 +136,8 @@ def aggregate(batches, *, expected_producers=None) -> Aggregate:
                 totals[name] += getattr(point, name)
             for index, count in enumerate(point.bucket_counts):
                 buckets[index] += count
+            for index, count in enumerate(point.slo_counts):
+                slo_counts[index] += count
     if expected_producers is not None:
         expected = set(expected_producers)
         if not set(by_producer).issubset(expected):
@@ -93,6 +157,9 @@ def aggregate(batches, *, expected_producers=None) -> Aggregate:
     return Aggregate(
         **totals,
         bucket_counts=tuple(buckets),
+        histogram_schema=schema,
+        slo_counts=tuple(slo_counts),
+        slo_thresholds_us=thresholds or (),
         watermark=min(watermarks) if watermarks else None,
         incomplete=incomplete,
     )

@@ -17,6 +17,7 @@ import (
 
 func main() {
 	address := flag.String("addr", "127.0.0.1:0", "loopback listen address")
+	useTLS := flag.Bool("tls", false, "serve TLS with a throwaway authority for 127.0.0.1")
 	flag.Parse()
 	host, _, err := net.SplitHostPort(*address)
 	if err != nil || host != "127.0.0.1" {
@@ -30,7 +31,18 @@ func main() {
 		listener.Close()
 		log.Fatal("reserved port")
 	}
-	server := &http.Server{Handler: mockhttp.NewHandler(), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 4 * time.Second, IdleTimeout: 5 * time.Second}
+	handler := mockhttp.NewHandler().(*mockhttp.Handler)
+	announce := map[string]any{"address": "http://" + listener.Addr().String()}
+	var secure net.Listener = listener
+	if *useTLS {
+		secure, err = handler.TLSListener(listener)
+		if err != nil {
+			log.Fatal(err)
+		}
+		announce["address"] = "https://" + listener.Addr().String()
+		announce["ca"] = string(handler.AuthorityPEM())
+	}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 4 * time.Second, IdleTimeout: 5 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
@@ -41,8 +53,8 @@ func main() {
 			server.Close()
 		}
 	}()
-	json.NewEncoder(os.Stdout).Encode(map[string]string{"address": "http://" + listener.Addr().String()})
-	if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
+	json.NewEncoder(os.Stdout).Encode(announce)
+	if err := server.Serve(secure); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
 }

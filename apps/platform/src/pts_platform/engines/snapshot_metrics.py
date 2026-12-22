@@ -1,11 +1,12 @@
 """Normalize bounded native-engine request samples into the shared metric contract."""
 
-import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from pts_platform.http_spec.models import strict_json
 from pts_platform.metrics import MetricBatch, Recorder
+from pts_platform.metrics.contract import frozen_thresholds
 from pts_platform.runner_spool import RunnerSpool
 
 METRIC_FILE = "telemetry.jsonl"
@@ -19,6 +20,14 @@ class SnapshotTelemetry:
     shard_id: str
     attempt: int
     operation: str
+    # The run's frozen SLO threshold list, in microseconds and in its frozen order.
+    slo_thresholds_us: tuple[int, ...] = ()
+
+    def __post_init__(self):
+        # A frozen dataclass alone leaves caller-owned lists mutable until run_batch.
+        # Recorder validates the whole tuple again before any engine can start.
+        if not isinstance(self.slo_thresholds_us, tuple):
+            object.__setattr__(self, "slo_thresholds_us", frozen_thresholds(self.slo_thresholds_us))
 
 
 def collect_engine_metrics(
@@ -43,7 +52,7 @@ def collect_engine_metrics(
     latest = None
     for line in raw[:_MAX_METRIC_BYTES].splitlines():
         try:
-            point = json.loads(line)
+            point = strict_json(line.decode("utf-8"))
             if point["type"] != "Point":
                 continue
             metric = point["metric"]
@@ -73,7 +82,7 @@ def collect_engine_metrics(
                 completed += 1
                 failed += status != "success"
             latest = at if latest is None else max(latest, at)
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
             incomplete = True
 
     if (
