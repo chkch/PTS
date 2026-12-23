@@ -25,6 +25,7 @@ type formalWorkerInput struct {
 type workerRequest struct {
 	Operation string
 	Deadline  time.Time
+	Sample    *httpSample
 }
 
 type workerReply struct {
@@ -48,7 +49,7 @@ func RunFormalWorker(channel io.ReadWriter) int {
 	call := func(ctx context.Context, operation string) (workerReply, error) {
 		var reply workerReply
 		deadline, _ := ctx.Deadline()
-		if output.Encode(workerRequest{operation, deadline}) != nil ||
+		if output.Encode(workerRequest{Operation: operation, Deadline: deadline}) != nil ||
 			input.Decode(&reply) != nil || !reply.Allowed {
 			return reply, errTargetDenied
 		}
@@ -66,14 +67,21 @@ func RunFormalWorker(channel io.ReadWriter) int {
 		reply, err := call(ctx, "lookup")
 		return reply.Addresses, err
 	}
-	state, _ := executePreparedPlan(context.Background(), &command, target, preparer)
+	report := func(sample httpSample) error {
+		var reply workerReply
+		if output.Encode(workerRequest{Operation: "sample", Sample: &sample}) != nil || input.Decode(&reply) != nil || !reply.Allowed {
+			return ErrInvalid
+		}
+		return nil
+	}
+	state, _ := executePreparedPlan(context.Background(), &command, target, preparer, report)
 	if state != Completed {
 		return 1
 	}
 	return 0
 }
 
-func serveFormalWorker(ctx context.Context, channel net.Conn, config formalWorkerInput, target *TargetClient) error {
+func serveFormalWorker(ctx context.Context, channel net.Conn, config formalWorkerInput, target *TargetClient, samples *[]httpSample) error {
 	output, input := json.NewEncoder(channel), json.NewDecoder(channel)
 	if err := output.Encode(config); err != nil {
 		return err
@@ -86,6 +94,13 @@ func serveFormalWorker(ctx context.Context, channel net.Conn, config formalWorke
 		bounded, cancel := context.WithDeadline(ctx, request.Deadline)
 		var reply workerReply
 		switch request.Operation {
+		case "sample":
+			if len(*samples) >= maxPlanRows || !validSample(request.Sample) {
+				cancel()
+				return ErrInvalid
+			}
+			*samples = append(*samples, *request.Sample)
+			reply.Allowed = true
 		case "lookup":
 			addresses, err := target.lookup(bounded, "ip", target.host)
 			reply = workerReply{Allowed: err == nil, Addresses: addresses}
@@ -101,10 +116,10 @@ func serveFormalWorker(ctx context.Context, channel net.Conn, config formalWorke
 
 func (e *Executor) supervisePreparedPlan(
 	ctx context.Context, command *runnerpb.RunnerCommand, target *TargetClient, preparer *PlanPreparer,
-) (State, string) {
+) (State, string, []httpSample) {
 	payload, err := proto.Marshal(command)
 	if err != nil {
-		return Failed, ""
+		return Failed, "", nil
 	}
 	config := formalWorkerInput{Command: payload, Python: preparer.python}
 	for endpoint := range target.allowed {
@@ -120,7 +135,7 @@ func (e *Executor) supervisePreparedPlan(
 	}
 	syscall.ForkLock.RUnlock()
 	if err != nil {
-		return Failed, ""
+		return Failed, "", nil
 	}
 	parent := os.NewFile(uintptr(fds[0]), "formal-parent")
 	child := os.NewFile(uintptr(fds[1]), "formal-worker")
@@ -128,7 +143,7 @@ func (e *Executor) supervisePreparedPlan(
 	channel, err := net.FileConn(parent)
 	parent.Close()
 	if err != nil {
-		return Failed, ""
+		return Failed, "", nil
 	}
 	defer channel.Close()
 	cmd := exec.Command(e.supervisorPath, e.supervisorPath, "formal-worker")
@@ -136,7 +151,7 @@ func (e *Executor) supervisePreparedPlan(
 	cmd.Stdin = child
 	watch, err := startSupervised(cmd, command.GetLease().GetExpiresAt().AsTime())
 	if err != nil {
-		return Failed, ""
+		return Failed, "", nil
 	}
 	child.Close()
 	stop := context.AfterFunc(ctx, func() { watch.lifeline.Close() })
@@ -149,15 +164,16 @@ func (e *Executor) supervisePreparedPlan(
 		killGroup(cmd.Process.Pid, syscall.SIGKILL)
 		finished <- watch.exitCode()
 	}()
-	err = serveFormalWorker(ctx, channel, config, target)
+	var samples []httpSample
+	err = serveFormalWorker(ctx, channel, config, target, &samples)
 	watch.lifeline.Close()
 	code := <-finished
 	switch {
 	case code == supervisor.ExpiredExitCode:
-		return Expired, ""
+		return Expired, "", samples
 	case code == 0 && err == io.EOF:
-		return Completed, command.GetDatasetInput().GetReadPolicy().GetExhaustion()
+		return Completed, command.GetDatasetInput().GetReadPolicy().GetExhaustion(), samples
 	default:
-		return Failed, ""
+		return Failed, "", samples
 	}
 }

@@ -17,3 +17,7 @@ J01只提供预留及查询，不自动启动Gateway、Outbox Worker或Runner；
 ## J02 显式生产已发布执行
 
 Gateway新增published_job_nodes及CLI --published-http-nodes，要求正式计划启用、证书节点显式在清单、客户端同时声明FORMAL_PLAN_V1/PUBLISHED_SNAPSHOT_V1。独立Go FollowPublishedPreparedPlans与pts-runner入口执行多行固定版本请求；原有测试入口与未发布计划入口不扩权。每次连接继续复核原计划、成员、PG审批、租约和固定数字端点。控制流断线取消工作，对账后重连，claim防止同fence重发，Supervisor硬TTL沿用。运行配置/命令见[Runner说明](../../operations/native-runner.md)，证据见[J02验证](../../poc/D08-runner-validation.md)。J03之前result保持pending。
+
+## J03 M01 真实指标密封
+
+生产Runner现在把有限HTTP请求的完整响应观察先密封到执行根目录metrics.sqlite，再报告本地完成。批次身份取原命令project/run/http/attempt，workload固定http，按原行段校验；无URL/正文/Header入队。具体上限和不完整规则见[M01验证](../../poc/D08-metrics-validation.md)。M02上传与M03结果判定完成前，result继续pending；M04正式Secret接入也仍待实现。

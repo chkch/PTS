@@ -162,6 +162,10 @@ func run(ctx context.Context, path string) (code int) {
 			code = 1
 		}
 	}()
+	if os.Setenv("PTS_RUNNER_METRICS_DB", filepath.Join(local.Root(), "metrics.sqlite")) != nil {
+		fmt.Fprintln(os.Stderr, errConfiguration)
+		return 2
+	}
 	preparer, err := native.NewPlanPreparer(config.Python)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, errConfiguration)

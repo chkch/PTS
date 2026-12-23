@@ -30,7 +30,10 @@ jobs = job_tests.jobs
 deployment = access_tests.deployment
 
 
-@pytest.mark.parametrize("mode", ["enabled", "not-enabled", "wrong-node", "revoked-between"])
+@pytest.mark.parametrize(
+    "mode",
+    ["enabled", "not-enabled", "wrong-node", "revoked-between", "metrics", "metrics-revoked"],
+)
 def test_published_http_runtime_executes_only_explicitly_enabled_node(
     jobs, tmp_path, formal_runner_binary, mode
 ):
@@ -41,7 +44,7 @@ def test_published_http_runtime_executes_only_explicitly_enabled_node(
     class Target(BaseHTTPRequestHandler):
         def do_GET(self):
             received.append(self.path)
-            if mode == "revoked-between":
+            if mode in ("revoked-between", "metrics-revoked"):
                 membership.replace_execution_approvals("p1", ())
             self.send_response(204)
             self.end_headers()
@@ -107,7 +110,7 @@ def test_published_http_runtime_executes_only_explicitly_enabled_node(
             formal_enabled=True,
             published_job_nodes=(
                 {"n"}
-                if mode in ("enabled", "revoked-between")
+                if mode in ("enabled", "revoked-between", "metrics", "metrics-revoked")
                 else {"peer"}
                 if mode == "wrong-node"
                 else ()
@@ -147,16 +150,48 @@ def test_published_http_runtime_executes_only_explicitly_enabled_node(
                 **os.environ,
                 "PTS_TEST_FORMAL_PLAN_RUNNER": str(config),
                 "PTS_RUNNER_DATASET_DSN": dsn,
+                **(
+                    {"PTS_RUNNER_METRICS_DB": str(tmp_path / "metrics.sqlite")}
+                    if mode in ("metrics", "metrics-revoked")
+                    else {}
+                ),
             },
         ) as runner:
             try:
-                if mode in ("enabled", "revoked-between"):
+                if mode in ("enabled", "revoked-between", "metrics", "metrics-revoked"):
                     eventually("published HTTP job stop evidence", stopped, timeout=10)
-                    assert len(received) == (2 if mode == "enabled" else 1)
+                    assert len(received) == (2 if mode in ("enabled", "metrics") else 1)
                     result = second.get(
                         "/api/v1/projects/p1/runs/runtime-job", headers=bearer(tokens)
                     ).json()
                     assert result["state"] == "stopped" and result["result"] == "pending"
+                    if mode in ("metrics", "metrics-revoked"):
+                        import sqlite3
+
+                        from pts_platform.metrics import MetricBatch, aggregate
+
+                        with sqlite3.connect(tmp_path / "metrics.sqlite") as db:
+                            records = db.execute("SELECT payload FROM pending_batches").fetchall()
+                        assert len(records) == 1
+                        batch = MetricBatch.model_validate_json(records[0][0])
+                        totals = aggregate((batch,), expected_producers={("http", 1)})
+                        if mode == "metrics":
+                            assert (
+                                totals.scheduled,
+                                totals.sent,
+                                totals.completed,
+                                totals.success,
+                            ) == (2, 2, 2, 2)
+                            assert not totals.incomplete
+                        else:
+                            assert (
+                                totals.scheduled,
+                                totals.sent,
+                                totals.completed,
+                                totals.dropped,
+                            ) == (2, 1, 1, 1)
+                            assert totals.incomplete
+                        assert origin.encode() not in records[0][0]
                 else:
                     import time
 

@@ -129,7 +129,10 @@ func (e *Executor) runPreparedPlan(
 	e.runs[id] = r
 	e.mu.Unlock()
 
-	state, exhaustion := e.supervisePreparedPlan(work, command, target, preparer)
+	state, exhaustion, samples := e.supervisePreparedPlan(work, command, target, preparer)
+	if err := sealPlanMetrics(command, preparer, samples, state == Completed); err != nil {
+		state, exhaustion = Failed, ""
+	}
 	r.mu.Lock()
 	switch {
 	case r.status.State == Stopped:
@@ -151,6 +154,7 @@ func (e *Executor) runPreparedPlan(
 
 func executePreparedPlan(
 	ctx context.Context, command *runnerpb.RunnerCommand, target *TargetClient, preparer *PlanPreparer,
+	observe func(httpSample) error,
 ) (State, string) {
 	batch, err := preparer.Prepare(ctx, command)
 	if err != nil {
@@ -160,11 +164,11 @@ func executePreparedPlan(
 		if ctx.Err() != nil {
 			return Stopped, ""
 		}
-		response, err := row.Do(ctx, target)
-		if err != nil {
+		sample := observeRequest(ctx, row, target)
+		if observe != nil && observe(sample) != nil {
 			return Failed, ""
 		}
-		if err := response.Body.Close(); err != nil || response.StatusCode < 200 || response.StatusCode >= 300 {
+		if sample.Status != "success" {
 			return Failed, ""
 		}
 	}
