@@ -4,6 +4,8 @@
 
 本项目按切片交付，尚未成为完整的压测平台。进度不在本文件维护：验收状态以追踪矩阵为准，最新交付记录见 [loop 检查点](docs/plans/loop-state.md)。后续按 SDD 规格 → 设计 → 任务 → TDD Red/Green/Refactor 逐个切片交付。
 
+最新交付缺口、依赖及分批执行顺序见[交付盘点与滚动计划](docs/plans/delivery-readiness.md)。该计划区分 HTTP 首发、基础版、完整 V1.2 与 Scale 认证。
+
 ## 开发与验证
 
 需要 Python 3.12、uv（当前验证 0.13.9）、GNU Make。无需 Docker、模型凭据或被测服务。
@@ -12,6 +14,13 @@
 make bootstrap   # 按 uv.lock 安装依赖到 .venv
 make check       # Ruff 静态/格式检查 + pytest
 uv build         # 构建 wheel / sdist
+```
+
+任务期间只运行受影响用例，一批相关任务完成后再扩大范围。两个入口必须显式指定 TESTS；全量 `make check` 留到公共契约变更或发布候选。
+
+```bash
+make test-task TESTS='tests/unit/test_engine_density.py'
+make test-batch TESTS='tests/unit/test_engine_ws.py tests/unit/test_engine_density.py'
 ```
 
 uv 缓存默认保存在项目 `.local/uv-cache`，不进入 Git，可通过 `UV_CACHE_DIR` 覆盖。后续工程将按基线补齐 infra-up/dev/smoke-test 等入口；本次没有提供返回假成功的占位命令。
@@ -82,3 +91,14 @@ make engine-ws-p10
 uv run --locked --group engines python scripts/engine-load-p07.py https
 uv run --locked --group engines python scripts/engine-ws-p10.py tls
 ```
+
+Linux 的 S03 单机 WS 密度探索使用独立配置，不修改本地 1000 连接默认配额。先跑单档，通过后再重复或升档；FD、端口、内存不足会明确拒绝，采样故障或内存/持续 CPU 饱和会中止并保留证据。原始样本、资源采样、报告及 SHA-256 清单保存在新的 `.local/poc/ws-density-*`。需要 Linux `/proc`、cgroup v2 和已安装的真实 k6、WS Mock。
+
+```bash
+# 先单档筛查；已有工具时可直接运行脚本，避免重复构建 Mock。
+make engine-ws-density DENSITY_ARGS='--connections 1000 --connect-rate 500 --repeats 1 --tls plain'
+# 只有较低档通过后再扩大，默认每档三次、明文和 TLS。
+uv run --locked python scripts/engine-ws-density.py --connections 1000,5000,10000
+```
+
+500/1000/2000 每秒建连分别使用 `--connect-rate`；`--message-rate 100` 可固定连接数单独验证消息速率。当前入口只访问自行启动的同机回环 Mock，不作为独立主机 S03、业务容量或 Scale 认证通过的证据。详见[规格](docs/specs/006g-linux-ws-density/spec.md)。

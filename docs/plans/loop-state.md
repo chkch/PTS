@@ -1,5 +1,11 @@
 # V1.2 循环检查点
 
+## 当前有效执行计划
+
+本地上传 dev 的增量与评审修复已同步至 `main` 的 `9dd5dd5`，对应 CI 全部通过。旧章节中的推送拒绝记录为已解决历史。当前云机已具备 Linux x86_64 环境，但只有 2 CPU / 8 GiB，与独立 Scale 环境不同。用户已要求继续盘点、拆分并实施，原“暂停/下一轮单独授权”不再阻止本次回环验证。
+
+当前任务以[交付盘点与滚动计划](delivery-readiness.md)为准，先完成 D01–D04 与 S006-G 密度验证，再按依赖推进。任务期间只跑增量测试，多项任务后再扩大相关回归；完整独立主机 S03 技术出口仍为后续产品化的前置，不用同机回环替代。
+
 ## 已交付事项
 
 - 交付 Foundation 49040617555 双平台脱敏发布证据及 SHA-256 清单，保存从 CI 引擎作业核对的逐例结果。[发布证据](../poc/foundation-49040617555.md)
@@ -346,8 +352,8 @@
 
 ## 待办
 
-- 本地 `dev` 已包含指标 schema v2、固定到达率负载、WS Mock 和 HTTP Mock 故障的全部变更，但 `origin` 推送被拒（`ltp-carl` 对 `chkch/PTS` 返回 403），远端没有 `dev` 分支，也没有 PR 和 CI 结果。取得写权限后推送 `dev` 并补建 PR、运行 CI。
-- S03 单机 WS 密度测试需要一台 Linux 主机，本机没有。`make engine-load-p07` 和 `make engine-ws-p10` 尚未接入 CI，需先确认共享运行器上的判定稳定，尤其是 1000 连接一档。
+- 已解决：上传 dev 的增量及修复已同步 `main`（`9dd5dd5`），CI 六个作业通过。远端无需另建 dev，Mac 未提交改动不在上传包中。
+- S03 单机 WS 密度验证正在当前 2 CPU / 8 GiB Linux 云机建立探索入口；完整验收仍需独立 Runner 与目标主机。`make engine-load-p07` 和 `make engine-ws-p10` 尚未接入 CI，需先确认共享运行器上的判定稳定，尤其是 1000 连接一档。
 - Foundation 49040617555 的原 ZIP 核验因 Cloud 下载代理返回 403 阻塞，最早于 2026-12-19 23:33:08 UTC 到期。现有持久结果来自 CI 作业，整体验收沿用追踪矩阵状态。[发布证据](../poc/foundation-49040617555.md#原-zip-来源)
 
 - FR02 的快照生成和正式预留沿用 PostgreSQL 迁移 `0014_http_api_publications`。已发布快照已通过正式命令暂存验证。同机测试节点的 mTLS 投递、接收、纯渲染、逐连接授权和固定发布快照的单请求闭环已验证。通用发布快照执行仍待接入。P02 的浏览器导入、受控断言、保存、固定版本发布和发布引用查询已自动回归。独立团队成员 ≤60 秒配置和整体验收保留 `NOT_RUN`。
@@ -359,10 +365,8 @@
 
 ## 下一轮入口
 
-基线第 16 章的顺序约束（[实施计划](V1.2-implementation.md)）：先在本机取得 P07 本机档（k6 100–500 RPS，稳态偏差≤5%，dropped 为 0）和 P18 指标精度的实测证据，再在一台 Linux 主机完成 S03 单机 WS 密度测试。本机的两项证据已于 2026-12-15 取得：S004-C 在 Apple M4 上通过，S005-P 在 ClickHouse 上通过。S006-A 的 WS Mock 和连接、消息控制也已在本机验证，P10 的两组独立扫描已通过，S004-D 的 HTTP Mock 故障和 ground truth 已在本机通过，WS Mock 的乱序故障、两种 Mock 的分布延迟、WS Mock 的服务端推送与 clientOrderId 事件和 WS 的建连速率控制也已通过，基线 19.9 的 WS 一行都有本机证据。S006-E 补上了重连上限的判定和服务端心跳，S006-F 补上了单条连接的重连退避；S004-E 到 S004-H 为 HTTP Mock 补上了业务码、订单链路、JWT 与 API Key 鉴权、Header 继承和漏斗的概率统计，S004-I 补上了阶梯和突发两种负载模式，S004-J 补上了两种 Mock 的 TLS 和 https/wss 负载，对应 P08 的 TLS 一项。下一步仍是在一台 Linux 主机上完成 S03 单机 WS 密度测试和每秒 500–2000 个连接的建连速率验证。本机循环按用户 2026-12-16 的要求在 S004-J 结束后暂停；恢复时从取得 Linux 主机开始，下面的入口和验收项保持不变。在此之前继续暂停新增租约、故障注入等控制面子切片和资产草稿类子切片。下列入口中的验收项不受影响。
+按[交付盘点与滚动计划](delivery-readiness.md)执行。D01–D03 已交付，D04 的 1k 明文连续三次通过，1k TLS 建连速率失败，5k/10k 未运行。代码、判定与原始证据索引见 [S006-G 验证记录](../poc/S006G-validation.md)。完整 S03 仍为后续产品化前置。
 
-下一轮单独授权后，按[串行命令绑定契约](../specs/b03-serial-http-scenario-draft/spec.md#串行命令绑定契约)接入 [Runner RPC](../../proto/pts_platform/runner_proto/runner.proto) 的步骤身份字段，调用[现有 PostgreSQL 步骤身份重检](../../apps/platform/src/pts_platform/leases/postgres.py)。验证证书节点、命令、当前租约、完整计划以及精确步骤和 Runner 端点白名单。P05 正式运行和指定环境验收待单独授权。
+先在独立 Runner 与目标的 Linux 环境复现 TLS 500/s 建连瓶颈，并补齐密度、建连速率、消息速率、TLS 与三次重复。完成技术 Go/No-Go 后进入 D05 正式 Runner 迁移，继而按新任务表推进正式 HTTP 闭环、Vue 界面、报告和 Lite 部署。
 
-P02 独立团队成员验收待参与人员与单独授权明确后开始。按[浏览器调试验收步骤](../specs/p02-browser-http-debug/spec.md#任务与验收)使用受控 Mock 和合成参数。从打开页面计时，到配置完成且可发送时停止，核验 V1.2 的 ≤60 秒要求。另报打开页面到结果出现的用时，并独立核对实际请求和断言。正式发布快照执行、真实目标与跨主机验证另行授权。
-
-指定非生产部署及授权目标确认后，在独立 Runner 和 Gateway 主机采集跨内核分区、主机故障及 K8s 与 VM 或物理机混合部署证据。按清单填写脱敏代号，用 `python3 scripts/runner-evidence-preflight.py <清单.json>` 预检，再复核证据并推进 Mac M4、Linux ARM64/AMD64 和 Scale 的 P15–P18 整栈验收。[跨主机脱敏清单与离线预检](../specs/p15-p16-offline-evidence/spec.md) · [验收追踪](V1.2-traceability.md)
+Mac M4、Linux ARM64/AMD64 与 Scale 的整栈/长稳、独立团队成员 UX 仍需对应环境和人员。真实目标在指定非生产部署和授权目标配置明确后执行。保持 Local/Scale 分开，不将当前回环结果替代独立主机或 100k/24h 认证。

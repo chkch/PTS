@@ -1,0 +1,499 @@
+{
+  "profile": "linux-density-loopback-s03-exploratory",
+  "scale_certified": false,
+  "s03_complete": false,
+  "cases": [
+    {
+      "name": "1000-plain-1",
+      "connections": 1000,
+      "tls": false,
+      "repetition": 1,
+      "verdict": "INCONCLUSIVE",
+      "reason": "RESOURCE_EVIDENCE_MISSING",
+      "steady_msg_s": 998.7179487179487,
+      "steady_seconds": 39,
+      "client": {
+        "ready": 1000,
+        "sent": 44930,
+        "acks": 44930,
+        "pings": 2000,
+        "pongs": 2000,
+        "connect_failed": 0,
+        "timeouts": 0
+      },
+      "engine": {
+        "status": "COMPLETED",
+        "error": null,
+        "exit_code": 0,
+        "wall_seconds": 52.11957277401234,
+        "cpu_seconds": 17.489149,
+        "max_rss_bytes": 472162304
+      },
+      "resources": {
+        "sample_count": 108,
+        "peak_active_connections": 1000,
+        "peak_engine_fd": 0,
+        "peak_engine_rss_bytes": 0,
+        "peak_cgroup_memory_bytes": 1117810688,
+        "cgroup_cpu_delta": {
+          "usage_usec": 24250511,
+          "user_usec": 16930816,
+          "system_usec": 7319695,
+          "nice_usec": 0,
+          "nr_periods": 543,
+          "nr_throttled": 7,
+          "throttled_usec": 64271,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        },
+        "abort_reason": null
+      },
+      "report": "ws-density-93cb840408564dbf8329e02dedae0c5a/report.json",
+      "report_sha256": "d8de43fc1d744a1d1fb9375c0301b2bfccf8451949cbfd0603f09e0e1919fdd9",
+      "classification": "initial-missing-process-evidence",
+      "connect_ramp": [
+        500,
+        500
+      ],
+      "capacity": {
+        "cpu_quota": 2.0,
+        "cpu_affinity_count": 3,
+        "fd_soft": 16384,
+        "fd_hard": 16384,
+        "memory_limit_bytes": 8589934592,
+        "memory_current_bytes": 565084160,
+        "memory_budget_bytes": 6442450944,
+        "ephemeral_range": [
+          32768,
+          60999
+        ],
+        "ephemeral_free": 28231,
+        "cgroup": "/sys/fs/cgroup"
+      }
+    },
+    {
+      "name": "1000-plain-1",
+      "connections": 1000,
+      "tls": false,
+      "repetition": 1,
+      "verdict": "FAIL",
+      "reason": "CONNECT_RATE",
+      "steady_msg_s": 998.5897435897435,
+      "steady_seconds": 39,
+      "client": {
+        "ready": 1000,
+        "sent": 44782,
+        "acks": 44782,
+        "pings": 2000,
+        "pongs": 2000,
+        "connect_failed": 0,
+        "timeouts": 0
+      },
+      "engine": {
+        "status": "COMPLETED",
+        "error": null,
+        "exit_code": 0,
+        "wall_seconds": 51.63722886200412,
+        "cpu_seconds": 17.225189,
+        "max_rss_bytes": 462802944
+      },
+      "resources": {
+        "sample_count": 102,
+        "peak_active_connections": 1000,
+        "peak_engine_fd": 1007,
+        "peak_engine_rss_bytes": 462700544,
+        "peak_cgroup_memory_bytes": 1151418368,
+        "cgroup_cpu_delta": {
+          "usage_usec": 24873741,
+          "user_usec": 17612120,
+          "system_usec": 7261620,
+          "nice_usec": 0,
+          "nr_periods": 530,
+          "nr_throttled": 9,
+          "throttled_usec": 128191,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        },
+        "abort_reason": null
+      },
+      "report": "ws-density-9f68ec1ea03046439f8342f5fb774247/report.json",
+      "report_sha256": "c02370ff45615696ae2f4a2603d6c848371bc7a173fae1ba99f95ec074094487",
+      "classification": "pre-repeatability-connect-rate-failure",
+      "connect_ramp": [
+        500,
+        392,
+        108
+      ],
+      "capacity": {
+        "cpu_quota": 2.0,
+        "cpu_affinity_count": 3,
+        "fd_soft": 16384,
+        "fd_hard": 16384,
+        "memory_limit_bytes": 8589934592,
+        "memory_current_bytes": 601047040,
+        "memory_budget_bytes": 6442450944,
+        "ephemeral_range": [
+          32768,
+          60999
+        ],
+        "ephemeral_free": 28229,
+        "cgroup": "/sys/fs/cgroup"
+      }
+    },
+    {
+      "name": "1000-plain-1",
+      "connections": 1000,
+      "tls": false,
+      "repetition": 1,
+      "verdict": "FAIL",
+      "reason": "CONNECT_RATE",
+      "steady_msg_s": 998.0,
+      "steady_seconds": 39,
+      "client": {
+        "ready": 1000,
+        "sent": 44075,
+        "acks": 44075,
+        "pings": 2000,
+        "pongs": 2000,
+        "connect_failed": 0,
+        "timeouts": 0
+      },
+      "engine": {
+        "status": "COMPLETED",
+        "error": null,
+        "exit_code": 0,
+        "wall_seconds": 53.16426087300351,
+        "cpu_seconds": 23.146216,
+        "max_rss_bytes": 467886080
+      },
+      "resources": {
+        "sample_count": 104,
+        "peak_active_connections": 1000,
+        "peak_engine_fd": 1007,
+        "peak_engine_rss_bytes": 467693568,
+        "peak_cgroup_memory_bytes": 1140031488,
+        "cgroup_cpu_delta": {
+          "usage_usec": 36502665,
+          "user_usec": 27007309,
+          "system_usec": 9495355,
+          "nice_usec": 0,
+          "nr_periods": 563,
+          "nr_throttled": 53,
+          "throttled_usec": 3550508,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        },
+        "abort_reason": null
+      },
+      "report": "ws-density-9b75c0a62c014aabb7cf6de345a914e4/report.json",
+      "report_sha256": "342b1e8de41bf338dfcf30a7ec8fb0d08453d84660ed77e54cfd9dbc7b05c39c",
+      "classification": "affinity-diagnostic-with-test-overlap",
+      "connect_ramp": [
+        468,
+        247,
+        236,
+        49
+      ],
+      "capacity": {
+        "cpu_quota": 2,
+        "cpu_affinity_count": 2,
+        "fd_soft": 16384,
+        "fd_hard": 16384,
+        "memory_limit_bytes": 8589934592,
+        "memory_current_bytes": 624365568,
+        "memory_budget_bytes": 6442450944,
+        "ephemeral_range": [
+          32768,
+          60999
+        ],
+        "ephemeral_free": 28230,
+        "cgroup": "/sys/fs/cgroup"
+      }
+    },
+    {
+      "name": "1000-plain-1",
+      "connections": 1000,
+      "tls": false,
+      "repetition": 1,
+      "verdict": "PASS",
+      "reason": null,
+      "steady_msg_s": 997.2820512820513,
+      "steady_seconds": 39,
+      "client": {
+        "ready": 1000,
+        "sent": 44954,
+        "acks": 44954,
+        "pings": 2000,
+        "pongs": 2000,
+        "connect_failed": 0,
+        "timeouts": 0
+      },
+      "engine": {
+        "status": "COMPLETED",
+        "error": null,
+        "exit_code": 0,
+        "wall_seconds": 51.71568209500401,
+        "cpu_seconds": 17.220028,
+        "max_rss_bytes": 484626432
+      },
+      "resources": {
+        "sample_count": 104,
+        "peak_active_connections": 1000,
+        "peak_engine_fd": 1007,
+        "peak_engine_rss_bytes": 484675584,
+        "peak_cgroup_memory_bytes": 1193734144,
+        "cgroup_cpu_delta": {
+          "usage_usec": 23909677,
+          "user_usec": 16539106,
+          "system_usec": 7370572,
+          "nice_usec": 0,
+          "nr_periods": 536,
+          "nr_throttled": 4,
+          "throttled_usec": 31450,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        },
+        "abort_reason": null
+      },
+      "report": "ws-density-18fa856f2b27410a8a76b1abcb364f73/report.json",
+      "report_sha256": "34a6c2ae0ce73ebb8ce8c0d29613e4d33c06ee3d0c90f41a88ae8c02527de402",
+      "classification": "final-isolated-plaintext",
+      "connect_ramp": [
+        501,
+        499
+      ],
+      "capacity": {
+        "cpu_quota": 2.0,
+        "cpu_affinity_count": 3,
+        "fd_soft": 16384,
+        "fd_hard": 16384,
+        "memory_limit_bytes": 8589934592,
+        "memory_current_bytes": 660406272,
+        "memory_budget_bytes": 6442450944,
+        "ephemeral_range": [
+          32768,
+          60999
+        ],
+        "ephemeral_free": 28228,
+        "cgroup": "/sys/fs/cgroup"
+      }
+    },
+    {
+      "name": "1000-plain-2",
+      "connections": 1000,
+      "tls": false,
+      "repetition": 2,
+      "verdict": "PASS",
+      "reason": null,
+      "steady_msg_s": 998.5384615384615,
+      "steady_seconds": 39,
+      "client": {
+        "ready": 1000,
+        "sent": 44942,
+        "acks": 44942,
+        "pings": 2000,
+        "pongs": 2000,
+        "connect_failed": 0,
+        "timeouts": 0
+      },
+      "engine": {
+        "status": "COMPLETED",
+        "error": null,
+        "exit_code": 0,
+        "wall_seconds": 51.275304461989435,
+        "cpu_seconds": 16.046379,
+        "max_rss_bytes": 499494912
+      },
+      "resources": {
+        "sample_count": 105,
+        "peak_active_connections": 1000,
+        "peak_engine_fd": 1007,
+        "peak_engine_rss_bytes": 499396608,
+        "peak_cgroup_memory_bytes": 1241219072,
+        "cgroup_cpu_delta": {
+          "usage_usec": 22639615,
+          "user_usec": 16581264,
+          "system_usec": 6058351,
+          "nice_usec": 0,
+          "nr_periods": 534,
+          "nr_throttled": 9,
+          "throttled_usec": 47791,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        },
+        "abort_reason": null
+      },
+      "report": "ws-density-18fa856f2b27410a8a76b1abcb364f73/report.json",
+      "report_sha256": "34a6c2ae0ce73ebb8ce8c0d29613e4d33c06ee3d0c90f41a88ae8c02527de402",
+      "classification": "final-isolated-plaintext",
+      "connect_ramp": [
+        501,
+        499
+      ],
+      "capacity": {
+        "cpu_quota": 2.0,
+        "cpu_affinity_count": 3,
+        "fd_soft": 16384,
+        "fd_hard": 16384,
+        "memory_limit_bytes": 8589934592,
+        "memory_current_bytes": 701915136,
+        "memory_budget_bytes": 6442450944,
+        "ephemeral_range": [
+          32768,
+          60999
+        ],
+        "ephemeral_free": 28224,
+        "cgroup": "/sys/fs/cgroup"
+      }
+    },
+    {
+      "name": "1000-plain-3",
+      "connections": 1000,
+      "tls": false,
+      "repetition": 3,
+      "verdict": "PASS",
+      "reason": null,
+      "steady_msg_s": 999.1794871794872,
+      "steady_seconds": 39,
+      "client": {
+        "ready": 1000,
+        "sent": 44962,
+        "acks": 44962,
+        "pings": 2000,
+        "pongs": 2000,
+        "connect_failed": 0,
+        "timeouts": 0
+      },
+      "engine": {
+        "status": "COMPLETED",
+        "error": null,
+        "exit_code": 0,
+        "wall_seconds": 51.40048354200553,
+        "cpu_seconds": 15.397558,
+        "max_rss_bytes": 485502976
+      },
+      "resources": {
+        "sample_count": 102,
+        "peak_active_connections": 1000,
+        "peak_engine_fd": 1007,
+        "peak_engine_rss_bytes": 485527552,
+        "peak_cgroup_memory_bytes": 1258094592,
+        "cgroup_cpu_delta": {
+          "usage_usec": 21236611,
+          "user_usec": 15376742,
+          "system_usec": 5859869,
+          "nice_usec": 0,
+          "nr_periods": 529,
+          "nr_throttled": 3,
+          "throttled_usec": 10129,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        },
+        "abort_reason": null
+      },
+      "report": "ws-density-18fa856f2b27410a8a76b1abcb364f73/report.json",
+      "report_sha256": "34a6c2ae0ce73ebb8ce8c0d29613e4d33c06ee3d0c90f41a88ae8c02527de402",
+      "classification": "final-isolated-plaintext",
+      "connect_ramp": [
+        501,
+        499
+      ],
+      "capacity": {
+        "cpu_quota": 2.0,
+        "cpu_affinity_count": 3,
+        "fd_soft": 16384,
+        "fd_hard": 16384,
+        "memory_limit_bytes": 8589934592,
+        "memory_current_bytes": 732352512,
+        "memory_budget_bytes": 6442450944,
+        "ephemeral_range": [
+          32768,
+          60999
+        ],
+        "ephemeral_free": 28225,
+        "cgroup": "/sys/fs/cgroup"
+      }
+    },
+    {
+      "name": "1000-tls-1",
+      "connections": 1000,
+      "tls": true,
+      "repetition": 1,
+      "verdict": "FAIL",
+      "reason": "CONNECT_RATE",
+      "steady_msg_s": 999.3076923076923,
+      "steady_seconds": 39,
+      "client": {
+        "ready": 1000,
+        "sent": 43850,
+        "acks": 43850,
+        "pings": 2000,
+        "pongs": 2000,
+        "connect_failed": 0,
+        "timeouts": 0
+      },
+      "engine": {
+        "status": "COMPLETED",
+        "error": null,
+        "exit_code": 0,
+        "wall_seconds": 51.518241596000735,
+        "cpu_seconds": 18.626018,
+        "max_rss_bytes": 482775040
+      },
+      "resources": {
+        "sample_count": 101,
+        "peak_active_connections": 1000,
+        "peak_engine_fd": 1007,
+        "peak_engine_rss_bytes": 482988032,
+        "peak_cgroup_memory_bytes": 1288957952,
+        "cgroup_cpu_delta": {
+          "usage_usec": 25157664,
+          "user_usec": 18249667,
+          "system_usec": 6907996,
+          "nice_usec": 0,
+          "nr_periods": 529,
+          "nr_throttled": 33,
+          "throttled_usec": 938964,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        },
+        "abort_reason": null
+      },
+      "report": "ws-density-adb9ec80507b42b1bb9359ef7155b8a9/report.json",
+      "report_sha256": "86bf12ffe03fb90f11c0ab6cbe41ecdf86055fe31c902dbd0aa6d756637cd538",
+      "classification": "final-isolated-tls",
+      "connect_ramp": [
+        327,
+        313,
+        360
+      ],
+      "capacity": {
+        "cpu_quota": 2.0,
+        "cpu_affinity_count": 3,
+        "fd_soft": 16384,
+        "fd_hard": 16384,
+        "memory_limit_bytes": 8589934592,
+        "memory_current_bytes": 734187520,
+        "memory_budget_bytes": 6442450944,
+        "ephemeral_range": [
+          32768,
+          60999
+        ],
+        "ephemeral_free": 28214,
+        "cgroup": "/sys/fs/cgroup"
+      }
+    }
+  ],
+  "source_reports": [
+    "ws-density-93cb840408564dbf8329e02dedae0c5a",
+    "ws-density-9f68ec1ea03046439f8342f5fb774247",
+    "ws-density-9b75c0a62c014aabb7cf6de345a914e4",
+    "ws-density-18fa856f2b27410a8a76b1abcb364f73",
+    "ws-density-adb9ec80507b42b1bb9359ef7155b8a9"
+  ],
+  "limitations": [
+    "Same-kernel Mock; full S03 requires independent target and all stages/rates/TLS.",
+    "Affinity diagnostic overlapped batch regression at startup, retained only as a diagnostic.",
+    "Earlier evidence gaps and rate failures remain visible; only final isolated runs establish repeatability."
+  ]
+}

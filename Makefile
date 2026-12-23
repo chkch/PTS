@@ -1,13 +1,25 @@
 SHELL := /bin/bash
 export UV_CACHE_DIR ?= $(CURDIR)/.local/uv-cache
 GO_BIN ?= go
-.PHONY: bootstrap test lint check mock-test mock-build smoke-tools engine-smoke engine-snapshot-smoke engine-load-p07 engine-ws-p10 native-test
+.PHONY: bootstrap test test-task test-batch lint check mock-test mock-build smoke-tools engine-smoke engine-snapshot-smoke engine-load-p07 engine-ws-p10 engine-ws-density native-test
 
 bootstrap:
 	uv sync --locked
 
 test:
 	uv run --locked pytest
+
+# Per-task selectors are explicit; larger related suites run once per completed batch.
+test-task:
+	@test -n "$(TESTS)" || { echo 'Set TESTS to the affected pytest paths/selectors'; exit 2; }
+	uv run --locked pytest -q $(TESTS)
+
+test-batch:
+	@test -n "$(TESTS)" || { echo 'Set TESTS to the related batch suites'; exit 2; }
+	uv run --locked pytest -q $(TESTS)
+
+engine-ws-density: mock-build
+	uv run --locked --group engines python scripts/engine-ws-density.py $(DENSITY_ARGS)
 
 lint:
 	uv run --locked ruff check .
