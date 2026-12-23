@@ -60,7 +60,9 @@ from pts_platform.http_spec.scenarios import (
     serial_execution_authorization,
     validate_serial_http_scenario,
 )
+from pts_platform.jobs import HttpRunService, HttpRunSubmission, JobError, install_job_schema
 from pts_platform.leases import LeaseError
+from pts_platform.leases.models import Id
 from pts_platform.leases.plan import (
     DatasetExecutionAdmissionRequest,
     PublishedDatasetExecutionPlan,
@@ -150,6 +152,7 @@ def create_control_plane(
     scenario_versions: HttpScenarioDraftVersionStore | None = None,
     member_source: Callable[[], tuple[ProjectMember, ...]] | None = None,
     durable_approvals: bool = False,
+    run_service: HttpRunService | None = None,
 ) -> FastAPI:
     """Mount control-plane endpoints with operator-provisioned project roles."""
     managed_projects = {
@@ -181,6 +184,11 @@ def create_control_plane(
             return members_by_id
         try:
             catalog = member_source()
+            if membership is None and any(
+                not member.project_roles or "admin" in member.project_roles.values()
+                for member in catalog
+            ):
+                raise ValueError
             hashes = [writer.token_sha256 for writer in writers] + [
                 member.token_sha256 for member in catalog
             ]
@@ -241,6 +249,7 @@ def create_control_plane(
     authorize_write = require_role("editor", "admin")
     authorize_config = require_role("editor", "operator", "admin")
     authorize_execution = require_role("operator", "admin")
+    authorize_read = require_role("viewer", "editor", "operator", "admin")
     approved_targets = {
         (approval.project_id, approval.environment, approval.plan_sha256): approval.target_origins
         for approval in execution_approvals
@@ -256,6 +265,53 @@ def create_control_plane(
         return approved_targets.get(key) == authorization.target_origins
 
     app = FastAPI(title="PTS Control Plane")
+
+    if run_service is not None:
+        install_job_schema(app)
+
+        @app.exception_handler(JobError)
+        async def job_error(_request: Request, exc: JobError) -> JSONResponse:
+            return JSONResponse({"detail": {"code": str(exc)}}, status_code=exc.status)
+
+        @app.put(
+            "/api/v1/projects/{project_id}/runs/{run_id}",
+            status_code=202,
+            openapi_extra={
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": "#/components/schemas/HttpRunSubmission"}
+                        }
+                    },
+                }
+            },
+        )
+        async def submit_run(
+            project_id: Id,
+            run_id: Id,
+            request: Request,
+            response: Response,
+            _authorized: Annotated[str, Depends(authorize_execution)],
+            actor: Authenticated,
+        ) -> dict:
+            submission = await _read_json_request(
+                request, HttpRunSubmission, _MAX_ADMISSION_BYTES, "HTTP_RUN"
+            )
+            response.headers["Cache-Control"] = "no-store"
+            return await run_in_threadpool(
+                run_service.submit, project_id, run_id, actor.member_id, submission
+            )
+
+        @app.get("/api/v1/projects/{project_id}/runs/{run_id}")
+        async def read_run(
+            project_id: Id,
+            run_id: Id,
+            response: Response,
+            _authorized: Annotated[str, Depends(authorize_read)],
+        ) -> dict:
+            response.headers["Cache-Control"] = "no-store"
+            return await run_in_threadpool(run_service.get, project_id, run_id)
 
     @app.get("/api/v1/session")
     async def session(principal: Authenticated, response: Response) -> dict:
@@ -962,12 +1018,26 @@ def app_from_environment(environ: dict[str, str] | None = None) -> FastAPI:
         except (OSError, ValueError, RecursionError):
             raise ValueError("invalid PTS_HTTP_DEBUG_FIXTURES_FILE") from None
     draft_versions = HttpDraftVersionStore(draft_rows, publication_rows)
+    run_service = None
+    if source.get("PTS_RUN_PLACEMENTS_FILE"):
+        if (
+            not postgres_dsn
+            or not members_file
+            or source.get("PTS_DURABLE_EXECUTION_APPROVALS") != "1"
+        ):
+            raise ValueError(
+                "formal jobs require PostgreSQL, member identities and durable approvals"
+            )
+        run_service = HttpRunService.from_file(
+            postgres_dsn, members_file, source["PTS_RUN_PLACEMENTS_FILE"], draft_versions
+        )
     return create_control_plane(
         store,
         writers,
         members=members,
         member_source=(lambda: read_project_members(members_file)) if members_file else None,
         durable_approvals=source.get("PTS_DURABLE_EXECUTION_APPROVALS") == "1",
+        run_service=run_service,
         membership=membership,
         execution_approvals=approvals,
         debug_fixtures=debug_fixtures,

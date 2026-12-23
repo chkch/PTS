@@ -26,6 +26,7 @@ _CATALOG_KEYS = (
     "PTS_PROJECT_MEMBERS_FILE",
     "PTS_EXECUTION_APPROVALS_FILE",
     "PTS_HTTP_DEBUG_FIXTURES_FILE",
+    "PTS_RUN_PLACEMENTS_FILE",
 )
 
 
@@ -182,6 +183,10 @@ def check_postgres(settings: RuntimeSettings) -> str:
                 "project_membership_audit",
                 "project_execution_approvals",
                 "project_execution_audit",
+                "resource_leases",
+                "dataset_execution_plans",
+                "runner_commands",
+                "outbox_events",
             ):
                 db.execute(f"SELECT * FROM {table} LIMIT 0")
         return "ok"

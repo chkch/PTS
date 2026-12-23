@@ -136,3 +136,13 @@ def test_identity_cli_does_not_need_databases(tmp_path, monkeypatch, capsys):
     )
     assert not path.exists()
     capsys.readouterr()
+
+
+def test_live_catalog_cannot_enable_admin_without_postgres_membership(deployment):
+    path, token, client = deployment
+    catalog = json.loads(path.read_text())
+    catalog[0]["project_roles"] = {"p1": "admin"}
+    path.write_text(json.dumps(catalog))
+    response = client.get("/api/v1/session", headers={"Authorization": "Bearer " + token})
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"code": "IDENTITY_CATALOG_UNAVAILABLE"}}

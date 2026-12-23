@@ -58,7 +58,7 @@ class MemberCatalogUnavailable(Exception):
 def execution_member_roles(path: str) -> dict[str, dict[str, ProjectRole]]:
     try:
         members = read_project_members(path)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raise MemberCatalogUnavailable from None
     return {member.member_id: member.project_roles for member in members if member.active()}
 

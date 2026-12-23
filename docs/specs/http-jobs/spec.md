@@ -1,0 +1,15 @@
+# D08 正式 HTTP 任务闭环
+
+D08 拆为 J01 公开任务预留和查询、J02 正式 Runner 已发布任务执行、J03 指标上传和可信完成结果、J04 同机端到端及故障验证。J01 完成不代表 D08 已完成。J02/J03/J04 当前待实现。
+
+## J01 公开任务预留
+
+正式 runtime 可选配置 `PTS_RUN_PLACEMENTS_FILE`，缺省不挂载任务接口。必须同时配置成员文件、PostgreSQL 和持久审批。文件是按项目唯一的数组：`project_id/node_id/resources/ttl_seconds/max_rows`；ttl为5–60s，最多20行，resources沿用资源账本，配置限制64KiB。此阶段支持固定已发布GET/POST请求，与Native执行器共用能力检查。尚不支持的鉴权、Secret、Signer、重试/重定向及传输头在预留前拒绝。后续切片启用能力须补齐实际执行验证。
+
+`PUT /api/v1/projects/{project_id}/runs/{run_id}` 接受 `environment`、`plan:{publication,dataset}` 与可选 `rows`（默认1），只允许本项目operator/admin。鉴权早于正文读取，正文64KiB上限且严格JSON，PRO不接受。publication是原有不可变发布引用，dataset是固定参数配置；不接受调用方提交任意快照、Runner、资源、attempt或额外字段。控制面重建发布快照，现有PostgreSQL事务重新校验当前身份/角色、完整计划摘要、环境及origin审批，原子提交资源、参数行段、完整固定计划和formal_reserved Outbox。资源不足、过期、冲突等返回固定409，缺批准403，资产无效422，依赖不可用503。
+
+成功返回202，内容为run_id/project_id/state/plan_sha256/environment/fencing_token/expires_at/result。固定shard=http、attempt=1。同一活跃run_id及等价请求重试返回原预留，不重复占用行段或发送事件；异内容冲突。关闭或过期后不能用同run_id重新发流，需新ID并满足当前审批。
+
+`GET /api/v1/projects/{project_id}/runs/{run_id}` 允许本项目当前viewer/editor/operator/admin，返回同一脱敏状态；其他项目不可读，未知任务固定404。接口均no-store。state可能为reserved、acknowledged、stop_requested、expired_unconfirmed、stopped、expired。acknowledged仅表示正式命令已确认；stopped仅表示原有可信停流证据。当前result固定pending，J03补齐完成/指标证据前不报告成功。TTL到了但账本未确认停流必须显示expired_unconfirmed，不据此释放租约或重发工作。
+
+J01只提供预留及查询，不自动启动Gateway、Outbox Worker或Runner；没有修改旧Gateway的已发布任务隔离或测试节点门槛。J02必须以显式受信节点能力、固定端点和逐连接重检贯通，不能通过移除门槛使当前接口假装已可执行。客户端应按J02/J03状态确认部署能力后再启用任务入口。

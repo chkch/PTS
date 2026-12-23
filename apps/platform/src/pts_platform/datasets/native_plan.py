@@ -33,6 +33,23 @@ BLOCKED_HEADERS = frozenset(
 )
 
 
+def validate_finite_http_snapshot(snapshot) -> None:
+    spec, config = snapshot.payload.spec, snapshot.payload.config
+    if (
+        spec.method not in {"GET", "POST"}
+        or config.follow_redirects
+        or config.retries != 0
+        or config.tls_verify is not True
+        or config.signer_ref is not None
+        or (config.auth is not None and config.auth.kind != "none")
+        or any(
+            header.name in BLOCKED_HEADERS or not isinstance(header.value, str)
+            for header in config.headers
+        )
+    ):
+        raise ValueError("unsupported formal request settings")
+
+
 def _validated_plan(
     command: RunnerCommand, *, published_receipt: bool = False
 ) -> tuple[DatasetExecutionPlan, Allocation]:
@@ -63,21 +80,7 @@ def _validated_plan(
     ):
         raise ValueError("formal plan binding mismatch")
 
-    snapshot = plan.snapshot
-    spec, config = snapshot.payload.spec, snapshot.payload.config
-    if (
-        spec.method not in {"GET", "POST"}
-        or config.follow_redirects
-        or config.retries != 0
-        or config.tls_verify is not True
-        or config.signer_ref is not None
-        or (config.auth is not None and config.auth.kind != "none")
-        or any(
-            header.name in BLOCKED_HEADERS or not isinstance(header.value, str)
-            for header in config.headers
-        )
-    ):
-        raise ValueError("unsupported formal request settings")
+    validate_finite_http_snapshot(plan.snapshot)
     return plan, allocation
 
 
