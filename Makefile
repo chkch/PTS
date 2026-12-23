@@ -1,10 +1,19 @@
 SHELL := /bin/bash
 export UV_CACHE_DIR ?= $(CURDIR)/.local/uv-cache
 GO_BIN ?= go
-.PHONY: bootstrap test test-task test-batch lint check mock-test mock-build smoke-tools engine-smoke engine-snapshot-smoke engine-load-p07 engine-ws-p10 engine-ws-density native-test
+.PHONY: bootstrap dev health db-migrate test test-task test-batch lint check mock-test mock-build smoke-tools engine-smoke engine-snapshot-smoke engine-load-p07 engine-ws-p10 engine-ws-density native-test
 
 bootstrap:
 	uv sync --locked
+
+dev:
+	uv run --locked pts-platform serve
+
+health:
+	uv run --locked pts-platform check
+
+db-migrate:
+	uv run --locked pts-platform migrate
 
 test:
 	uv run --locked pytest

@@ -829,22 +829,24 @@ async def _read_role_change(request: Request) -> MemberRoleChange:
         raise HTTPException(422, detail={"code": "PROJECT_MEMBER_ROLE_INVALID"}) from None
 
 
-def app_from_environment() -> FastAPI:
+def app_from_environment(environ: dict[str, str] | None = None) -> FastAPI:
     """ASGI factory using operator-owned grants and a configured dataset store."""
-    writers_file = os.getenv("PTS_PROJECT_WRITERS_FILE")
-    members_file = os.getenv("PTS_PROJECT_MEMBERS_FILE")
+    source = os.environ if environ is None else environ
+    writers_file = source.get("PTS_PROJECT_WRITERS_FILE")
+    members_file = source.get("PTS_PROJECT_MEMBERS_FILE")
     if not (writers_file or members_file):
         raise ValueError("configure PTS_PROJECT_WRITERS_FILE or PTS_PROJECT_MEMBERS_FILE")
     writers = ()
     if writers_file:
-        writers = TypeAdapter(tuple[ProjectWriter, ...]).validate_json(
-            Path(writers_file).read_bytes()
-        )
+        raw_writers = Path(writers_file).read_text(encoding="utf-8")
+        # Check duplicate keys/non-finite values before typed JSON parsing.
+        strict_json(raw_writers)
+        writers = TypeAdapter(tuple[ProjectWriter, ...]).validate_json(raw_writers)
     members = ()
     if members_file:
         members = read_project_members(members_file)
-    sqlite_path = os.getenv("PTS_DATASET_DB", "")
-    postgres_dsn = os.getenv("PTS_DATASET_POSTGRES_DSN", "")
+    sqlite_path = source.get("PTS_DATASET_DB", "")
+    postgres_dsn = source.get("PTS_DATASET_POSTGRES_DSN", "")
     if bool(sqlite_path) == bool(postgres_dsn):
         raise ValueError("configure exactly one of PTS_DATASET_DB or PTS_DATASET_POSTGRES_DSN")
     store: DatasetStore
@@ -859,15 +861,15 @@ def app_from_environment() -> FastAPI:
         draft_rows = SQLiteVersionRows(path, VersionTable.HTTP_DRAFT)
         publication_rows = SQLiteVersionRows(path, VersionTable.HTTP_PUBLICATION)
         scenario_rows = SQLiteVersionRows(path, VersionTable.HTTP_SCENARIO_DRAFT)
-    membership_dsn = os.getenv("PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN")
+    membership_dsn = source.get("PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN")
     membership = PostgresProjectMembership(membership_dsn) if membership_dsn else None
-    approvals_file = os.getenv("PTS_EXECUTION_APPROVALS_FILE")
+    approvals_file = source.get("PTS_EXECUTION_APPROVALS_FILE")
     approvals = ()
     if approvals_file:
         approvals = TypeAdapter(tuple[ExecutionApproval, ...]).validate_python(
             strict_json(Path(approvals_file).read_text(encoding="utf-8"))
         )
-    debug_fixtures_file = os.getenv("PTS_HTTP_DEBUG_FIXTURES_FILE")
+    debug_fixtures_file = source.get("PTS_HTTP_DEBUG_FIXTURES_FILE")
     debug_fixtures = ()
     if debug_fixtures_file:
         try:

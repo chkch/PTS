@@ -12,7 +12,7 @@ if context.is_offline_mode():
     with context.begin_transaction():
         context.run_migrations()
 else:
-    dsn = os.environ["PTS_POSTGRES_DSN"]
+    dsn = context.config.attributes.get("postgres_dsn") or os.environ["PTS_POSTGRES_DSN"]
     engine = create_engine(
         "postgresql+psycopg://",
         creator=lambda: psycopg.connect(dsn),

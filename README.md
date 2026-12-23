@@ -23,7 +23,19 @@ make test-task TESTS='tests/unit/test_engine_density.py'
 make test-batch TESTS='tests/unit/test_engine_ws.py tests/unit/test_engine_density.py'
 ```
 
-uv 缓存默认保存在项目 `.local/uv-cache`，不进入 Git，可通过 `UV_CACHE_DIR` 覆盖。后续工程将按基线补齐 infra-up/dev/smoke-test 等入口；本次没有提供返回假成功的占位命令。
+uv 缓存默认保存在项目 `.local/uv-cache`，不进入 Git，可通过 `UV_CACHE_DIR` 覆盖。`dev`、`health`、`db-migrate` 已有真实运行入口；Compose/infra-up 与安装到压测报告的闭环仍待后续交付。
+
+## 启动单进程控制面
+
+安装 wheel 或执行 `make bootstrap` 后可使用 `pts-platform`。先配置 PG/CH DSN 和既有成员或服务账号文件，再显式迁移、检查和启动：
+
+```bash
+make db-migrate   # 等价于 pts-platform migrate；显式写入 PG/CH
+make health       # 等价于 pts-platform check；配置/依赖不就绪时非零退出
+make dev          # 等价于 pts-platform serve；不自动迁移
+```
+
+配置、健康响应和轮换方式见[单进程部署说明](docs/operations/single-process.md)。默认监听 `127.0.0.1:3000`；存活为 `/health/live`，就绪为 `/health/ready`。启动时要求实际 PG 迁移与包内版本一致、PG 控制面表和 CH 指标表兼容，失败则拒绝启动；运行中依赖故障使就绪返回 503。此入口提供已有授权资产/参数 API，不启动 Runner 或完整任务闭环，也不代替 Lite/Scale 验收。
 
 ## 使用资源估算模块
 

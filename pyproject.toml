@@ -12,6 +12,7 @@ dependencies = [
     "protobuf>=7.37,<8",
     "psycopg[binary]>=3.2,<4",
     "pydantic>=2.12,<3",
+    "uvicorn>=0.56,<1",
 ]
 
 [dependency-groups]
@@ -23,6 +24,9 @@ dev = [
 engines = [
     "locust==2.48.0",
 ]
+
+[project.scripts]
+pts-platform = "pts_platform.cli:main"
 
 [build-system]
 requires = ["hatchling>=1.27,<2"]
