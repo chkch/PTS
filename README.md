@@ -114,3 +114,5 @@ uv run --locked python scripts/engine-ws-density.py --connections 1000,5000,1000
 ```
 
 500/1000/2000 每秒建连分别使用 `--connect-rate`；`--message-rate 100` 可固定连接数单独验证消息速率。当前入口只访问自行启动的同机回环 Mock，不作为独立主机 S03、业务容量或 Scale 认证通过的证据。详见[规格](docs/specs/006g-linux-ws-density/spec.md)。
+
+本地身份签发、有效项目、环境审批与运行期 Secret 配置见 [D07 运行契约](docs/specs/runtime-access/spec.md)。正式 runtime 使用 PostgreSQL 审批，Secret 解析适配器需由可信执行路径绑定完整计划；正式任务闭环按 D08 实施。

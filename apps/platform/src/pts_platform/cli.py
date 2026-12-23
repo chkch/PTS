@@ -2,11 +2,17 @@
 
 import argparse
 import json
+import os
+from pathlib import Path
 
 import uvicorn
 from alembic import command
+from psycopg.conninfo import make_conninfo
 
+from pts_platform.execution_approvals import load_approvals
+from pts_platform.identities import manage_identity
 from pts_platform.ingest import TelemetryIngest
+from pts_platform.project_membership import PostgresProjectMembership
 from pts_platform.runtime import (
     RuntimeConfigurationError,
     RuntimeSettings,
@@ -34,7 +40,45 @@ def main(argv=None):
     subcommands.add_parser("serve", help="Start the configured ASGI service; never auto-migrate")
     subcommands.add_parser("check", help="Check configuration and actual PG/CH readiness")
     subcommands.add_parser("migrate", help="Explicitly apply PG migrations and initialize CH")
+    identity = subcommands.add_parser("identity", help="Manage operator-owned local identities")
+    identity.add_argument("action", choices=("create", "rotate", "enable", "disable", "list"))
+    identity.add_argument("member_id", nargs="?")
+    identity.add_argument("--file", default=os.environ.get("PTS_PROJECT_MEMBERS_FILE"))
+    identity.add_argument("--project")
+    identity.add_argument("--role", choices=("admin", "editor", "operator", "viewer"))
+    identity.add_argument("--expires-at")
+    approvals = subcommands.add_parser("approvals", help="Replace one project's durable approvals")
+    approvals.add_argument("project_id")
+    approvals.add_argument("file", type=Path)
     args = parser.parse_args(argv)
+    if args.command == "approvals":
+        try:
+            inventory = load_approvals(args.file, args.project_id)
+            dsn = make_conninfo(os.environ["PTS_POSTGRES_DSN"], connect_timeout=3)
+            PostgresProjectMembership(dsn).replace_execution_approvals(args.project_id, inventory)
+        except Exception:
+            return failure("APPROVAL_CONFIGURATION_FAILED", 2)
+        print(json.dumps({"project_id": args.project_id, "approval_count": len(inventory)}))
+        return 0
+    if args.command == "identity":
+        try:
+            if not args.file or (args.action != "list" and not args.member_id):
+                raise ValueError
+            if bool(args.project) != bool(args.role) or (
+                args.action != "create" and (args.project or args.expires_at)
+            ):
+                raise ValueError
+            result = manage_identity(
+                Path(args.file),
+                args.action,
+                args.member_id,
+                roles={args.project: args.role} if args.project else {},
+                expires=args.expires_at,
+            )
+        except (OSError, ValueError, RecursionError):
+            return failure("IDENTITY_CONFIGURATION_INVALID", 2)
+        print(json.dumps(result))
+        return 0
     try:
         if args.command == "migrate":
             settings = RuntimeSettings.from_environment()

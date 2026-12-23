@@ -27,7 +27,7 @@
 
 新运行入口统一使用 PTS_POSTGRES_DSN。若提供旧的 PTS_DATASET_POSTGRES_DSN 或 PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN，必须与其完全相同；拒绝同时配置 PTS_DATASET_DB。原 SQLite 工厂仍用于既有本地测试，此限制只针对新的正式运行入口。
 
-PTS_EXECUTION_APPROVALS_FILE 和 PTS_HTTP_DEBUG_FIXTURES_FILE 可沿用既有显式配置；默认无批准、无调试目标。不要将环境文件、明文 DSN、凭据或原始响应提交 Git。
+正式 runtime 使用 PostgreSQL 审批，运维执行 `pts-platform approvals <project> <inventory.json>` 配置；不要同时设置旧 `PTS_EXECUTION_APPROVALS_FILE`。`PTS_HTTP_DEBUG_FIXTURES_FILE` 继续沿用，默认无批准、无调试目标。身份及可选 `PTS_SECRETS_FILE` 见 [D07 契约](../specs/runtime-access/spec.md)。不要将环境文件、明文 DSN、凭据或原始响应提交 Git。
 
 ## 迁移、检查和启动
 

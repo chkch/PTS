@@ -80,3 +80,16 @@ def test_invalid_or_ambiguous_writer_catalog_refuses_app_construction(tmp_path, 
     with pytest.raises(RuntimeConfigurationError) as error:
         app_from_environment(env(PTS_PROJECT_WRITERS_FILE=str(path)))
     assert str(error.value) == "CONFIGURATION_INVALID"
+
+
+def test_runtime_rejects_even_empty_legacy_approval_file(tmp_path):
+    from pts_platform.runtime import app_from_environment
+
+    writers = tmp_path / "writers.json"
+    writers.write_text('[{"token_sha256":"' + "0" * 64 + '","projects":["p"]}]')
+    approvals = tmp_path / "approvals.json"
+    approvals.write_text("[]")
+    with pytest.raises(RuntimeConfigurationError, match="^CONFIGURATION_INVALID$"):
+        app_from_environment(
+            env(PTS_PROJECT_WRITERS_FILE=str(writers), PTS_EXECUTION_APPROVALS_FILE=str(approvals))
+        )

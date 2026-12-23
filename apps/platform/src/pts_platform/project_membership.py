@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -10,7 +10,7 @@ import psycopg
 from psycopg import IsolationLevel
 from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
-from pydantic import Field, TypeAdapter
+from pydantic import AwareDatetime, Field, StrictBool, TypeAdapter
 
 from pts_platform.datasets.models import ID, Contract, Digest
 from pts_platform.execution_authorization import (
@@ -33,6 +33,11 @@ class ProjectMember(Contract):
     member_id: ID
     token_sha256: Digest = Field(repr=False)
     project_roles: dict[ID, ProjectRole]
+    enabled: StrictBool = True
+    expires_at: AwareDatetime | None = None
+
+    def active(self) -> bool:
+        return self.enabled and (self.expires_at is None or self.expires_at > datetime.now(UTC))
 
 
 def read_project_members(path: str) -> tuple[ProjectMember, ...]:
@@ -41,6 +46,8 @@ def read_project_members(path: str) -> tuple[ProjectMember, ...]:
     )
     if len({member.member_id for member in members}) != len(members):
         raise ValueError("duplicate project member ID")
+    if len({member.token_sha256 for member in members}) != len(members):
+        raise ValueError("duplicate project credential")
     return members
 
 
@@ -53,7 +60,7 @@ def execution_member_roles(path: str) -> dict[str, dict[str, ProjectRole]]:
         members = read_project_members(path)
     except (OSError, ValueError):
         raise MemberCatalogUnavailable from None
-    return {member.member_id: member.project_roles for member in members}
+    return {member.member_id: member.project_roles for member in members if member.active()}
 
 
 class MemberRoleChange(Contract):
@@ -138,6 +145,22 @@ class PostgresProjectMembership:
     ) -> ManagedRole | None:
         with self._connection() as db:
             return self._role(db, project_id, member_id, fallback)
+
+    def projects(self, member_id: str, fallback: dict[str, ProjectRole]) -> dict[str, ProjectRole]:
+        with self._connection() as db:
+            overrides = db.execute(
+                "SELECT project_id, role FROM project_member_roles WHERE member_id = %s",
+                (member_id,),
+            ).fetchall()
+        result = dict(fallback)
+        for project, role in overrides:
+            if result.get(project) == "admin":
+                continue
+            if role is None:
+                result.pop(project, None)
+            else:
+                result[project] = role
+        return result
 
     @staticmethod
     def lock_project(db: psycopg.Connection, project_id: str) -> None:
@@ -267,6 +290,31 @@ class PostgresProjectMembership:
                         for a in approvals
                     ],
                 )
+
+    def approvals(
+        self, project_id: str, environment: ExecutionEnvironment, after: str = ""
+    ) -> dict:
+        with self._connection() as db:
+            rows = db.execute(
+                """
+                SELECT plan_sha256, target_origins FROM project_execution_approvals
+                WHERE project_id = %s AND environment = %s AND plan_sha256 > %s
+                ORDER BY plan_sha256 LIMIT %s
+                """,
+                (project_id, environment, after, PAGE_SIZE + 1),
+            ).fetchall()
+        return {
+            "items": [
+                ExecutionApproval(
+                    project_id=project_id,
+                    environment=environment,
+                    plan_sha256=digest,
+                    target_origins=origins,
+                ).model_dump(mode="json")
+                for digest, origins in rows[:PAGE_SIZE]
+            ],
+            "next_after": rows[PAGE_SIZE - 1][0] if len(rows) > PAGE_SIZE else None,
+        }
 
     @staticmethod
     def execution_approved(

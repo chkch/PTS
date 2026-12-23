@@ -17,6 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from pts_platform.control_plane import app_from_environment as control_plane_factory
+from pts_platform.project_membership import PostgresProjectMembership
+from pts_platform.secrets import ProjectSecretProvider
 from pts_platform.version_storage import VersionTable
 
 _CATALOG_KEYS = (
@@ -117,6 +119,7 @@ class RuntimeSettings(BaseModel):
         ):
             raise RuntimeConfigurationError("CONFIGURATION_INVALID")
         return {key: source[key] for key in _CATALOG_KEYS if source.get(key)} | {
+            "PTS_DURABLE_EXECUTION_APPROVALS": "1",
             "PTS_DATASET_POSTGRES_DSN": make_conninfo(dsn, connect_timeout=self.timeout_seconds),
             "PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN": make_conninfo(
                 dsn, connect_timeout=self.timeout_seconds
@@ -230,6 +233,16 @@ def app_from_environment(environ: Mapping[str, str] | None = None):
         if not expected_postgres_heads():
             raise ValueError
         app = control_plane_factory(settings.control_environment(source))
+        if source.get("PTS_SECRETS_FILE"):
+            if not source.get("PTS_PROJECT_MEMBERS_FILE"):
+                raise ValueError("secret resolution requires member identities")
+            app.state.secret_provider = ProjectSecretProvider(
+                Path(source["PTS_SECRETS_FILE"]),
+                Path(source["PTS_PROJECT_MEMBERS_FILE"]),
+                PostgresProjectMembership(
+                    settings.control_environment(source)["PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN"]
+                ),
+            )
     except (OSError, ValueError, RecursionError):
         raise RuntimeConfigurationError("CONFIGURATION_INVALID") from None
     app.state.runtime_settings = settings

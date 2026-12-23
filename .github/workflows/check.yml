@@ -57,6 +57,7 @@ jobs:
       - run: >-
           uv run --locked pytest -q tests/integration/test_postgres_leases.py
           tests/integration/test_dataset_postgres.py tests/integration/test_http_draft_assets.py
+          tests/integration/test_runtime_access.py
         env:
           PTS_TEST_POSTGRES_DSN: postgresql://postgres:pts_test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/pts_test
           PTS_TEST_GO: go

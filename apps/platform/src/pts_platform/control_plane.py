@@ -3,6 +3,7 @@
 import hashlib
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
@@ -147,6 +148,8 @@ def create_control_plane(
     debug_fixtures: tuple[HttpDebugFixture, ...] = (),
     draft_versions: HttpDraftVersionStore | None = None,
     scenario_versions: HttpScenarioDraftVersionStore | None = None,
+    member_source: Callable[[], tuple[ProjectMember, ...]] | None = None,
+    durable_approvals: bool = False,
 ) -> FastAPI:
     """Mount control-plane endpoints with operator-provisioned project roles."""
     managed_projects = {
@@ -157,6 +160,8 @@ def create_control_plane(
     }
     if membership is None and (managed_projects or any(not m.project_roles for m in members)):
         raise ValueError("configure PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN for managed membership")
+    if durable_approvals and (membership is None or execution_approvals):
+        raise ValueError("durable approvals require PostgreSQL and no file approvals")
     principals: dict[str, ProjectMember | ProjectWriter] = {
         writer.token_sha256: writer for writer in writers
     }
@@ -171,10 +176,29 @@ def create_control_plane(
     if len(members_by_id) != len(members):
         raise ValueError("duplicate project member ID")
 
+    def current_members() -> dict[str, ProjectMember]:
+        if member_source is None:
+            return members_by_id
+        try:
+            catalog = member_source()
+            hashes = [writer.token_sha256 for writer in writers] + [
+                member.token_sha256 for member in catalog
+            ]
+            if len(set(hashes)) != len(hashes):
+                raise ValueError
+            return {member.member_id: member for member in catalog}
+        except (OSError, ValueError, RecursionError):
+            raise HTTPException(503, detail={"code": "IDENTITY_CATALOG_UNAVAILABLE"}) from None
+
     async def authenticate(
         request: Request,
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_BEARER)],
     ) -> ProjectMember | ProjectWriter:
+        catalog = await run_in_threadpool(current_members)
+        credentials_by_hash = {writer.token_sha256: writer for writer in writers}
+        credentials_by_hash.update(
+            (member.token_sha256, member) for member in catalog.values() if member.active()
+        )
         principal = None
         if (
             credentials is not None
@@ -182,7 +206,7 @@ def create_control_plane(
             and _TOKEN.fullmatch(credentials.credentials)
         ):
             digest = hashlib.sha256(credentials.credentials.encode("ascii")).hexdigest()
-            principal = principals.get(digest)
+            principal = credentials_by_hash.get(digest)
         if principal is None:
             raise HTTPException(
                 401,
@@ -232,6 +256,29 @@ def create_control_plane(
         return approved_targets.get(key) == authorization.target_origins
 
     app = FastAPI(title="PTS Control Plane")
+
+    @app.get("/api/v1/session")
+    async def session(principal: Authenticated, response: Response) -> dict:
+        response.headers["Cache-Control"] = "no-store"
+        if isinstance(principal, ProjectWriter):
+            return {"kind": "service", "projects": sorted(principal.projects)}
+        return {"kind": "member", "member_id": principal.member_id}
+
+    @app.get("/api/v1/projects")
+    async def projects(principal: Authenticated, response: Response) -> dict:
+        response.headers["Cache-Control"] = "no-store"
+        if isinstance(principal, ProjectWriter):
+            roles = dict.fromkeys(principal.projects, "editor")
+        else:
+            roles = principal.project_roles
+            if membership is not None:
+                roles = await run_in_threadpool(membership.projects, principal.member_id, roles)
+        return {
+            "items": [
+                {"project_id": project, "role": role} for project, role in sorted(roles.items())
+            ]
+        }
+
     if fixtures_by_project:
         app.include_router(http_debug_browser)
 
@@ -262,7 +309,7 @@ def create_control_plane(
             )
 
         def current_file_role(project_id: str, member_id: str) -> ManagedRole | None:
-            member = members_by_id.get(member_id)
+            member = current_members().get(member_id)
             if member is None:
                 raise HTTPException(404, detail={"code": "PROJECT_MEMBER_NOT_FOUND"})
             role = member.project_roles.get(project_id)
@@ -273,13 +320,34 @@ def create_control_plane(
         Admin = Annotated[ProjectMember, Depends(require_admin)]
         members_path = "/api/v1/projects/{project_id}/members"
 
+        @app.get("/api/v1/projects/{project_id}/environments")
+        async def environments(project_id: ID, _admin: Admin) -> dict:
+            return {
+                "items": ["DEV", "SIT", "UAT", "PRE"],
+                "approval_source": ("postgres" if durable_approvals else "legacy-file"),
+            }
+
+        @app.get("/api/v1/projects/{project_id}/environments/{environment}/execution-approvals")
+        async def execution_approvals_list(
+            project_id: ID,
+            environment: ExecutionEnvironment,
+            _admin: Admin,
+            response: Response,
+            after: Annotated[Digest | None, Query()] = None,
+        ) -> dict:
+            response.headers["Cache-Control"] = "no-store"
+            return await run_in_threadpool(
+                membership.approvals, project_id, environment, after or ""
+            )
+
         @app.get(members_path)
         async def list_members(
             project_id: str, _admin: Admin, after: Annotated[ID | None, Query()] = None
         ) -> MemberPage:
             catalog = {
                 member_id: member.project_roles.get(project_id)
-                for member_id, member in members_by_id.items()
+                for member_id, member in (await run_in_threadpool(current_members)).items()
+                if member.active()
             }
             return await run_in_threadpool(membership.members, project_id, catalog, after or "")
 
@@ -376,7 +444,9 @@ def create_control_plane(
                 actor.member_id,
                 actor.project_roles.get(project_id),
                 authorization,
-                configured_approval=is_approved(project_id, authorization),
+                configured_approval=(
+                    None if durable_approvals else is_approved(project_id, authorization)
+                ),
             )
             if decision != "authorized":
                 raise HTTPException(403, detail={"code": decision.upper()})
@@ -760,11 +830,22 @@ def create_control_plane(
     async def execution_authorization(
         request: Request,
         authorized_project: Annotated[str, Depends(authorize_execution)],
+        actor: Authenticated,
     ) -> Response:
         submission = await _read_json_request(
             request, ExecutionAuthorization, _MAX_EXECUTION_BYTES, "EXECUTION_AUTHORIZATION"
         )
-        if not is_approved(authorized_project, submission):
+        if durable_approvals:
+            decision = await run_in_threadpool(
+                membership.record_execution_decision,
+                authorized_project,
+                actor.member_id,
+                actor.project_roles.get(authorized_project),
+                submission,
+            )
+            if decision != "authorized":
+                raise HTTPException(403, detail={"code": decision.upper()})
+        elif not is_approved(authorized_project, submission):
             raise HTTPException(403, detail={"code": "EXECUTION_NOT_APPROVED"})
         return Response(status_code=204)
 
@@ -864,6 +945,8 @@ def app_from_environment(environ: dict[str, str] | None = None) -> FastAPI:
     membership_dsn = source.get("PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN")
     membership = PostgresProjectMembership(membership_dsn) if membership_dsn else None
     approvals_file = source.get("PTS_EXECUTION_APPROVALS_FILE")
+    if approvals_file and source.get("PTS_DURABLE_EXECUTION_APPROVALS") == "1":
+        raise ValueError("formal runtime uses durable approvals only")
     approvals = ()
     if approvals_file:
         approvals = TypeAdapter(tuple[ExecutionApproval, ...]).validate_python(
@@ -883,6 +966,8 @@ def app_from_environment(environ: dict[str, str] | None = None) -> FastAPI:
         store,
         writers,
         members=members,
+        member_source=(lambda: read_project_members(members_file)) if members_file else None,
+        durable_approvals=source.get("PTS_DURABLE_EXECUTION_APPROVALS") == "1",
         membership=membership,
         execution_approvals=approvals,
         debug_fixtures=debug_fixtures,
