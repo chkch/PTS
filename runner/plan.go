@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/chkch/PTS/poc/native-executor/runnerpb"
+	"github.com/chkch/PTS/runner/runnerpb"
 )
 
 // FollowPlanCommands consumes formal plans using a trusted, locally configured

@@ -1,4 +1,4 @@
-module github.com/chkch/PTS/poc/native-executor
+module github.com/chkch/PTS/runner
 
 go 1.27.0
 

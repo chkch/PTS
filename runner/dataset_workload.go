@@ -7,7 +7,7 @@ import (
 	"io"
 	"sync"
 
-	"github.com/chkch/PTS/poc/native-executor/runnerpb"
+	"github.com/chkch/PTS/runner/runnerpb"
 )
 
 // DatasetWorkload starts a trusted local executable with P04 rows on stdin.

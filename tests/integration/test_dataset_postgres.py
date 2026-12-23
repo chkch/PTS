@@ -1944,13 +1944,13 @@ def formal_runner_binary(tmp_path_factory):
     binary = tmp_path_factory.mktemp("formal-runner") / "runner.test"
     subprocess.run(
         [go, "test", "-c", "-o", str(binary), "."],
-        cwd=ROOT / "poc/native-executor",
+        cwd=ROOT / "runner",
         check=True,
         timeout=120,
     )
     subprocess.run(
         [go, "build", "-o", str(binary.with_name("lease-supervisor")), "./cmd/lease-supervisor"],
-        cwd=ROOT / "poc/native-executor",
+        cwd=ROOT / "runner",
         check=True,
         timeout=120,
     )

@@ -6,7 +6,7 @@ import (
 	"net/netip"
 	"strconv"
 
-	"github.com/chkch/PTS/poc/native-executor/runnerpb"
+	"github.com/chkch/PTS/runner/runnerpb"
 )
 
 // FollowPreparedPlans runs pinned plans and reconciles local stop evidence.

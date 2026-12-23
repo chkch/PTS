@@ -1420,7 +1420,7 @@ def test_native_runner_receives_dataset_and_acks_replay(db, tmp_path, monkeypatc
     if not go:
         pytest.skip("PTS_TEST_GO is required for the native deployment regression")
     store = PostgresLeaseStore(db)
-    deployment = Deployment(go, ROOT / "poc/native-executor", tmp_path, store)
+    deployment = Deployment(go, ROOT / "runner", tmp_path, store)
     monkeypatch.setenv("PTS_TEST_DATASET_PYTHON", sys.executable)
     monkeypatch.setenv("PTS_RUNNER_DATASET_DSN", db)
     versions = PostgresDatasetVersionStore(db)
@@ -1518,7 +1518,7 @@ def test_native_dataset_workload_consumes_allocated_rows(db, tmp_path, monkeypat
     if not go:
         pytest.skip("PTS_TEST_GO is required for the native deployment regression")
     store = PostgresLeaseStore(db)
-    deployment = Deployment(go, ROOT / "poc/native-executor", tmp_path, store)
+    deployment = Deployment(go, ROOT / "runner", tmp_path, store)
     if scenario == "replay":
         deployment.nodes.update(deployment.issue("n2", "issued-n2.pem"))
     action = "stop_run" if scenario == "reconnect" else "stop_chain"
@@ -1763,7 +1763,7 @@ def test_native_deployment_stops_and_reconciles(db, tmp_path):
     if not go:
         pytest.skip("PTS_TEST_GO is required for the native deployment regression")
     store = PostgresLeaseStore(db)
-    deployment = Deployment(go, ROOT / "poc/native-executor", tmp_path, store)
+    deployment = Deployment(go, ROOT / "runner", tmp_path, store)
 
     def assert_ledger_retains(lease):
         assert store.get(lease.key).status == "active"
@@ -1956,7 +1956,7 @@ def container_deployment(db, tmp_path):
     store = PostgresLeaseStore(db)
     return ContainerDeployment(
         go,
-        ROOT / "poc/native-executor",
+        ROOT / "runner",
         tmp_path,
         store,
         image=image,

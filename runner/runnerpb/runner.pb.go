@@ -1204,7 +1204,7 @@ const file_pts_platform_runner_proto_runner_proto_rawDesc = "" +
 	"\x0eListOpenLeases\x12,.performance.runner.v1.ListOpenLeasesRequest\x1a-.performance.runner.v1.ListOpenLeasesResponse\x12V\n" +
 	"\x0eConfirmStopped\x12,.performance.runner.v1.ConfirmStoppedRequest\x1a\x16.google.protobuf.Empty\x12`\n" +
 	"\x13AuthorizeConnection\x121.performance.runner.v1.AuthorizeConnectionRequest\x1a\x16.google.protobuf.Empty\x12W\n" +
-	"\aConnect\x12\".performance.runner.v1.RunnerEvent\x1a$.performance.runner.v1.RunnerCommand(\x010\x01B3Z1github.com/chkch/PTS/poc/native-executor/runnerpbb\x06proto3"
+	"\aConnect\x12\".performance.runner.v1.RunnerEvent\x1a$.performance.runner.v1.RunnerCommand(\x010\x01B&Z$github.com/chkch/PTS/runner/runnerpbb\x06proto3"
 
 var (
 	file_pts_platform_runner_proto_runner_proto_rawDescOnce sync.Once

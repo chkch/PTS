@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/chkch/PTS/poc/native-executor/runnerpb"
+	"github.com/chkch/PTS/runner/runnerpb"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 

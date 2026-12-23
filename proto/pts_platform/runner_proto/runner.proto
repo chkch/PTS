@@ -5,7 +5,7 @@ package performance.runner.v1;
 import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";
 
-option go_package = "github.com/chkch/PTS/poc/native-executor/runnerpb";
+option go_package = "github.com/chkch/PTS/runner/runnerpb";
 
 service RunnerGateway {
   rpc Register(RegisterRequest) returns (RegisterResponse);

@@ -4,4 +4,4 @@ Runner 在独立进程组中启动 `lease-supervisor`。监督程序在同一进
 
 两个管道均不交给任务。Runner 的原 TTL/取消逻辑继续按同一私有组发信号；启动握手使用有界截止时间。Runner 重启后的 Executor 仍按原语义对缺乏证据的任务返回未知。进程组是可信执行边界，主机故障和监督程序同时被终止的场景由部署级隔离负责。
 
-在 `poc/native-executor` 中构建 `go build -o /path/to/lease-supervisor ./cmd/lease-supervisor`，并通过 `NewSupervised(root, supervisorPath)` 启用。监督程序路径须由 Runner 部署配置从受信二进制提供。
+在 `runner` 中构建 `go build -o /path/to/lease-supervisor ./cmd/lease-supervisor`，并通过 `NewSupervised(root, supervisorPath)` 启用。监督程序路径须由 Runner 部署配置从受信二进制提供。

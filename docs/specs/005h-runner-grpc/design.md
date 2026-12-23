@@ -23,9 +23,9 @@ Go Runner 从存活的 Executor 调用 `NewRunnerGateway` 和 `Reconcile`。重�
 ```sh
 uv run --locked python -m grpc_tools.protoc -I proto \
   --python_out=apps/platform/src --grpc_python_out=apps/platform/src \
-  --go_out=poc/native-executor \
-  --go_opt=module=github.com/chkch/PTS/poc/native-executor \
-  --go-grpc_out=poc/native-executor \
-  --go-grpc_opt=module=github.com/chkch/PTS/poc/native-executor \
+  --go_out=runner \
+  --go_opt=module=github.com/chkch/PTS/runner \
+  --go-grpc_out=runner \
+  --go-grpc_opt=module=github.com/chkch/PTS/runner \
   proto/pts_platform/runner_proto/runner.proto
 ```

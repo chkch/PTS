@@ -3,9 +3,9 @@ package main
 import (
 	"os"
 
-	native "github.com/chkch/PTS/poc/native-executor"
+	native "github.com/chkch/PTS/runner"
 
-	"github.com/chkch/PTS/poc/native-executor/internal/supervisor"
+	"github.com/chkch/PTS/runner/internal/supervisor"
 )
 
 func main() {

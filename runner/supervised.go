@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/chkch/PTS/poc/native-executor/internal/supervisor"
+	"github.com/chkch/PTS/runner/internal/supervisor"
 )
 
 type supervisedProcess struct {

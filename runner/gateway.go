@@ -11,7 +11,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/chkch/PTS/poc/native-executor/runnerpb"
+	"github.com/chkch/PTS/runner/runnerpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/types/known/emptypb"

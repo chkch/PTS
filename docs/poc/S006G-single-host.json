@@ -1,0 +1,204 @@
+{
+  "profile": "linux-density-loopback-s03-exploratory",
+  "code_base": "a928be406e0e8974406b13bd439c7c483442772e",
+  "scale_certified": false,
+  "s03_complete": false,
+  "cases": [
+    {
+      "name": "5000-plain-1",
+      "connections": 5000,
+      "tls": false,
+      "repetition": 1,
+      "verdict": "PASS",
+      "reason": null,
+      "steady_msg_s": 999.8,
+      "client": {
+        "ready": 5000,
+        "sent": 44992,
+        "acks": 44992,
+        "pings": 10000,
+        "pongs": 10000,
+        "connect_failed": 0,
+        "timeouts": 0
+      },
+      "engine": {
+        "status": "COMPLETED",
+        "error": null,
+        "exit_code": 0,
+        "wall_seconds": 65.6371793399885,
+        "cpu_seconds": 39.061784,
+        "max_rss_bytes": 2129534976
+      },
+      "resources": {
+        "sample_count": 129,
+        "peak_active_connections": 5000,
+        "peak_engine_fd": 5007,
+        "peak_engine_rss_bytes": 2121314304,
+        "peak_cgroup_memory_bytes": 3080364032,
+        "cgroup_cpu_delta": {
+          "usage_usec": 53174931,
+          "user_usec": 33314205,
+          "system_usec": 19860726,
+          "nice_usec": 0,
+          "nr_periods": 682,
+          "nr_throttled": 40,
+          "throttled_usec": 1025497,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        },
+        "abort_reason": null
+      },
+      "connect_ramp": [
+        496,
+        504,
+        501,
+        498,
+        501,
+        498,
+        502,
+        500,
+        500,
+        500
+      ],
+      "report": "ws-density-eae4dd32b2784d62a3c4cc7ab72fc232/report.json",
+      "report_sha256": "fd6d2127986afdadda02452081118e8832f1a38ecd91ddf207951a0f75a39ec8"
+    },
+    {
+      "name": "5000-plain-1",
+      "connections": 5000,
+      "tls": false,
+      "repetition": 1,
+      "verdict": "FAIL",
+      "reason": "CONNECT_RATE",
+      "steady_msg_s": 997.7647058823529,
+      "client": {
+        "ready": 5000,
+        "sent": 44914,
+        "acks": 44914,
+        "pings": 10000,
+        "pongs": 10000,
+        "connect_failed": 0,
+        "timeouts": 0
+      },
+      "engine": {
+        "status": "COMPLETED",
+        "error": null,
+        "exit_code": 0,
+        "wall_seconds": 63.88836736699159,
+        "cpu_seconds": 37.57996,
+        "max_rss_bytes": 2069835776
+      },
+      "resources": {
+        "sample_count": 122,
+        "peak_active_connections": 5000,
+        "peak_engine_fd": 5007,
+        "peak_engine_rss_bytes": 2069815296,
+        "peak_cgroup_memory_bytes": 3043954688,
+        "cgroup_cpu_delta": {
+          "usage_usec": 50846191,
+          "user_usec": 32609699,
+          "system_usec": 18236493,
+          "nice_usec": 0,
+          "nr_periods": 658,
+          "nr_throttled": 49,
+          "throttled_usec": 1466236,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        },
+        "abort_reason": null
+      },
+      "connect_ramp": [
+        571,
+        499,
+        500,
+        500,
+        500,
+        500,
+        500,
+        500,
+        482,
+        448
+      ],
+      "report": "ws-density-ad57f3ab1211417d9e8a362da2d427b8/report.json",
+      "report_sha256": "de85814cadbaf725aff6f34f388a3bcbeb5348dd67b22fc68379858462653eb1"
+    },
+    {
+      "name": "1000-plain-1",
+      "connections": 1000,
+      "tls": false,
+      "repetition": 1,
+      "verdict": "PASS",
+      "reason": null,
+      "steady_msg_s": 99.96666666666667,
+      "client": {
+        "ready": 1000,
+        "sent": 3583,
+        "acks": 3583,
+        "pings": 2000,
+        "pongs": 2000,
+        "connect_failed": 0,
+        "timeouts": 0
+      },
+      "engine": {
+        "status": "COMPLETED",
+        "error": null,
+        "exit_code": 0,
+        "wall_seconds": 52.221152929007076,
+        "cpu_seconds": 7.3244609999999994,
+        "max_rss_bytes": 416186368
+      },
+      "resources": {
+        "sample_count": 103,
+        "peak_active_connections": 1000,
+        "peak_engine_fd": 1007,
+        "peak_engine_rss_bytes": 396394496,
+        "peak_cgroup_memory_bytes": 1175044096,
+        "cgroup_cpu_delta": {
+          "usage_usec": 10733997,
+          "user_usec": 6443941,
+          "system_usec": 4290055,
+          "nice_usec": 0,
+          "nr_periods": 526,
+          "nr_throttled": 9,
+          "throttled_usec": 335817,
+          "nr_bursts": 0,
+          "burst_usec": 0
+        },
+        "abort_reason": null
+      },
+      "connect_ramp": [
+        501,
+        499
+      ],
+      "report": "ws-density-c2173cfb7f2f400dbf4fc4850c7b7f18/report.json",
+      "report_sha256": "2f7e889976e0b93b2e85e43abe088a83685f4e6ec9c7deefc8d52136fce5b647"
+    }
+  ],
+  "source_reports": [
+    "ws-density-eae4dd32b2784d62a3c4cc7ab72fc232",
+    "ws-density-ad57f3ab1211417d9e8a362da2d427b8",
+    "ws-density-c2173cfb7f2f400dbf4fc4850c7b7f18"
+  ],
+  "skipped": [
+    {
+      "item": "10000 plaintext connections",
+      "reason": "Lower 5000-connection stage failed repeatability; no escalation"
+    },
+    {
+      "item": "1000/2000 connections per second",
+      "reason": "Do not escalate from unstable 500/s density stage"
+    },
+    {
+      "item": "TLS higher density and repeated fast ramp",
+      "reason": "Prior 1000-connection TLS ramp failed; retain the failure"
+    },
+    {
+      "item": "Independent Runner/Mock hosts and multi-worker Scale",
+      "reason": "User has one host; SKIPPED_ENV, not PASS"
+    },
+    {
+      "item": "Mac M4, ARM64 and 100k/24h acceptance",
+      "reason": "Unavailable specified hardware/cluster; SKIPPED_ENV, not PASS"
+    }
+  ]
+}

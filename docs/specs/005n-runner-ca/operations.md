@@ -26,7 +26,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
 在与仓库 `.go-version` 一致的 Go 环境构建签发命令，再将二进制放到签发机的工作目录。
 
 ```sh
-cd poc/native-executor
+cd runner
 go build -trimpath -o runner-issue ./cmd/runner-issue
 ```
 
