@@ -135,7 +135,7 @@ def render_plan(
             {
                 "connect_timeout_ms": config.connect_timeout_ms,
                 "request_timeout_ms": config.request_timeout_ms,
-                "secret_headers": secret_headers,
+                **({"secret_headers": secret_headers} if defer_secrets else {}),
             }
         ).encode()[:-1]
         + b',"rows":['

@@ -37,3 +37,7 @@ PUT接受独立于CH报告可用性；活跃GET只读PG。终态GET在正式配�
 平台placement/provider、Gateway显式节点和Runner runtime_secrets三层选择启用；新cap5与ResolveRuntimeSecrets RPC只扩展协议。原固定发布、节点证书、command/fence/plan digest、当前角色/审批/租约和精确引用集合共同决定授权。每请求取值后再执行原连接检查；值不放入Runner命令、快照、spool或审计。Python只渲染引用及占位符，缺解析器、非法/不完整返回均在发流前拒绝。旧入口继续拒绝，不静默降级。单值8192字节、最多64引用/128头、正int64版本和16KiB控制帧限制在预留前校验。
 
 平台缺Secret或权限返回固定403；未启用有限能力返回422，均不新增资源。Broker仅对内部证书节点开放，拒绝不在原计划的引用、旧fence及已关闭/过期命令。运行时值在mTLS响应和私有进程通道中瞬时注入克隆请求，每请求重新解析，不跨请求缓存。Gateway拥有私有存储及控制面复检权限，Runner保持原数据读取权限。操作与证据见[M04](../../poc/D08-secret-validation.md)。
+
+## J04 真实独立进程验收
+
+公开上传/发布/准入/执行/密封/上传/结果的正常与遥测离线重启两例通过，见[J04证据](../../poc/D08-e2e-validation.md)。运行时当前结果的PASS只证明固定两行请求完整成功，不是性能门禁或完整产品验收。部署需要独立API、Outbox、控制Gateway、遥测Gateway和Runner进程；仅启动API不会自动启动其他服务。

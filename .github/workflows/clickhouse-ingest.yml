@@ -59,6 +59,7 @@ jobs:
           tests/integration/test_runtime_services.py
           tests/integration/test_runner_telemetry_process.py
           tests/integration/test_http_job_results.py
+          tests/integration/test_http_job_e2e.py
           tests/integration/test_postgres_leases.py::test_telemetry_gateway_authorizes_and_replays_through_storage_faults
         env:
           PTS_TEST_CLICKHOUSE_DSN: http://pts:pts_test@127.0.0.1:${{ job.services.clickhouse.ports[8123] }}/default
