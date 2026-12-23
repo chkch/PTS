@@ -92,11 +92,13 @@ class _Gateway(rpc.RunnerGatewayServicer):
         identities: RunnerCertificates,
         formal_enabled: bool,
         published_snapshot_test_nodes: Collection[str],
+        published_job_nodes: Collection[str],
     ):
         self._store = store
         self._identities = identities
         self._formal_enabled = formal_enabled
         self._published_snapshot_test_nodes = frozenset(published_snapshot_test_nodes)
+        self._published_job_nodes = frozenset(published_job_nodes)
         self._control_slots = BoundedSemaphore(MAX_CONTROL_STREAMS)
 
     def Register(self, request, context):
@@ -162,7 +164,8 @@ class _Gateway(rpc.RunnerGatewayServicer):
                 request.command_id,
                 request.fencing_token,
                 plan_sha256=request.plan_sha256,
-                allow_published=node in self._published_snapshot_test_nodes,
+                allow_published=node
+                in self._published_snapshot_test_nodes | self._published_job_nodes,
             )
         return Empty()
 
@@ -181,7 +184,7 @@ class _Gateway(rpc.RunnerGatewayServicer):
             )
             published_capable = (
                 formal_capable
-                and node in self._published_snapshot_test_nodes
+                and node in self._published_snapshot_test_nodes | self._published_job_nodes
                 and wire.RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1 in ready.capabilities
             )
             done = Event()
@@ -263,6 +266,7 @@ def create_server(
     certificate_nodes: Mapping[str, str],
     formal_enabled: bool = False,
     published_snapshot_test_nodes: Collection[str] = (),
+    published_job_nodes: Collection[str] = (),
 ) -> tuple[grpc.Server, int]:
     identities = RunnerCertificates(certificate_nodes)
     credentials = grpc.ssl_server_credentials(
@@ -274,7 +278,10 @@ def create_server(
         maximum_concurrent_rpcs=MAX_CONTROL_STREAMS + 16,
     )
     rpc.add_RunnerGatewayServicer_to_server(
-        _Gateway(store, identities, formal_enabled, published_snapshot_test_nodes), server
+        _Gateway(
+            store, identities, formal_enabled, published_snapshot_test_nodes, published_job_nodes
+        ),
+        server,
     )
     port = server.add_secure_port(address, credentials)
     return server, port
@@ -288,7 +295,27 @@ def main() -> None:
     parser.add_argument("--runner-ca", type=Path, required=True)
     parser.add_argument("--certificate-nodes", type=Path, required=True)
     parser.add_argument("--enable-formal-plans", action="store_true")
+    parser.add_argument("--published-http-nodes", type=Path)
     args = parser.parse_args()
+    published_nodes = ()
+    if args.published_http_nodes:
+        from pydantic import TypeAdapter
+
+        from pts_platform.http_spec.models import strict_json
+        from pts_platform.leases.models import Id
+
+        try:
+            if not args.enable_formal_plans:
+                raise ValueError
+            with args.published_http_nodes.open("rb") as source:
+                raw = source.read(64 * 1024 + 1)
+            if len(raw) > 64 * 1024:
+                raise ValueError
+            published_nodes = TypeAdapter(tuple[Id, ...]).validate_python(strict_json(raw.decode()))
+            if len(set(published_nodes)) != len(published_nodes):
+                raise ValueError
+        except (OSError, ValueError, RecursionError):
+            parser.error("invalid published HTTP node configuration")
     catalog = None
     if args.enable_formal_plans:
         members_file = os.getenv("PTS_PROJECT_MEMBERS_FILE")
@@ -307,6 +334,7 @@ def main() -> None:
         runner_ca=args.runner_ca.read_bytes(),
         certificate_nodes=json.loads(args.certificate_nodes.read_text(encoding="utf-8")),
         formal_enabled=args.enable_formal_plans,
+        published_job_nodes=published_nodes,
     )
     server.start()
     try:

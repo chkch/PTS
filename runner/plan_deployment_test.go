@@ -80,6 +80,17 @@ func TestFormalPlanDeploymentRunner(t *testing.T) {
 		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 	}
 	switch config.Result {
+	case "published_job":
+		preparer, err := NewPlanPreparer(config.Python)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gateway.lookup = loopback
+		err = gateway.FollowPublishedPreparedPlans(ctx, local, registration, targets, preparer)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("published HTTP job: %v", err)
+		}
+		return
 	case "published_success", "published_revoked", "published_default", "published_invalid":
 		preparer, err := NewPlanPreparer(config.Python)
 		if err != nil {

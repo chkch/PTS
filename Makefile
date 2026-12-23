@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 export UV_CACHE_DIR ?= $(CURDIR)/.local/uv-cache
 GO_BIN ?= go
-.PHONY: bootstrap dev health db-migrate test test-task test-batch lint check mock-test mock-build smoke-tools engine-smoke engine-snapshot-smoke engine-load-p07 engine-ws-p10 engine-ws-density native-test
+.PHONY: bootstrap dev health db-migrate test test-task test-batch lint check mock-test mock-build smoke-tools engine-smoke engine-snapshot-smoke engine-load-p07 engine-ws-p10 engine-ws-density native-test runner-build
 
 bootstrap:
 	uv sync --locked
@@ -42,6 +42,10 @@ mock-test:
 
 native-test:
 	cd runner && $(GO_BIN) test -race ./...
+
+runner-build:
+	mkdir -p .local/bin
+	cd runner && $(GO_BIN) build -trimpath -o $(CURDIR)/.local/bin/ ./cmd/pts-runner ./cmd/lease-supervisor ./cmd/runner-issue
 
 mock-build:
 	mkdir -p .local/bin

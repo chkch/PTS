@@ -146,7 +146,7 @@ func (g *RunnerGateway) confirmKnownStop(
 func (g *RunnerGateway) FollowCommands(
 	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
 ) error {
-	return g.followCommands(ctx, local, registration, nil, nil, nil)
+	return g.followCommands(ctx, local, registration, nil, nil, nil, false)
 }
 
 // FollowDatasetCommands also receives P04 reservations. The handler must honor
@@ -159,7 +159,7 @@ func (g *RunnerGateway) FollowDatasetCommands(
 	if handle == nil {
 		return ErrInvalid
 	}
-	return g.followCommands(ctx, local, registration, handle, nil, nil)
+	return g.followCommands(ctx, local, registration, handle, nil, nil, false)
 }
 
 func (g *RunnerGateway) followCommands(
@@ -167,6 +167,7 @@ func (g *RunnerGateway) followCommands(
 	handle func(context.Context, *runnerpb.RunnerCommand) error,
 	handlePlan func(context.Context, *runnerpb.RunnerCommand) error,
 	receiptTest *PublishedReceiptTestConfig,
+	publishedJobs bool,
 ) error {
 	if err := g.Reconcile(ctx, local, registration); err != nil {
 		return err
@@ -185,7 +186,7 @@ func (g *RunnerGateway) followCommands(
 	if handlePlan != nil || receiptTest != nil {
 		ready.Capabilities = append(ready.Capabilities, runnerpb.RunnerCapability_RUNNER_CAPABILITY_FORMAL_PLAN_V1)
 	}
-	if receiptTest != nil {
+	if receiptTest != nil || publishedJobs {
 		ready.Capabilities = append(ready.Capabilities, runnerpb.RunnerCapability_RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1)
 	}
 	if err := stream.Send(ready); err != nil {

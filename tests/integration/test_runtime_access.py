@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+from time import monotonic, sleep
 from uuid import uuid4
 
 import psycopg
@@ -26,12 +27,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.fixture
 def deployment(tmp_path, monkeypatch):
-    base = os.environ["PTS_TEST_POSTGRES_DSN"]
+    base = os.getenv("PTS_TEST_POSTGRES_DSN")
+    if not base:
+        pytest.skip("PTS_TEST_POSTGRES_DSN is required for real runtime access integration")
     name = "access_" + uuid4().hex
     with psycopg.connect(base, autocommit=True) as admin:
         admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
         try:
-            dsn = make_conninfo(base, options=f"-c search_path={name}")
+            dsn = make_conninfo(base, options=f"-c search_path={name}", application_name=name)
             monkeypatch.setenv("PTS_POSTGRES_DSN", dsn)
             command.upgrade(Config(ROOT / "alembic.ini"), "head")
             members = tmp_path / "members.json"
@@ -53,6 +56,15 @@ def deployment(tmp_path, monkeypatch):
             clients = (TestClient(app_from_environment(env)), TestClient(app_from_environment(env)))
             yield dsn, members, tokens, clients
         finally:
+            # A gRPC transport can finish before its handler returns from a final DB read.
+            # Wait for this fixture's sessions to close before taking DDL locks.
+            deadline = monotonic() + 5
+            while admin.execute(
+                "SELECT 1 FROM pg_stat_activity WHERE application_name = %s LIMIT 1", (name,)
+            ).fetchone():
+                if monotonic() >= deadline:
+                    pytest.fail("Owned test database sessions did not drain before schema cleanup")
+                sleep(0.02)
             admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name)))
 
 

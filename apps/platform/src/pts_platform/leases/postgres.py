@@ -693,7 +693,7 @@ class PostgresLeaseStore:
         return tuple(commands)
 
     def next_published_snapshot_delivery(self, runner_id: str) -> StagedDatasetCommand | None:
-        """Revalidate the next published command for the trusted test delivery path."""
+        """Revalidate the next published command for an explicitly enabled node."""
         with self._connect() as conn:
             rows = self._pending_commands(
                 conn, runner_id, 1, True, False, formal=True, published=True

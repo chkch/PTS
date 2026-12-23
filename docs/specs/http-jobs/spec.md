@@ -1,6 +1,6 @@
 # D08 正式 HTTP 任务闭环
 
-D08 拆为 J01 公开任务预留和查询、J02 正式 Runner 已发布任务执行、J03 指标上传和可信完成结果、J04 同机端到端及故障验证。J01 完成不代表 D08 已完成。J02/J03/J04 当前待实现。
+D08 拆为 J01 公开任务预留和查询、J02 正式 Runner 已发布任务执行、J03 指标上传和可信完成结果、J04 同机端到端及故障验证。J01 完成不代表 D08 已完成。J02执行与启动入口已完成；J03/J04当前待实现。
 
 ## J01 公开任务预留
 
@@ -13,3 +13,7 @@ D08 拆为 J01 公开任务预留和查询、J02 正式 Runner 已发布任务�
 `GET /api/v1/projects/{project_id}/runs/{run_id}` 允许本项目当前viewer/editor/operator/admin，返回同一脱敏状态；其他项目不可读，未知任务固定404。接口均no-store。state可能为reserved、acknowledged、stop_requested、expired_unconfirmed、stopped、expired。acknowledged仅表示正式命令已确认；stopped仅表示原有可信停流证据。当前result固定pending，J03补齐完成/指标证据前不报告成功。TTL到了但账本未确认停流必须显示expired_unconfirmed，不据此释放租约或重发工作。
 
 J01只提供预留及查询，不自动启动Gateway、Outbox Worker或Runner；没有修改旧Gateway的已发布任务隔离或测试节点门槛。J02必须以显式受信节点能力、固定端点和逐连接重检贯通，不能通过移除门槛使当前接口假装已可执行。客户端应按J02/J03状态确认部署能力后再启用任务入口。
+
+## J02 显式生产已发布执行
+
+Gateway新增published_job_nodes及CLI --published-http-nodes，要求正式计划启用、证书节点显式在清单、客户端同时声明FORMAL_PLAN_V1/PUBLISHED_SNAPSHOT_V1。独立Go FollowPublishedPreparedPlans与pts-runner入口执行多行固定版本请求；原有测试入口与未发布计划入口不扩权。每次连接继续复核原计划、成员、PG审批、租约和固定数字端点。控制流断线取消工作，对账后重连，claim防止同fence重发，Supervisor硬TTL沿用。运行配置/命令见[Runner说明](../../operations/native-runner.md)，证据见[J02验证](../../poc/D08-runner-validation.md)。J03之前result保持pending。

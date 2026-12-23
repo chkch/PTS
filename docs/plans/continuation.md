@@ -1,13 +1,22 @@
 # 持久接续摘要
 
-用户要求：任务结束保存压缩摘要并直接进入下一任务，直到全部完成；任务内仅增量测试，多任务后扩大回归；只有一台主机，其他环境跳过且不计PASS。同步目标仍为chkch/PTS main，禁止强推。
+用户授权：连续执行交付计划，每个任务结束保存压缩摘要并直接进入下一任务；不等待用户“继续”。任务内仅增量测试，多任务后扩大相关回归。只有一台云机，同机可测则执行，其他硬件/集群跳过且不计PASS。同步chkch/PTS main，不强推。系统无主动对话压缩工具，使用此持久摘要接续。
 
-当前：D01/D02/D03/D05/D06/D07完成（D07本地身份模式），D04部分验证、不可认证。D08进行中：需公开正式HTTP任务→PG预留→真实Go Runner→指标→结果闭环，不能把原型替代正式执行。D09及后续任务依delivery-readiness.md逐项执行。尚有大量工作，禁止宣称全部完成。
+状态：D01/02/03/05/06/07完成（D07本地Bearer身份模式），D04部分测试失败/不可认证；D08 J01/J02完成，J03指标/结果、J04同机闭环未完成，D09及之后均按delivery-readiness.md继续。禁止宣称全量交付。
 
-D07：基线e8f8416。新增identities.py和secrets.py；身份动态读取、enabled/expires_at；session/projects API；PG审批CLI及分页只读查询；正式runtime启用durable_approvals并拒绝文件审批；SecretProvider绑定完整plan、每次复核身份和PG审批，不提供HTTP Secret读取。47个新保留例有通过证据，相关增量见.local/delivery/d07/*.log和docs/poc/D07-access-validation.md。Ruff142文件与构建通过。批次回归待D08相关切片后执行。
+main已有D07 c6976e5和J01 4049858。J02本次同步后继续J03，不重跑前批测试。J01：jobs.py为公开已发布任务PUT/GET，server placement固定节点资源/TTL/最多20行；PG原子资源/固定数据行段/计划/Outbox；任务查询result仍pending；ACK、stopped均不等于成功。J02新增runner/cmd/pts-runner、Go FollowPublishedPreparedPlans、Gateway published_job_nodes/--published-http-nodes，与旧test_nodes隔离，旧FollowPreparedPlans仍拒绝生产发布请求。沿用cap4，无RPC字段改变。有限GET/POST、无Secret/高级鉴权，精确origin/数字IP端口、逐连接授权、持久claim、监督硬TTL和停流对账保留。Make runner-build构建3个二进制。部署docs/operations/native-runner.md。
 
-当前环境为重建后checkout：/workspace/PTS，uv已sync。临时Docker PostgreSQL17.12名称pts-d07-postgres，本机55437，fixture DSN postgresql://pts_test:pts_test@127.0.0.1:55437/pts_test，每例随机schema清理，交付后停止该任务容器。Docker明确使用unix:///var/run/docker.sock。旧scratch工具/证据不存在，不能伪称可下载。D06远端两workflow已success。
+验证：D07新增47例通过。J01新增17例，相关批次270通过，原20个Go缺工具跳过随后全部补过（14+6），Go发布隔离25含子例通过。J02新增真实PG/Go部署5例通过（两行请求、逐连接撤权、默认/其他节点不发流、实际CLI注册/SIGTERM），Go CLI12含子例通过，旧Python投递/连接授权45通过，旧Go发布收据及隔离回归通过。仅增量，未全量Go/负载/浏览器重复。Ruff145文件与3二进制构建通过。详细原始日志.local/delivery/d07、d08、d08-j02/；报告docs/poc/D07-access-validation.md、D08-jobs-validation.md、D08-runner-validation.md。
 
-D07已同步main c6976e5。D08 J01完成17例，代码jobs.py+控制面/运行配置，共用Native能力检查，批次270通过，原工具链跳过20例已以Go1.27.5全部补过；Go发布隔离25含子例通过，后续OpenAPI/表损坏/热更配置3例增量通过。下一步同步J01并直接继续J02。正式代码runner/；目前没有runner-agent通用CLI，仅lease-supervisor/runner-issue与库执行。scheduler.reserve_dataset_plan和PostgresLeaseStore.reserve_execution_plan已有完整授权、租约、Outbox/固定计划绑定，优先复用。现有Go formal_worker没有指标接收闭环，须实际补齐。pg测试tests/integration/test_dataset_postgres.py和test_postgres_leases.py包含大量正式delivery/recheck验证，可针对变更选择，勿每次跑全量。
+测试修复：负向部署初轮在尚未注册时调用要求注册的API失败，改DB注册条件后仅重试2例通过。CLI行为初轮通过但teardown schema死锁；共享runtime_access.deployment fixture给所有DSN加随机application_name并等待自有会话退出后DROP，单例重试通过。共享fixture不能仅靠模块pytestmark跳过PG，现未配置PG时在fixture中skip。默认job验证2跳过，不计PASS；真实PG job执行新文件。保留初轮日志。J01旧commit默认CI可能因该fixture缺PG失败，J02修复后关注最新提交，不反复重跑旧workflow。
 
-D08 J01不开放额外发布执行能力，result=pending。J02不能仅移除旧限制：现有Go handleFormalCommand拒绝publication，FollowPreparedPlans仅测试路径可接受已发布请求；Gateway只向published_snapshot_test_nodes投递，逐连接allow_published也依此。应新增明确的生产节点能力/配置及独立入口，并保留旧模式拒绝证据。J03还需真实指标和结果回报，否则不能判PASS。GoSDK1.27.5已验证官方releases.json的SHA安装在/workspace/scratch/go-sdk/go；/usr/bin/go实际不是Go编译器，不可使用。
+环境：/workspace/PTS，uv locked已安装。Docker --host=unix:///var/run/docker.sock；自建临时pts-d07-postgres为17.12，127.0.0.1:55437，测试DSN postgresql://pts_test:pts_test@127.0.0.1:55437/pts_test，每例随机schema。交付后停止本任务容器清理数据库，包括初次失败留下的test schema，不碰其他服务。Go1.27.5已从官方releases.json SHA验证安装/workspace/scratch/go-sdk/go/bin/go；/usr/bin/go实际不是编译器。Python .venv/bin/python。云目录先前重建，旧D06及更早scratch证据包不在此目录，不伪称可下载。D06远端两个workflow均成功；新commit CI需实际查询。
+
+J03实现建议（尚未写代码，不是已验证结果）：
+1. 真实Go Supervisor worker执行请求处在runner/plan_workload.go executePreparedPlan，父子私有socket在formal_worker.go（workerRequest operation authorize/lookup、workerReply）。可扩展sample事件采集真实耗时/发送/结果，只保存数字状态无URL/正文/Header。必须区分未发出和已发出，网络失败/超时不伪造样本。
+2. 父Runner在监督完成后将样本交给可信Python新适配器，复用metrics.Recorder与RunnerSpool密封v2 batch；workload_id固定http，project/run/shard/attempt来自完整命令，引用/摘要继续验证。spool提交先于宣称完成；中断/丢样标incomplete，claim防重发。上传复用telemetry_uploader/TelemetryUpload mTLS证书节点授权+CH同步ACK，保留离线补传。
+3. 公共结果用PG lease状态+dataset_exhaustion证明正常完成，及CH逻辑批次去重、期待producer、expected rows/完整性联合判定；仅stopped/ACK不能成功。依赖异常503，缺指标/缺停流INCONCLUSIVE或pending，不当PASS。运行精确范围和冻结计划摘要继续项目隔离。
+4. J04以实际CLI/Outbox/Gateway/Mock/PG/CH同机验证整闭环及断线/重启/撤权，不修改宿主DNS。J02执行测试使用Go内部已有lookup钩子；实际CLI仅验证注册/退出，不能把该测试说成CLI完整发流已过。
+5. D07 SecretProvider已绑定完整计划并重查身份/PG审批，但Native正式入口仍拒绝Secret；需在D08后续子切片明确接入，禁止仅放宽验证。解决后才能声明D08完整。
+
+Git发布：CLI push历史403，连接器create_tree/create_commit/update_ref可写。先git add已验证范围，diff --cached --no-renames生成entries（删除sha:null），返回tree必须等于git write-tree，commit基于当前main，update_ref expected_sha且force:false。大JSON写.local/.../publish.json，用exec_command逐9000字符JSON切片在functions.exec内拼接，不把大正文输出到模型；Promise.allSettled检查所有片段。发布后git fetch，确认index与origin/main一致，再reset --soft origin/main（不硬重置）。

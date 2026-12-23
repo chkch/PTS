@@ -73,7 +73,33 @@ func (g *RunnerGateway) followPublishedLoopback(
 					}
 					return local.runPreparedPlan(ctx, command, target, preparer)
 				})
-		}, &fixture.receipt)
+		}, &fixture.receipt, false)
+}
+
+// FollowPublishedPreparedPlans explicitly advertises and executes fixed published
+// HTTP jobs. The Gateway must independently enable this certificate-bound node.
+// Reuse the supervised executor/root on reconnect; a claimed fence never restarts.
+func (g *RunnerGateway) FollowPublishedPreparedPlans(
+	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
+	targets map[string][]netip.AddrPort, preparer *PlanPreparer,
+) error {
+	if local == nil || local.supervisorPath == "" || preparer == nil || preparer.python == "" || len(targets) == 0 {
+		return ErrInvalid
+	}
+	return g.followCommands(ctx, local, registration, nil,
+		func(ctx context.Context, command *runnerpb.RunnerCommand) error {
+			published, err := snapshotPublication(command.GetFormalPlan().GetSnapshotJson())
+			if err != nil || !published || !datasetDigest.MatchString(command.GetFormalPlan().GetPlanSha256()) {
+				return ErrInvalid
+			}
+			return runFormalCommand(ctx, local, command, targets[command.GetFormalPlan().GetTargetOrigin()],
+				g.authorizeConnection, func(ctx context.Context, command *runnerpb.RunnerCommand, target *TargetClient) error {
+					if g.lookup != nil {
+						target.lookup = g.lookup
+					}
+					return local.runPreparedPlan(ctx, command, target, preparer)
+				})
+		}, nil, true)
 }
 
 func (e *Executor) runPreparedPlan(
