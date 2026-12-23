@@ -1,6 +1,6 @@
 # D08 正式 HTTP 任务闭环
 
-D08 拆为 J01 公开任务预留和查询、J02 正式 Runner 已发布任务执行、J03 指标上传和可信完成结果、J04 同机端到端及故障验证。J01 完成不代表 D08 已完成。J02执行与启动入口已完成；J03/J04当前待实现。
+D08 拆为 J01 公开任务预留和查询、J02 正式 Runner 已发布任务执行、J03 指标上传和可信完成结果、J04 同机端到端及故障验证。J01 完成不代表 D08 已完成。J02执行与启动入口已完成；J03 M01/M02/M03已完成，M04正式Secret和J04当前待实现。
 
 ## J01 公开任务预留
 
@@ -25,3 +25,9 @@ Gateway新增published_job_nodes及CLI --published-http-nodes，要求正式计�
 ## J03 M02 mTLS补传
 
 配置telemetry_endpoint的pts-runner管理固定上传器子进程，复用节点证书、独立遥测端点和原批次键；同步CH写入ACK前不清队列。子进程断开/重启和Runner重启均保留同root队列，原键重放由CH逻辑去重。上传不延长目标租约，也不参与可信停流判定。M03前仍不报告PASS；证据见[上传记录](../../poc/D08-metrics-validation.md)。
+
+## J03 M03 当前执行结果
+
+GET /api/v1/projects/{project_id}/runs/{run_id}/result要求本项目viewer/editor/operator/admin，no-store；未知404、无凭据401、越权403、未配置/依赖不可用/计划损坏固定503。正式runtime按配置注入CH查询。返回既有任务身份、当前state、result/reason、expected_rows，以及脱敏请求计数、duration_count、incomplete、ART、p95桶上下界、水位。result为PENDING/PASS/FAIL/INCONCLUSIVE。正常完成需原PG固定计划及引用/策略一致、原行段全部完成、PG正常停流与耗尽、v2完整指标且无失败；其他证据不齐不得PASS。ACK和仅租约到期都不证明完成。已知真实失败即使部分指标不齐也保留FAIL，不能转成成功。
+
+PUT接受独立于CH报告可用性；活跃GET只读PG。终态GET在正式配置reporter时展示当前结果；旧未配置报告的ASGI测试模式仍保留pending。只/result查询会读取当前CH。元数据读设3秒局部超时，阻塞/错误返回503，不能退回空统计。当前结果动态读取，是执行完成证据，不是性能门禁或不可变历史快照；D12/D13另行实现历史报告与基线/SLO。

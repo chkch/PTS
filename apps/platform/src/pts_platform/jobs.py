@@ -1,5 +1,6 @@
 """Project-authorized finite HTTP job placement using the existing formal lease ledger."""
 
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Annotated
@@ -14,12 +15,16 @@ from pts_platform.datasets.parser import DatasetError
 from pts_platform.datasets.storage import PostgresDatasetVersionStore
 from pts_platform.execution_authorization import ExecutionEnvironment
 from pts_platform.http_spec.assets import HttpDraftVersionError, HttpDraftVersionStore
+from pts_platform.ingest import IngestScope
+from pts_platform.job_results import judge_http_result
 from pts_platform.leases import LeaseError, LeaseKey, PostgresLeaseStore, Resources
 from pts_platform.leases.models import Id
 from pts_platform.leases.plan import (
     DatasetExecutionAdmissionRequest,
+    PublishedDatasetExecutionPlan,
     PublishedDatasetExecutionSelection,
 )
+from pts_platform.metrics.summary import Aggregate
 from pts_platform.project_membership import MemberCatalogUnavailable, execution_member_roles
 from pts_platform.scheduler import reserve_dataset_plan
 
@@ -77,6 +82,10 @@ class HttpRunService:
         )
         self._store = PostgresDatasetVersionStore(dsn)
         self._drafts = drafts
+        self._reporter = None
+
+    def configure_results(self, reporter: Callable[[IngestScope, set[tuple[str, int]]], Aggregate]):
+        self._reporter = reporter
 
     @classmethod
     def from_file(cls, dsn, members_file, path: str, drafts):
@@ -131,7 +140,8 @@ class HttpRunService:
                 ttl_seconds=placement.ttl_seconds,
                 rows=submission.rows,
             )
-            return self.get(project, run)
+            # Acceptance is owned by PG, independent of later CH query availability.
+            return self._view(project, run, self._row(project, run))
         except JobError:
             raise
         except (DatasetError, HttpDraftVersionError) as exc:
@@ -145,19 +155,23 @@ class HttpRunService:
         except (psycopg.Error, MemberCatalogUnavailable):
             raise JobError(503, "RUN_STORAGE_UNAVAILABLE") from None
 
-    def get(self, project: str, run: str) -> dict:
+    def _row(self, project: str, run: str) -> dict:
         try:
             with psycopg.connect(self._dsn, row_factory=dict_row) as db:
+                db.execute("SET LOCAL statement_timeout = '3s'")
                 row = db.execute(
                     """
                     SELECT l.fencing_token, l.status, l.expires_at, l.stop_requested,
-                           p.plan_sha256, p.environment,
+                           p.plan_sha256, p.environment, p.plan, l.dataset_exhaustion,
+                           d.start_row, d.end_row, d.read_policy, d.dataset_id, d.version,
+                           d.content_sha256, d.schema_sha256,
                            clock_timestamp() >= l.expires_at AS elapsed,
                            EXISTS (SELECT 1 FROM runner_commands c
                                    JOIN outbox_events e USING (event_id)
                                    WHERE e.fencing_token = l.fencing_token
                                    AND c.formal AND c.acknowledged_at IS NOT NULL) AS acknowledged
                     FROM resource_leases l JOIN dataset_execution_plans p USING (fencing_token)
+                    JOIN dataset_allocations d USING (fencing_token)
                     WHERE l.project_id = %s AND l.run_id = %s AND l.shard_id = 'http'
                       AND l.attempt = 1
                     """,
@@ -167,6 +181,10 @@ class HttpRunService:
             raise JobError(503, "RUN_STORAGE_UNAVAILABLE") from None
         if row is None:
             raise JobError(404, "RUN_NOT_FOUND")
+        return row
+
+    @staticmethod
+    def _view(project: str, run: str, row: dict) -> dict:
         state = row["status"]
         if state == "active":
             state = (
@@ -188,3 +206,75 @@ class HttpRunService:
             "expires_at": row["expires_at"].isoformat(),
             "result": "pending",
         }
+
+    def get(self, project: str, run: str) -> dict:
+        row = self._row(project, run)
+        view = self._view(project, run, row)
+        if self._reporter is not None:
+            if row["status"] != "active":
+                judged = self._result(project, run, row)
+                view.update(result=judged["result"], reason=judged["reason"])
+            else:
+                view["result"] = "INCONCLUSIVE" if row["elapsed"] else "PENDING"
+        return view
+
+    def get_result(self, project: str, run: str) -> dict:
+        return self._result(project, run, self._row(project, run))
+
+    def _result(self, project: str, run: str, row: dict) -> dict:
+        if self._reporter is None:
+            raise JobError(503, "RUN_RESULTS_UNCONFIGURED")
+        try:
+            plan = PublishedDatasetExecutionPlan.model_validate(row["plan"])
+            reference = {
+                "project_id": project,
+                "dataset_id": row["dataset_id"],
+                "version": row["version"],
+                "content_sha256": row["content_sha256"],
+                "schema_sha256": row["schema_sha256"],
+            }
+            if (
+                plan.authorization(project, row["environment"]).plan_sha256 != row["plan_sha256"]
+                or plan.dataset.dataset_ref.model_dump(mode="json") != reference
+                or plan.dataset.read_policy.model_dump(mode="json") != row["read_policy"]
+            ):
+                raise ValueError
+        except (ValueError, LeaseError):
+            raise JobError(503, "RUN_PLAN_INVALID") from None
+        try:
+            report = self._reporter(
+                IngestScope(project_id=project, run_id=run, workload_id="http"), {("http", 1)}
+            )
+            if not isinstance(report, Aggregate):
+                raise ValueError
+        except Exception:
+            raise JobError(503, "RUN_METRICS_UNAVAILABLE") from None
+        rows = row["end_row"] - row["start_row"]
+        result, reason = judge_http_result(
+            status=row["status"],
+            elapsed=row["elapsed"],
+            expected_rows=rows,
+            metrics=report,
+            exhausted=row["dataset_exhaustion"] == plan.dataset.read_policy.exhaustion,
+        )
+        view = self._view(project, run, row)
+        view.update(result=result, reason=reason, expected_rows=rows)
+        view["metrics"] = {
+            name: getattr(report, name)
+            for name in (
+                "scheduled",
+                "sent",
+                "completed",
+                "success",
+                "failed",
+                "timeout",
+                "dropped",
+                "duration_count",
+                "incomplete",
+            )
+        } | {
+            "art_us": report.art_us,
+            "p95_us": report.quantile(0.95),
+            "watermark": report.watermark.isoformat() if report.watermark else None,
+        }
+        return view

@@ -267,6 +267,7 @@ def create_control_plane(
     app = FastAPI(title="PTS Control Plane")
 
     if run_service is not None:
+        app.state.run_service = run_service
         install_job_schema(app)
 
         @app.exception_handler(JobError)
@@ -312,6 +313,16 @@ def create_control_plane(
         ) -> dict:
             response.headers["Cache-Control"] = "no-store"
             return await run_in_threadpool(run_service.get, project_id, run_id)
+
+        @app.get("/api/v1/projects/{project_id}/runs/{run_id}/result")
+        async def read_run_result(
+            project_id: Id,
+            run_id: Id,
+            response: Response,
+            _authorized: Annotated[str, Depends(authorize_read)],
+        ) -> dict:
+            response.headers["Cache-Control"] = "no-store"
+            return await run_in_threadpool(run_service.get_result, project_id, run_id)
 
     @app.get("/api/v1/session")
     async def session(principal: Authenticated, response: Response) -> dict:

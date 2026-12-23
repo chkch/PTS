@@ -39,4 +39,4 @@ Runner需要安装相同版本pts-platform Python包，并提供 `PTS_RUNNER_DAT
 
 `published_http`缺省false，沿用旧有限未发布计划模式。生产已发布HTTP节点使用独立 `FollowPublishedPreparedPlans`，声明原有发布能力并要求Gateway显式启用；旧 `FollowPreparedPlans` 仍不接受生产发布请求。建议给两种工作负载预置不同节点，避免把不兼容计划发到同一消费者。
 
-保留root跨进程重启，已领取fence不再次执行；断线后退避重连，每次先对账。Supervisor提供独立进程组与硬TTL。SIGTERM/SIGINT关闭当前工作并等待清理，清理未确认时非零退出。运行错误只输出固定码，不打印DSN、证书、Header或响应。当前已完成J02及J03 M01：真实请求观察保存在root/metrics.sqlite，未上传的队列需保留。配置telemetry_endpoint后自动管理独立mTLS上传器，ACK后才清除本地批次，关闭或网络故障时保留队列供重启补传；telemetry_server_name缺省沿用server_name。未配置endpoint只保存队列。可信结果仍在J03后续切片，整体J04尚待交付，任务接口的result仍为pending。Secret和高级鉴权也尚未进入本正式Runner入口。
+保留root跨进程重启，已领取fence不再次执行；断线后退避重连，每次先对账。Supervisor提供独立进程组与硬TTL。SIGTERM/SIGINT关闭当前工作并等待清理，清理未确认时非零退出。运行错误只输出固定码，不打印DSN、证书、Header或响应。当前已完成J02及J03 M01：真实请求观察保存在root/metrics.sqlite，未上传的队列需保留。配置telemetry_endpoint后自动管理独立mTLS上传器，ACK后才清除本地批次，关闭或网络故障时保留队列供重启补传；telemetry_server_name缺省沿用server_name。未配置endpoint只保存队列。正式runtime的 /api/v1/projects/{project}/runs/{run}/result 已提供当前执行结果及完整性判定；PASS只表示该有限任务正常执行。未配置报告的旧ASGI入口仍pending。整体J04尚待交付。Secret和高级鉴权也尚未进入本正式Runner入口。

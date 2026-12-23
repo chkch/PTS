@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from pts_platform.control_plane import app_from_environment as control_plane_factory
+from pts_platform.ingest import TelemetryIngest
 from pts_platform.project_membership import PostgresProjectMembership
 from pts_platform.secrets import ProjectSecretProvider
 from pts_platform.version_storage import VersionTable
@@ -238,6 +239,14 @@ def app_from_environment(environ: Mapping[str, str] | None = None):
         if not expected_postgres_heads():
             raise ValueError
         app = control_plane_factory(settings.control_environment(source))
+        service = getattr(app.state, "run_service", None)
+        if service is not None:
+
+            def report(scope, expected):
+                with clickhouse_client(settings) as client:
+                    return TelemetryIngest(client).report(scope, expected_producers=expected)
+
+            service.configure_results(report)
         if source.get("PTS_SECRETS_FILE"):
             if not source.get("PTS_PROJECT_MEMBERS_FILE"):
                 raise ValueError("secret resolution requires member identities")

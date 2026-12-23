@@ -28,3 +28,15 @@ pts-runner可配置telemetry_endpoint和telemetry_server_name，管理独立固�
 uploader-process.log：真实生产CLI、PG、mTLS Telemetry Gateway、CH25.8.1.5101验证1例通过（10.15s）：端点离线期间保留预先密封队列，CLI停止/同root重启后补传；同步ACK后队列清零；再次投递相同key/内容产生2条物理记录但报告逻辑计数仍为2个请求。该测试使用预密封批次验证上传生命周期，不是实际HTTP发流E2E；真实发流及密封在M01，完整贯通留给J04。首次注册等待和一次测试import错误的失败日志保留，修复测试代码后仅重试该例，不作为产品通过证据。
 
 直接消费方的有界退避/同批重试单例通过，Go CLI配置竞态回归通过（12项含子例）。Ruff148文件通过。ClickHouse CI现为该真实集成安装既有锁定Go版本并运行新用例；其余纯Pythonjob在缺真实服务时明确跳过。未重复全量。M03结果判定及M04正式Secret仍待交付，公开任务result仍pending。
+
+## M03 可信执行结果完成
+
+新增GET /api/v1/projects/{project}/runs/{run}/result，由正式runtime注入配置的CH查询；项目读角色授权在查询前完成。结果重核PG原固定发布计划、摘要、参数引用及读取策略，使用原http/attempt1 producer和行段长度；复用CH原逻辑去重/水位/完整性/桶算法。仅PG stopped且正常耗尽、v2完整无冲突且scheduled/sent/completed/success/duration_count均等于原行数、无失败/丢弃时PASS。ACK/active不完成，未确认停流、缺指标或缺完成证明为INCONCLUSIVE，已知请求失败为FAIL。PASS只表示有限任务执行成功，不是性能SLO/基线门禁，也不是冻结的历史报告。
+
+PUT的PG接受不查询CH；活跃状态读取不依赖CH。终态状态GET可展示实际判定，/result返回当前脱敏计数、ART和p95桶范围。旧未配置reporter的ASGI测试模式状态仍pending，直接结果固定503。查询依赖异常、坏计划或非期望producer均固定503，不返回零成功。元信息SELECT设3秒事务局部超时。
+
+增量：result-unit.log 15例通过（0.15s）；result-services.log 真实PG/CH及实际runtime注入13例通过（15.30s），覆盖完整/缺失/部分/不完整/真实失败/未耗尽/去重、只有ACK的活跃及超时状态、producer/计划/实际CH表损坏、权限与未知任务。加强“上报器失败仍接受新PG任务”后仅重测该例，1 passed（2.52s）。再新增实际PG表锁导致查询超时及释放恢复1例，1 passed（5.19s，包含3秒等待）。共29个新增保留例。后两次验证不重复累加同一ID。
+
+M01–M03多个相关切片后扩大批次：batch-m01-m03.log共149 passed（65.64s），无跳过，包括新密封/判定、既有spool/ingest、运行配置/健康、公开任务、真实生产CLI上传、已发布Go执行、CH查询、实际runtime服务，以及mTLS上报存储故障回归。之后的元数据超时仅跑新单例，不再重复149例。Ruff151文件通过。
+
+为遵守用户测试成本要求，M03之后的D08切片先保存delivery/d08-completion交付分支，M04及J04完成后一次快进main并运行最终CI；避免每小切片触发默认全套workflow。主线当前仍是M02 f57e1c1，不把交付分支结果描述成main已更新。M04正式Secret及J04实际CLI整链仍待完成。

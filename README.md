@@ -117,4 +117,4 @@ uv run --locked python scripts/engine-ws-density.py --connections 1000,5000,1000
 
 本地身份签发、有效项目、环境审批与运行期 Secret 配置见 [D07 运行契约](docs/specs/runtime-access/spec.md)。正式 runtime 使用 PostgreSQL 审批，Secret 解析适配器需由可信执行路径绑定完整计划；正式任务闭环按 D08 实施。
 
-D08 J01 可选公开已发布 HTTP 任务预留和状态入口见 [任务契约](docs/specs/http-jobs/spec.md)。Runner 执行与指标/结果贯通尚待后续切片，预留或 ACK 不表示任务成功。
+D08 J01 可选公开已发布 HTTP 任务预留和状态入口见 [任务契约](docs/specs/http-jobs/spec.md)。预置Runner执行、指标补传和当前结果已分片交付；正式Secret与整体同机验收仍按D08推进，预留或ACK不表示任务成功。
