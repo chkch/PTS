@@ -9,6 +9,7 @@ from pydantic import Field, SecretStr, TypeAdapter
 from pts_platform.datasets.models import ID, Contract
 from pts_platform.execution_authorization import ExecutionEnvironment
 from pts_platform.http_spec.models import SecretRef, strict_json, validate_header_value
+from pts_platform.http_spec.runtime import runtime_secret_references
 from pts_platform.leases.plan import DatasetExecutionPlan, PublishedDatasetExecutionPlan
 from pts_platform.project_membership import PostgresProjectMembership, read_project_members
 
@@ -75,10 +76,7 @@ class ProjectSecretProvider:
         """Trusted execution code supplies the complete frozen plan, never an HTTP caller."""
         project_id = plan.snapshot.payload.spec.project_id
         authorization = plan.authorization(project_id, environment)
-        config = plan.snapshot.payload.config
-        refs = {header.value for header in config.headers if isinstance(header.value, SecretRef)}
-        if config.auth is not None and config.auth.kind == "bearer":
-            refs.add(config.auth.token)
+        refs = runtime_secret_references(plan.snapshot)
 
         def resolve(request_project: str, ref: SecretRef) -> str:
             try:

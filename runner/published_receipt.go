@@ -30,7 +30,7 @@ func (g *RunnerGateway) FollowPublishedReceiptTest(
 	if !config.matchesRegistration(registration) {
 		return ErrInvalid
 	}
-	return g.followCommands(ctx, local, registration, nil, nil, &config, false)
+	return g.followCommands(ctx, local, registration, nil, nil, &config, false, false)
 }
 
 func (config PublishedReceiptTestConfig) matchesRegistration(registration *runnerpb.RegisterRequest) bool {

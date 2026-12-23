@@ -257,6 +257,8 @@ def app_from_environment(environ: Mapping[str, str] | None = None):
                     settings.control_environment(source)["PTS_PROJECT_MEMBERSHIP_POSTGRES_DSN"]
                 ),
             )
+            if service is not None:
+                service.configure_secrets(app.state.secret_provider)
     except (OSError, ValueError, RecursionError):
         raise RuntimeConfigurationError("CONFIGURATION_INVALID") from None
     app.state.runtime_settings = settings

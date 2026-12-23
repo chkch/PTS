@@ -33,6 +33,7 @@ type configuration struct {
 	Root                string              `json:"root"`
 	Supervisor          string              `json:"supervisor"`
 	Python              string              `json:"python"`
+	RuntimeSecrets      bool                `json:"runtime_secrets"`
 	PublishedHTTP       bool                `json:"published_http"`
 	TelemetryEndpoint   string              `json:"telemetry_endpoint"`
 	TelemetryServerName string              `json:"telemetry_server_name"`
@@ -101,6 +102,9 @@ func readConfiguration(path string) (configuration, map[string][]netip.AddrPort,
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&config) != nil || config.NodeID == "" || config.NodeName == "" ||
 		config.Gateway == "" || config.ServerName == "" || len(config.Targets) == 0 {
+		return config, nil, errConfiguration
+	}
+	if config.RuntimeSecrets && !config.PublishedHTTP {
 		return config, nil, errConfiguration
 	}
 	for _, path := range []string{config.CA, config.Certificate, config.Key, config.Root, config.Supervisor, config.Python} {
@@ -185,7 +189,9 @@ func run(ctx context.Context, path string) (code int) {
 	}
 	delay := 250 * time.Millisecond
 	for ctx.Err() == nil {
-		if config.PublishedHTTP {
+		if config.RuntimeSecrets {
+			err = gateway.FollowPublishedPreparedPlansWithSecrets(ctx, local, registration, targets, preparer)
+		} else if config.PublishedHTTP {
 			err = gateway.FollowPublishedPreparedPlans(ctx, local, registration, targets, preparer)
 		} else {
 			err = gateway.FollowPreparedPlans(ctx, local, registration, targets, preparer)

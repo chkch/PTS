@@ -12,6 +12,8 @@ service RunnerGateway {
   rpc ListOpenLeases(ListOpenLeasesRequest) returns (ListOpenLeasesResponse);
   rpc ConfirmStopped(ConfirmStoppedRequest) returns (google.protobuf.Empty);
   rpc AuthorizeConnection(AuthorizeConnectionRequest) returns (google.protobuf.Empty);
+  // Transient values are returned only to an explicitly enabled certificate-bound node.
+  rpc ResolveRuntimeSecrets(ResolveRuntimeSecretsRequest) returns (ResolveRuntimeSecretsResponse);
   rpc Connect(stream RunnerEvent) returns (stream RunnerCommand);
 }
 
@@ -70,6 +72,28 @@ enum RunnerCapability {
   RUNNER_CAPABILITY_FORMAL_PLAN_V1 = 3;
   // Controlled delivery of fixed published snapshots. Requires FORMAL_PLAN_V1.
   RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1 = 4;
+  RUNNER_CAPABILITY_RUNTIME_SECRETS_V1 = 5;
+}
+
+message RuntimeSecretReference {
+  string secret_id = 1;
+  int64 version = 2;
+}
+
+message ResolveRuntimeSecretsRequest {
+  int64 command_id = 1;
+  int64 fencing_token = 2;
+  string plan_sha256 = 3;
+  repeated RuntimeSecretReference references = 4;
+}
+
+message ResolvedRuntimeSecret {
+  RuntimeSecretReference ref = 1;
+  string value = 2;
+}
+
+message ResolveRuntimeSecretsResponse {
+  repeated ResolvedRuntimeSecret secrets = 1;
 }
 
 message RunnerEvent {

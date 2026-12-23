@@ -49,6 +49,24 @@ class RuntimeSigner:
 SecretResolver = Callable[[str, SecretRef], str]
 
 
+def runtime_secret_headers(snapshot):
+    """Effective fixed references only; explicit auth supersedes inherited Authorization."""
+    config = snapshot.payload.config
+    headers = [
+        (header.name, header.value, "")
+        for header in config.headers
+        if isinstance(header.value, SecretRef)
+        and not (header.name == "authorization" and config.auth is not None)
+    ]
+    if config.auth is not None and config.auth.kind == "bearer":
+        headers.append(("authorization", config.auth.token, "Bearer "))
+    return tuple(headers)
+
+
+def runtime_secret_references(snapshot):
+    return frozenset(ref for _, ref, _ in runtime_secret_headers(snapshot))
+
+
 def _lookup(expression: str, context):
     if VARIABLE.fullmatch(expression) is None:
         raise PreparationError("VARIABLE_UNSUPPORTED")

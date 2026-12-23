@@ -8,13 +8,14 @@ from typing import Annotated
 import psycopg
 from fastapi.openapi.utils import get_openapi
 from psycopg.rows import dict_row
-from pydantic import Field, StrictInt, TypeAdapter
+from pydantic import Field, StrictBool, StrictInt, TypeAdapter
 
 from pts_platform.datasets.models import Contract
 from pts_platform.datasets.parser import DatasetError
 from pts_platform.datasets.storage import PostgresDatasetVersionStore
 from pts_platform.execution_authorization import ExecutionEnvironment
 from pts_platform.http_spec.assets import HttpDraftVersionError, HttpDraftVersionStore
+from pts_platform.http_spec.runtime import prepare_request, runtime_secret_references
 from pts_platform.ingest import IngestScope
 from pts_platform.job_results import judge_http_result
 from pts_platform.leases import LeaseError, LeaseKey, PostgresLeaseStore, Resources
@@ -27,6 +28,7 @@ from pts_platform.leases.plan import (
 from pts_platform.metrics.summary import Aggregate
 from pts_platform.project_membership import MemberCatalogUnavailable, execution_member_roles
 from pts_platform.scheduler import reserve_dataset_plan
+from pts_platform.secrets import ProjectSecretProvider
 
 
 class RunPlacement(Contract):
@@ -35,6 +37,7 @@ class RunPlacement(Contract):
     resources: Resources
     ttl_seconds: Annotated[StrictInt, Field(ge=5, le=60)] = 15
     max_rows: Annotated[StrictInt, Field(ge=1, le=20)] = 20
+    secret_execution: StrictBool = False
 
 
 class HttpRunSubmission(Contract):
@@ -83,6 +86,10 @@ class HttpRunService:
         self._store = PostgresDatasetVersionStore(dsn)
         self._drafts = drafts
         self._reporter = None
+        self._secret_provider = None
+
+    def configure_secrets(self, provider: ProjectSecretProvider):
+        self._secret_provider = provider
 
     def configure_results(self, reporter: Callable[[IngestScope, set[tuple[str, int]]], Aggregate]):
         self._reporter = reporter
@@ -121,9 +128,21 @@ class HttpRunService:
             from pts_platform.datasets.native_plan import validate_finite_http_snapshot
 
             try:
-                validate_finite_http_snapshot(snapshot)
+                validate_finite_http_snapshot(
+                    snapshot,
+                    secret_refs=placement.secret_execution and self._secret_provider is not None,
+                )
             except ValueError:
                 raise JobError(422, "RUN_EXECUTOR_CAPABILITY_UNSUPPORTED") from None
+            if runtime_secret_references(snapshot):
+                plan = PublishedDatasetExecutionPlan(
+                    snapshot=snapshot, dataset=submission.plan.dataset
+                )
+                try:
+                    resolver = self._secret_provider.bind(actor, plan, submission.environment)
+                    prepare_request(snapshot, {}, secret_resolver=resolver)
+                except ValueError:
+                    raise JobError(403, "SECRET_ACCESS_DENIED") from None
             reserve_dataset_plan(
                 self._store,
                 self._ledger,

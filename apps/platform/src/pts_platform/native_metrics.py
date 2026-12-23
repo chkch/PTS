@@ -51,7 +51,7 @@ class NativeMetrics(Contract):
 
 def seal_native_metrics(envelope: NativeMetrics, spool: RunnerSpool):
     command = ParseDict(envelope.command, RunnerCommand())
-    _, allocation = _validated_plan(command)
+    _, allocation = _validated_plan(command, secret_refs=True)
     key = command.lease.key
     rows = allocation.end_row - allocation.start_row
     if envelope.finished_at.utcoffset() != timedelta(0):

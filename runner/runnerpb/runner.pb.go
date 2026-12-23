@@ -81,6 +81,7 @@ const (
 	RunnerCapability_RUNNER_CAPABILITY_FORMAL_PLAN_V1   RunnerCapability = 3
 	// Controlled delivery of fixed published snapshots. Requires FORMAL_PLAN_V1.
 	RunnerCapability_RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1 RunnerCapability = 4
+	RunnerCapability_RUNNER_CAPABILITY_RUNTIME_SECRETS_V1    RunnerCapability = 5
 )
 
 // Enum value maps for RunnerCapability.
@@ -91,6 +92,7 @@ var (
 		2: "RUNNER_CAPABILITY_STOP_REQUEST_V1",
 		3: "RUNNER_CAPABILITY_FORMAL_PLAN_V1",
 		4: "RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1",
+		5: "RUNNER_CAPABILITY_RUNTIME_SECRETS_V1",
 	}
 	RunnerCapability_value = map[string]int32{
 		"RUNNER_CAPABILITY_UNSPECIFIED":           0,
@@ -98,6 +100,7 @@ var (
 		"RUNNER_CAPABILITY_STOP_REQUEST_V1":       2,
 		"RUNNER_CAPABILITY_FORMAL_PLAN_V1":        3,
 		"RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1": 4,
+		"RUNNER_CAPABILITY_RUNTIME_SECRETS_V1":    5,
 	}
 )
 
@@ -600,6 +603,222 @@ func (x *ConfirmStoppedRequest) GetDatasetExhaustion() DatasetExhaustion {
 	return DatasetExhaustion_DATASET_EXHAUSTION_UNSPECIFIED
 }
 
+type RuntimeSecretReference struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SecretId      string                 `protobuf:"bytes,1,opt,name=secret_id,json=secretId,proto3" json:"secret_id,omitempty"`
+	Version       int64                  `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RuntimeSecretReference) Reset() {
+	*x = RuntimeSecretReference{}
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RuntimeSecretReference) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RuntimeSecretReference) ProtoMessage() {}
+
+func (x *RuntimeSecretReference) ProtoReflect() protoreflect.Message {
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RuntimeSecretReference.ProtoReflect.Descriptor instead.
+func (*RuntimeSecretReference) Descriptor() ([]byte, []int) {
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *RuntimeSecretReference) GetSecretId() string {
+	if x != nil {
+		return x.SecretId
+	}
+	return ""
+}
+
+func (x *RuntimeSecretReference) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+type ResolveRuntimeSecretsRequest struct {
+	state         protoimpl.MessageState    `protogen:"open.v1"`
+	CommandId     int64                     `protobuf:"varint,1,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
+	FencingToken  int64                     `protobuf:"varint,2,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
+	PlanSha256    string                    `protobuf:"bytes,3,opt,name=plan_sha256,json=planSha256,proto3" json:"plan_sha256,omitempty"`
+	References    []*RuntimeSecretReference `protobuf:"bytes,4,rep,name=references,proto3" json:"references,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResolveRuntimeSecretsRequest) Reset() {
+	*x = ResolveRuntimeSecretsRequest{}
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveRuntimeSecretsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveRuntimeSecretsRequest) ProtoMessage() {}
+
+func (x *ResolveRuntimeSecretsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveRuntimeSecretsRequest.ProtoReflect.Descriptor instead.
+func (*ResolveRuntimeSecretsRequest) Descriptor() ([]byte, []int) {
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ResolveRuntimeSecretsRequest) GetCommandId() int64 {
+	if x != nil {
+		return x.CommandId
+	}
+	return 0
+}
+
+func (x *ResolveRuntimeSecretsRequest) GetFencingToken() int64 {
+	if x != nil {
+		return x.FencingToken
+	}
+	return 0
+}
+
+func (x *ResolveRuntimeSecretsRequest) GetPlanSha256() string {
+	if x != nil {
+		return x.PlanSha256
+	}
+	return ""
+}
+
+func (x *ResolveRuntimeSecretsRequest) GetReferences() []*RuntimeSecretReference {
+	if x != nil {
+		return x.References
+	}
+	return nil
+}
+
+type ResolvedRuntimeSecret struct {
+	state         protoimpl.MessageState  `protogen:"open.v1"`
+	Ref           *RuntimeSecretReference `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
+	Value         string                  `protobuf:"bytes,2,opt,name=value,proto3" json:"value,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResolvedRuntimeSecret) Reset() {
+	*x = ResolvedRuntimeSecret{}
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolvedRuntimeSecret) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolvedRuntimeSecret) ProtoMessage() {}
+
+func (x *ResolvedRuntimeSecret) ProtoReflect() protoreflect.Message {
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolvedRuntimeSecret.ProtoReflect.Descriptor instead.
+func (*ResolvedRuntimeSecret) Descriptor() ([]byte, []int) {
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *ResolvedRuntimeSecret) GetRef() *RuntimeSecretReference {
+	if x != nil {
+		return x.Ref
+	}
+	return nil
+}
+
+func (x *ResolvedRuntimeSecret) GetValue() string {
+	if x != nil {
+		return x.Value
+	}
+	return ""
+}
+
+type ResolveRuntimeSecretsResponse struct {
+	state         protoimpl.MessageState   `protogen:"open.v1"`
+	Secrets       []*ResolvedRuntimeSecret `protobuf:"bytes,1,rep,name=secrets,proto3" json:"secrets,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResolveRuntimeSecretsResponse) Reset() {
+	*x = ResolveRuntimeSecretsResponse{}
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveRuntimeSecretsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveRuntimeSecretsResponse) ProtoMessage() {}
+
+func (x *ResolveRuntimeSecretsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveRuntimeSecretsResponse.ProtoReflect.Descriptor instead.
+func (*ResolveRuntimeSecretsResponse) Descriptor() ([]byte, []int) {
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *ResolveRuntimeSecretsResponse) GetSecrets() []*ResolvedRuntimeSecret {
+	if x != nil {
+		return x.Secrets
+	}
+	return nil
+}
+
 type RunnerEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Event:
@@ -615,7 +834,7 @@ type RunnerEvent struct {
 
 func (x *RunnerEvent) Reset() {
 	*x = RunnerEvent{}
-	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[7]
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -627,7 +846,7 @@ func (x *RunnerEvent) String() string {
 func (*RunnerEvent) ProtoMessage() {}
 
 func (x *RunnerEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[7]
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -640,7 +859,7 @@ func (x *RunnerEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunnerEvent.ProtoReflect.Descriptor instead.
 func (*RunnerEvent) Descriptor() ([]byte, []int) {
-	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{7}
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RunnerEvent) GetEvent() isRunnerEvent_Event {
@@ -704,7 +923,7 @@ type DatasetReference struct {
 
 func (x *DatasetReference) Reset() {
 	*x = DatasetReference{}
-	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[8]
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -716,7 +935,7 @@ func (x *DatasetReference) String() string {
 func (*DatasetReference) ProtoMessage() {}
 
 func (x *DatasetReference) ProtoReflect() protoreflect.Message {
-	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[8]
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -729,7 +948,7 @@ func (x *DatasetReference) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DatasetReference.ProtoReflect.Descriptor instead.
 func (*DatasetReference) Descriptor() ([]byte, []int) {
-	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{8}
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *DatasetReference) GetProjectId() string {
@@ -780,7 +999,7 @@ type DatasetReadPolicy struct {
 
 func (x *DatasetReadPolicy) Reset() {
 	*x = DatasetReadPolicy{}
-	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[9]
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -792,7 +1011,7 @@ func (x *DatasetReadPolicy) String() string {
 func (*DatasetReadPolicy) ProtoMessage() {}
 
 func (x *DatasetReadPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[9]
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -805,7 +1024,7 @@ func (x *DatasetReadPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DatasetReadPolicy.ProtoReflect.Descriptor instead.
 func (*DatasetReadPolicy) Descriptor() ([]byte, []int) {
-	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{9}
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *DatasetReadPolicy) GetMode() string {
@@ -848,7 +1067,7 @@ type DatasetInput struct {
 
 func (x *DatasetInput) Reset() {
 	*x = DatasetInput{}
-	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[10]
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -860,7 +1079,7 @@ func (x *DatasetInput) String() string {
 func (*DatasetInput) ProtoMessage() {}
 
 func (x *DatasetInput) ProtoReflect() protoreflect.Message {
-	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[10]
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -873,7 +1092,7 @@ func (x *DatasetInput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DatasetInput.ProtoReflect.Descriptor instead.
 func (*DatasetInput) Descriptor() ([]byte, []int) {
-	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{10}
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *DatasetInput) GetRef() *DatasetReference {
@@ -917,7 +1136,7 @@ type RunnerCommand struct {
 
 func (x *RunnerCommand) Reset() {
 	*x = RunnerCommand{}
-	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[11]
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -929,7 +1148,7 @@ func (x *RunnerCommand) String() string {
 func (*RunnerCommand) ProtoMessage() {}
 
 func (x *RunnerCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[11]
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -942,7 +1161,7 @@ func (x *RunnerCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunnerCommand.ProtoReflect.Descriptor instead.
 func (*RunnerCommand) Descriptor() ([]byte, []int) {
-	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{11}
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *RunnerCommand) GetCommandId() int64 {
@@ -992,7 +1211,7 @@ type FormalPlan struct {
 
 func (x *FormalPlan) Reset() {
 	*x = FormalPlan{}
-	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[12]
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1004,7 +1223,7 @@ func (x *FormalPlan) String() string {
 func (*FormalPlan) ProtoMessage() {}
 
 func (x *FormalPlan) ProtoReflect() protoreflect.Message {
-	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[12]
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1017,7 +1236,7 @@ func (x *FormalPlan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FormalPlan.ProtoReflect.Descriptor instead.
 func (*FormalPlan) Descriptor() ([]byte, []int) {
-	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{12}
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *FormalPlan) GetPlanSha256() string {
@@ -1052,7 +1271,7 @@ type AuthorizeConnectionRequest struct {
 
 func (x *AuthorizeConnectionRequest) Reset() {
 	*x = AuthorizeConnectionRequest{}
-	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[13]
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1064,7 +1283,7 @@ func (x *AuthorizeConnectionRequest) String() string {
 func (*AuthorizeConnectionRequest) ProtoMessage() {}
 
 func (x *AuthorizeConnectionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[13]
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1077,7 +1296,7 @@ func (x *AuthorizeConnectionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthorizeConnectionRequest.ProtoReflect.Descriptor instead.
 func (*AuthorizeConnectionRequest) Descriptor() ([]byte, []int) {
-	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{13}
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *AuthorizeConnectionRequest) GetCommandId() int64 {
@@ -1135,7 +1354,24 @@ const file_pts_platform_runner_proto_runner_proto_rawDesc = "" +
 	"\x15ConfirmStoppedRequest\x121\n" +
 	"\x03key\x18\x01 \x01(\v2\x1f.performance.runner.v1.LeaseKeyR\x03key\x12#\n" +
 	"\rfencing_token\x18\x02 \x01(\x03R\ffencingToken\x12W\n" +
-	"\x12dataset_exhaustion\x18\x03 \x01(\x0e2(.performance.runner.v1.DatasetExhaustionR\x11datasetExhaustion\"\xbb\x01\n" +
+	"\x12dataset_exhaustion\x18\x03 \x01(\x0e2(.performance.runner.v1.DatasetExhaustionR\x11datasetExhaustion\"O\n" +
+	"\x16RuntimeSecretReference\x12\x1b\n" +
+	"\tsecret_id\x18\x01 \x01(\tR\bsecretId\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x03R\aversion\"\xd2\x01\n" +
+	"\x1cResolveRuntimeSecretsRequest\x12\x1d\n" +
+	"\n" +
+	"command_id\x18\x01 \x01(\x03R\tcommandId\x12#\n" +
+	"\rfencing_token\x18\x02 \x01(\x03R\ffencingToken\x12\x1f\n" +
+	"\vplan_sha256\x18\x03 \x01(\tR\n" +
+	"planSha256\x12M\n" +
+	"\n" +
+	"references\x18\x04 \x03(\v2-.performance.runner.v1.RuntimeSecretReferenceR\n" +
+	"references\"n\n" +
+	"\x15ResolvedRuntimeSecret\x12?\n" +
+	"\x03ref\x18\x01 \x01(\v2-.performance.runner.v1.RuntimeSecretReferenceR\x03ref\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\"g\n" +
+	"\x1dResolveRuntimeSecretsResponse\x12F\n" +
+	"\asecrets\x18\x01 \x03(\v2,.performance.runner.v1.ResolvedRuntimeSecretR\asecrets\"\xbb\x01\n" +
 	"\vRunnerEvent\x12.\n" +
 	"\x05ready\x18\x01 \x01(\v2\x16.google.protobuf.EmptyH\x00R\x05ready\x12&\n" +
 	"\x0eack_command_id\x18\x02 \x01(\x03H\x00R\fackCommandId\x12K\n" +
@@ -1187,23 +1423,25 @@ const file_pts_platform_runner_proto_runner_proto_rawDesc = "" +
 	"\x11DatasetExhaustion\x12\"\n" +
 	"\x1eDATASET_EXHAUSTION_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bDATASET_EXHAUSTION_STOP_RUN\x10\x01\x12!\n" +
-	"\x1dDATASET_EXHAUSTION_STOP_CHAIN\x10\x02*\xd7\x01\n" +
+	"\x1dDATASET_EXHAUSTION_STOP_CHAIN\x10\x02*\x81\x02\n" +
 	"\x10RunnerCapability\x12!\n" +
 	"\x1dRUNNER_CAPABILITY_UNSPECIFIED\x10\x00\x12&\n" +
 	"\"RUNNER_CAPABILITY_DATASET_INPUT_V1\x10\x01\x12%\n" +
 	"!RUNNER_CAPABILITY_STOP_REQUEST_V1\x10\x02\x12$\n" +
 	" RUNNER_CAPABILITY_FORMAL_PLAN_V1\x10\x03\x12+\n" +
-	"'RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1\x10\x04*\x98\x01\n" +
+	"'RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1\x10\x04\x12(\n" +
+	"$RUNNER_CAPABILITY_RUNTIME_SECRETS_V1\x10\x05*\x98\x01\n" +
 	"\x0fLeaseNoticeType\x12!\n" +
 	"\x1dLEASE_NOTICE_TYPE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aLEASE_NOTICE_TYPE_RESERVED\x10\x01\x12\x1c\n" +
 	"\x18LEASE_NOTICE_TYPE_CLOSED\x10\x02\x12$\n" +
-	" LEASE_NOTICE_TYPE_STOP_REQUESTED\x10\x032\xee\x03\n" +
+	" LEASE_NOTICE_TYPE_STOP_REQUESTED\x10\x032\xf3\x04\n" +
 	"\rRunnerGateway\x12[\n" +
 	"\bRegister\x12&.performance.runner.v1.RegisterRequest\x1a'.performance.runner.v1.RegisterResponse\x12m\n" +
 	"\x0eListOpenLeases\x12,.performance.runner.v1.ListOpenLeasesRequest\x1a-.performance.runner.v1.ListOpenLeasesResponse\x12V\n" +
 	"\x0eConfirmStopped\x12,.performance.runner.v1.ConfirmStoppedRequest\x1a\x16.google.protobuf.Empty\x12`\n" +
-	"\x13AuthorizeConnection\x121.performance.runner.v1.AuthorizeConnectionRequest\x1a\x16.google.protobuf.Empty\x12W\n" +
+	"\x13AuthorizeConnection\x121.performance.runner.v1.AuthorizeConnectionRequest\x1a\x16.google.protobuf.Empty\x12\x82\x01\n" +
+	"\x15ResolveRuntimeSecrets\x123.performance.runner.v1.ResolveRuntimeSecretsRequest\x1a4.performance.runner.v1.ResolveRuntimeSecretsResponse\x12W\n" +
 	"\aConnect\x12\".performance.runner.v1.RunnerEvent\x1a$.performance.runner.v1.RunnerCommand(\x010\x01B&Z$github.com/chkch/PTS/runner/runnerpbb\x06proto3"
 
 var (
@@ -1219,57 +1457,66 @@ func file_pts_platform_runner_proto_runner_proto_rawDescGZIP() []byte {
 }
 
 var file_pts_platform_runner_proto_runner_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_pts_platform_runner_proto_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_pts_platform_runner_proto_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_pts_platform_runner_proto_runner_proto_goTypes = []any{
-	(DatasetExhaustion)(0),             // 0: performance.runner.v1.DatasetExhaustion
-	(RunnerCapability)(0),              // 1: performance.runner.v1.RunnerCapability
-	(LeaseNoticeType)(0),               // 2: performance.runner.v1.LeaseNoticeType
-	(*RegisterRequest)(nil),            // 3: performance.runner.v1.RegisterRequest
-	(*RegisterResponse)(nil),           // 4: performance.runner.v1.RegisterResponse
-	(*LeaseKey)(nil),                   // 5: performance.runner.v1.LeaseKey
-	(*OpenLease)(nil),                  // 6: performance.runner.v1.OpenLease
-	(*ListOpenLeasesRequest)(nil),      // 7: performance.runner.v1.ListOpenLeasesRequest
-	(*ListOpenLeasesResponse)(nil),     // 8: performance.runner.v1.ListOpenLeasesResponse
-	(*ConfirmStoppedRequest)(nil),      // 9: performance.runner.v1.ConfirmStoppedRequest
-	(*RunnerEvent)(nil),                // 10: performance.runner.v1.RunnerEvent
-	(*DatasetReference)(nil),           // 11: performance.runner.v1.DatasetReference
-	(*DatasetReadPolicy)(nil),          // 12: performance.runner.v1.DatasetReadPolicy
-	(*DatasetInput)(nil),               // 13: performance.runner.v1.DatasetInput
-	(*RunnerCommand)(nil),              // 14: performance.runner.v1.RunnerCommand
-	(*FormalPlan)(nil),                 // 15: performance.runner.v1.FormalPlan
-	(*AuthorizeConnectionRequest)(nil), // 16: performance.runner.v1.AuthorizeConnectionRequest
-	(*timestamppb.Timestamp)(nil),      // 17: google.protobuf.Timestamp
-	(*emptypb.Empty)(nil),              // 18: google.protobuf.Empty
+	(DatasetExhaustion)(0),                // 0: performance.runner.v1.DatasetExhaustion
+	(RunnerCapability)(0),                 // 1: performance.runner.v1.RunnerCapability
+	(LeaseNoticeType)(0),                  // 2: performance.runner.v1.LeaseNoticeType
+	(*RegisterRequest)(nil),               // 3: performance.runner.v1.RegisterRequest
+	(*RegisterResponse)(nil),              // 4: performance.runner.v1.RegisterResponse
+	(*LeaseKey)(nil),                      // 5: performance.runner.v1.LeaseKey
+	(*OpenLease)(nil),                     // 6: performance.runner.v1.OpenLease
+	(*ListOpenLeasesRequest)(nil),         // 7: performance.runner.v1.ListOpenLeasesRequest
+	(*ListOpenLeasesResponse)(nil),        // 8: performance.runner.v1.ListOpenLeasesResponse
+	(*ConfirmStoppedRequest)(nil),         // 9: performance.runner.v1.ConfirmStoppedRequest
+	(*RuntimeSecretReference)(nil),        // 10: performance.runner.v1.RuntimeSecretReference
+	(*ResolveRuntimeSecretsRequest)(nil),  // 11: performance.runner.v1.ResolveRuntimeSecretsRequest
+	(*ResolvedRuntimeSecret)(nil),         // 12: performance.runner.v1.ResolvedRuntimeSecret
+	(*ResolveRuntimeSecretsResponse)(nil), // 13: performance.runner.v1.ResolveRuntimeSecretsResponse
+	(*RunnerEvent)(nil),                   // 14: performance.runner.v1.RunnerEvent
+	(*DatasetReference)(nil),              // 15: performance.runner.v1.DatasetReference
+	(*DatasetReadPolicy)(nil),             // 16: performance.runner.v1.DatasetReadPolicy
+	(*DatasetInput)(nil),                  // 17: performance.runner.v1.DatasetInput
+	(*RunnerCommand)(nil),                 // 18: performance.runner.v1.RunnerCommand
+	(*FormalPlan)(nil),                    // 19: performance.runner.v1.FormalPlan
+	(*AuthorizeConnectionRequest)(nil),    // 20: performance.runner.v1.AuthorizeConnectionRequest
+	(*timestamppb.Timestamp)(nil),         // 21: google.protobuf.Timestamp
+	(*emptypb.Empty)(nil),                 // 22: google.protobuf.Empty
 }
 var file_pts_platform_runner_proto_runner_proto_depIdxs = []int32{
 	5,  // 0: performance.runner.v1.OpenLease.key:type_name -> performance.runner.v1.LeaseKey
-	17, // 1: performance.runner.v1.OpenLease.expires_at:type_name -> google.protobuf.Timestamp
+	21, // 1: performance.runner.v1.OpenLease.expires_at:type_name -> google.protobuf.Timestamp
 	6,  // 2: performance.runner.v1.ListOpenLeasesResponse.leases:type_name -> performance.runner.v1.OpenLease
 	5,  // 3: performance.runner.v1.ConfirmStoppedRequest.key:type_name -> performance.runner.v1.LeaseKey
 	0,  // 4: performance.runner.v1.ConfirmStoppedRequest.dataset_exhaustion:type_name -> performance.runner.v1.DatasetExhaustion
-	18, // 5: performance.runner.v1.RunnerEvent.ready:type_name -> google.protobuf.Empty
-	1,  // 6: performance.runner.v1.RunnerEvent.capabilities:type_name -> performance.runner.v1.RunnerCapability
-	11, // 7: performance.runner.v1.DatasetInput.ref:type_name -> performance.runner.v1.DatasetReference
-	12, // 8: performance.runner.v1.DatasetInput.read_policy:type_name -> performance.runner.v1.DatasetReadPolicy
-	2,  // 9: performance.runner.v1.RunnerCommand.notice_type:type_name -> performance.runner.v1.LeaseNoticeType
-	6,  // 10: performance.runner.v1.RunnerCommand.lease:type_name -> performance.runner.v1.OpenLease
-	13, // 11: performance.runner.v1.RunnerCommand.dataset_input:type_name -> performance.runner.v1.DatasetInput
-	15, // 12: performance.runner.v1.RunnerCommand.formal_plan:type_name -> performance.runner.v1.FormalPlan
-	3,  // 13: performance.runner.v1.RunnerGateway.Register:input_type -> performance.runner.v1.RegisterRequest
-	7,  // 14: performance.runner.v1.RunnerGateway.ListOpenLeases:input_type -> performance.runner.v1.ListOpenLeasesRequest
-	9,  // 15: performance.runner.v1.RunnerGateway.ConfirmStopped:input_type -> performance.runner.v1.ConfirmStoppedRequest
-	16, // 16: performance.runner.v1.RunnerGateway.AuthorizeConnection:input_type -> performance.runner.v1.AuthorizeConnectionRequest
-	10, // 17: performance.runner.v1.RunnerGateway.Connect:input_type -> performance.runner.v1.RunnerEvent
-	4,  // 18: performance.runner.v1.RunnerGateway.Register:output_type -> performance.runner.v1.RegisterResponse
-	8,  // 19: performance.runner.v1.RunnerGateway.ListOpenLeases:output_type -> performance.runner.v1.ListOpenLeasesResponse
-	18, // 20: performance.runner.v1.RunnerGateway.ConfirmStopped:output_type -> google.protobuf.Empty
-	18, // 21: performance.runner.v1.RunnerGateway.AuthorizeConnection:output_type -> google.protobuf.Empty
-	14, // 22: performance.runner.v1.RunnerGateway.Connect:output_type -> performance.runner.v1.RunnerCommand
-	18, // [18:23] is the sub-list for method output_type
-	13, // [13:18] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	10, // 5: performance.runner.v1.ResolveRuntimeSecretsRequest.references:type_name -> performance.runner.v1.RuntimeSecretReference
+	10, // 6: performance.runner.v1.ResolvedRuntimeSecret.ref:type_name -> performance.runner.v1.RuntimeSecretReference
+	12, // 7: performance.runner.v1.ResolveRuntimeSecretsResponse.secrets:type_name -> performance.runner.v1.ResolvedRuntimeSecret
+	22, // 8: performance.runner.v1.RunnerEvent.ready:type_name -> google.protobuf.Empty
+	1,  // 9: performance.runner.v1.RunnerEvent.capabilities:type_name -> performance.runner.v1.RunnerCapability
+	15, // 10: performance.runner.v1.DatasetInput.ref:type_name -> performance.runner.v1.DatasetReference
+	16, // 11: performance.runner.v1.DatasetInput.read_policy:type_name -> performance.runner.v1.DatasetReadPolicy
+	2,  // 12: performance.runner.v1.RunnerCommand.notice_type:type_name -> performance.runner.v1.LeaseNoticeType
+	6,  // 13: performance.runner.v1.RunnerCommand.lease:type_name -> performance.runner.v1.OpenLease
+	17, // 14: performance.runner.v1.RunnerCommand.dataset_input:type_name -> performance.runner.v1.DatasetInput
+	19, // 15: performance.runner.v1.RunnerCommand.formal_plan:type_name -> performance.runner.v1.FormalPlan
+	3,  // 16: performance.runner.v1.RunnerGateway.Register:input_type -> performance.runner.v1.RegisterRequest
+	7,  // 17: performance.runner.v1.RunnerGateway.ListOpenLeases:input_type -> performance.runner.v1.ListOpenLeasesRequest
+	9,  // 18: performance.runner.v1.RunnerGateway.ConfirmStopped:input_type -> performance.runner.v1.ConfirmStoppedRequest
+	20, // 19: performance.runner.v1.RunnerGateway.AuthorizeConnection:input_type -> performance.runner.v1.AuthorizeConnectionRequest
+	11, // 20: performance.runner.v1.RunnerGateway.ResolveRuntimeSecrets:input_type -> performance.runner.v1.ResolveRuntimeSecretsRequest
+	14, // 21: performance.runner.v1.RunnerGateway.Connect:input_type -> performance.runner.v1.RunnerEvent
+	4,  // 22: performance.runner.v1.RunnerGateway.Register:output_type -> performance.runner.v1.RegisterResponse
+	8,  // 23: performance.runner.v1.RunnerGateway.ListOpenLeases:output_type -> performance.runner.v1.ListOpenLeasesResponse
+	22, // 24: performance.runner.v1.RunnerGateway.ConfirmStopped:output_type -> google.protobuf.Empty
+	22, // 25: performance.runner.v1.RunnerGateway.AuthorizeConnection:output_type -> google.protobuf.Empty
+	13, // 26: performance.runner.v1.RunnerGateway.ResolveRuntimeSecrets:output_type -> performance.runner.v1.ResolveRuntimeSecretsResponse
+	18, // 27: performance.runner.v1.RunnerGateway.Connect:output_type -> performance.runner.v1.RunnerCommand
+	22, // [22:28] is the sub-list for method output_type
+	16, // [16:22] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_pts_platform_runner_proto_runner_proto_init() }
@@ -1277,18 +1524,18 @@ func file_pts_platform_runner_proto_runner_proto_init() {
 	if File_pts_platform_runner_proto_runner_proto != nil {
 		return
 	}
-	file_pts_platform_runner_proto_runner_proto_msgTypes[7].OneofWrappers = []any{
+	file_pts_platform_runner_proto_runner_proto_msgTypes[11].OneofWrappers = []any{
 		(*RunnerEvent_Ready)(nil),
 		(*RunnerEvent_AckCommandId)(nil),
 	}
-	file_pts_platform_runner_proto_runner_proto_msgTypes[9].OneofWrappers = []any{}
+	file_pts_platform_runner_proto_runner_proto_msgTypes[13].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pts_platform_runner_proto_runner_proto_rawDesc), len(file_pts_platform_runner_proto_runner_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   14,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

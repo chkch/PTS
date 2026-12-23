@@ -27,7 +27,7 @@ func (g *RunnerGateway) FollowPlanCommands(
 	return g.followCommands(ctx, local, registration, nil,
 		func(ctx context.Context, command *runnerpb.RunnerCommand) error {
 			return handleFormalCommand(ctx, local, command, targets, g.authorizeConnection, handle)
-		}, nil, false)
+		}, nil, false, false)
 }
 
 func (g *RunnerGateway) authorizeConnection(ctx context.Context, request *runnerpb.AuthorizeConnectionRequest) error {

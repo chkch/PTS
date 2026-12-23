@@ -124,3 +124,7 @@ J01完成已发布HTTP任务的公开提交、服务端放置配置、PG原子�
 ## D08 J03 M03 结果切片
 
 完成当前执行结果API、原计划/行段复核、PG停流与CH完整性联合判定、依赖错误与元信息局部超时；29个新增例通过，M01–M03相关批次149例通过，详见[指标与结果证据](../poc/D08-metrics-validation.md)。为节省重复默认CI，后续D08切片先落delivery/d08-completion，M04/J04完成后一次同步main并做最终CI。下一项M04正式Secret，继续保持D08未完成。
+
+## D08 J03 M04 Secret切片
+
+正式Secret的显式能力协商、证书/命令/fence/计划绑定RPC和逐请求临时注入完成，默认路径拒绝、撤权与不落明文的增量验证通过；协议原14消息/3枚举原值/5方法兼容，见[M04记录](../poc/D08-secret-validation.md)。代码继续保存在delivery/d08-completion；下一项J04真正HTTP/多个CLI进程整链及恢复验证，完成后一次同步main并做最终CI。D08仍未完成。

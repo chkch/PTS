@@ -751,6 +751,23 @@ class PostgresLeaseStore:
         plan_sha256: str | None = None,
         allow_published: bool = False,
     ) -> StagedDatasetCommand:
+        return self.recheck_staged_plan_context(
+            runner_id,
+            command_id,
+            fencing_token,
+            plan_sha256=plan_sha256,
+            allow_published=allow_published,
+        )[1]
+
+    def recheck_staged_plan_context(
+        self,
+        runner_id: str,
+        command_id: int,
+        fencing_token: int,
+        *,
+        plan_sha256: str | None = None,
+        allow_published: bool = False,
+    ) -> tuple[str, StagedDatasetCommand]:
         """Reauthorize a staged command under the caller's trusted node policy."""
         with self._connect() as conn:
             row = self._locked_staged_plan(
@@ -795,7 +812,7 @@ class PostgresLeaseStore:
         if decision != "authorized":
             raise LeaseError(decision.upper())
         assert staged is not None
-        return staged
+        return row["actor_member_id"], staged
 
     def _locked_staged_plan(
         self,

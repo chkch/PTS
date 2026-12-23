@@ -26,11 +26,13 @@ type workerRequest struct {
 	Operation string
 	Deadline  time.Time
 	Sample    *httpSample
+	Secrets   []runtimeSecretReference
 }
 
 type workerReply struct {
 	Allowed   bool
 	Addresses []netip.Addr
+	Secrets   []runtimeSecretValue
 }
 
 // RunFormalWorker is the private workload mode of the locally configured
@@ -67,6 +69,14 @@ func RunFormalWorker(channel io.ReadWriter) int {
 		reply, err := call(ctx, "lookup")
 		return reply.Addresses, err
 	}
+	target.resolveSecrets = func(ctx context.Context, refs []runtimeSecretReference) ([]runtimeSecretValue, error) {
+		var reply workerReply
+		deadline, _ := ctx.Deadline()
+		if output.Encode(workerRequest{Operation: "secrets", Deadline: deadline, Secrets: refs}) != nil || input.Decode(&reply) != nil || !reply.Allowed {
+			return nil, errTargetDenied
+		}
+		return reply.Secrets, ctx.Err()
+	}
 	report := func(sample httpSample) error {
 		var reply workerReply
 		if output.Encode(workerRequest{Operation: "sample", Sample: &sample}) != nil || input.Decode(&reply) != nil || !reply.Allowed {
@@ -94,6 +104,11 @@ func serveFormalWorker(ctx context.Context, channel net.Conn, config formalWorke
 		bounded, cancel := context.WithDeadline(ctx, request.Deadline)
 		var reply workerReply
 		switch request.Operation {
+		case "secrets":
+			if target.resolveSecrets != nil && len(request.Secrets) > 0 && len(request.Secrets) <= 64 {
+				values, err := target.resolveSecrets(bounded, request.Secrets)
+				reply.Allowed, reply.Secrets = err == nil, values
+			}
 		case "sample":
 			if len(*samples) >= maxPlanRows || !validSample(request.Sample) {
 				cancel()

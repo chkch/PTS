@@ -45,6 +45,7 @@ type PreparedPlan struct {
 
 type PreparedPlanRow struct {
 	Index          int64
+	secretHeaders  []runtimeSecretHeader
 	request        *http.Request
 	connectTimeout time.Duration
 	requestTimeout time.Duration
@@ -66,7 +67,19 @@ func (p *PlanPreparer) Prepare(ctx context.Context, command *runnerpb.RunnerComm
 		if err != nil {
 			return errPreparePlan
 		}
-		process := exec.CommandContext(ctx, p.python, "-m", "pts_platform.datasets.native_plan")
+		deferred, err := planReferencesSecrets(command)
+		if err != nil {
+			return errPreparePlan
+		}
+		args := []string{"-m", "pts_platform.datasets.native_plan"}
+		if deferred {
+			published, err := snapshotPublication(command.GetFormalPlan().GetSnapshotJson())
+			if err != nil || !published {
+				return errPreparePlan
+			}
+			args = append(args, "--defer-runtime-secrets")
+		}
+		process := exec.CommandContext(ctx, p.python, args...)
 		process.Stdin = bytes.NewReader(request)
 		output, err := process.Output()
 		if ctx.Err() != nil {
@@ -76,6 +89,13 @@ func (p *PlanPreparer) Prepare(ctx context.Context, command *runnerpb.RunnerComm
 			return errPreparePlan
 		}
 		batch, err = decodePreparedPlan(input, output)
+		if err == nil {
+			for _, row := range batch.Rows {
+				if deferred != (len(row.secretHeaders) > 0) {
+					return errPreparePlan
+				}
+			}
+		}
 		return err
 	})
 	if err != nil {
@@ -86,9 +106,10 @@ func (p *PlanPreparer) Prepare(ctx context.Context, command *runnerpb.RunnerComm
 
 func decodePreparedPlan(input *runnerpb.DatasetInput, output []byte) (*PreparedPlan, error) {
 	var rendered struct {
-		ConnectMS int64 `json:"connect_timeout_ms"`
-		RequestMS int64 `json:"request_timeout_ms"`
-		Rows      []struct {
+		ConnectMS     int64                 `json:"connect_timeout_ms"`
+		RequestMS     int64                 `json:"request_timeout_ms"`
+		SecretHeaders []runtimeSecretHeader `json:"secret_headers"`
+		Rows          []struct {
 			Index   *int64
 			Method  string
 			URL     string
@@ -124,9 +145,12 @@ func decodePreparedPlan(input *runnerpb.DatasetInput, output []byte) (*PreparedP
 		for name, value := range row.Headers {
 			request.Header.Set(name, value)
 		}
+		if validateSecretHeaders(rendered.SecretHeaders, request) != nil {
+			return nil, errPreparePlan
+		}
 		seen[*row.Index-start] = true
 		batch.Rows = append(batch.Rows, PreparedPlanRow{
-			Index: *row.Index, request: request,
+			Index: *row.Index, request: request, secretHeaders: rendered.SecretHeaders,
 			connectTimeout: time.Duration(rendered.ConnectMS) * time.Millisecond,
 			requestTimeout: time.Duration(rendered.RequestMS) * time.Millisecond,
 		})
@@ -149,6 +173,37 @@ func (row PreparedPlanRow) Do(ctx context.Context, target *TargetClient) (*http.
 			return nil, errPreparePlan
 		}
 		request.Body = body
+	}
+	failSecret := func(err error) (*http.Response, error) {
+		if request.Body != nil {
+			_ = request.Body.Close()
+		}
+		cancel()
+		return nil, err
+	}
+	if len(row.secretHeaders) > 0 {
+		if target.resolveSecrets == nil {
+			return failSecret(errPreparePlan)
+		}
+		refs := []runtimeSecretReference{}
+		seen := map[runtimeSecretReference]bool{}
+		for _, header := range row.secretHeaders {
+			if !seen[header.Ref] {
+				refs = append(refs, header.Ref)
+				seen[header.Ref] = true
+			}
+		}
+		values, err := target.resolveSecrets(bounded, refs)
+		if err != nil {
+			return failSecret(err)
+		}
+		resolved, err := resolvedValues(refs, values)
+		if err != nil {
+			return failSecret(err)
+		}
+		for _, header := range row.secretHeaders {
+			request.Header.Set(header.Name, header.Prefix+resolved[header.Ref])
+		}
 	}
 	response, err := target.do(request, row.connectTimeout)
 	if err != nil {

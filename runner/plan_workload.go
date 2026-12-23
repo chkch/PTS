@@ -73,7 +73,7 @@ func (g *RunnerGateway) followPublishedLoopback(
 					}
 					return local.runPreparedPlan(ctx, command, target, preparer)
 				})
-		}, &fixture.receipt, false)
+		}, &fixture.receipt, false, false)
 }
 
 // FollowPublishedPreparedPlans explicitly advertises and executes fixed published
@@ -82,6 +82,21 @@ func (g *RunnerGateway) followPublishedLoopback(
 func (g *RunnerGateway) FollowPublishedPreparedPlans(
 	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
 	targets map[string][]netip.AddrPort, preparer *PlanPreparer,
+) error {
+	return g.followPublishedPreparedPlans(ctx, local, registration, targets, preparer, false)
+}
+
+// FollowPublishedPreparedPlansWithSecrets opts into fresh, certificate-bound secret resolution.
+func (g *RunnerGateway) FollowPublishedPreparedPlansWithSecrets(
+	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
+	targets map[string][]netip.AddrPort, preparer *PlanPreparer,
+) error {
+	return g.followPublishedPreparedPlans(ctx, local, registration, targets, preparer, true)
+}
+
+func (g *RunnerGateway) followPublishedPreparedPlans(
+	ctx context.Context, local *Executor, registration *runnerpb.RegisterRequest,
+	targets map[string][]netip.AddrPort, preparer *PlanPreparer, allowSecrets bool,
 ) error {
 	if local == nil || local.supervisorPath == "" || preparer == nil || preparer.python == "" || len(targets) == 0 {
 		return ErrInvalid
@@ -92,14 +107,23 @@ func (g *RunnerGateway) FollowPublishedPreparedPlans(
 			if err != nil || !published || !datasetDigest.MatchString(command.GetFormalPlan().GetPlanSha256()) {
 				return ErrInvalid
 			}
+			refs, err := planReferencesSecrets(command)
+			if err != nil || (refs && !allowSecrets) {
+				return ErrInvalid
+			}
 			return runFormalCommand(ctx, local, command, targets[command.GetFormalPlan().GetTargetOrigin()],
 				g.authorizeConnection, func(ctx context.Context, command *runnerpb.RunnerCommand, target *TargetClient) error {
 					if g.lookup != nil {
 						target.lookup = g.lookup
 					}
+					if allowSecrets {
+						target.resolveSecrets = func(ctx context.Context, refs []runtimeSecretReference) ([]runtimeSecretValue, error) {
+							return g.resolveRuntimeSecrets(ctx, command, refs)
+						}
+					}
 					return local.runPreparedPlan(ctx, command, target, preparer)
 				})
-		}, nil, true)
+		}, nil, true, allowSecrets)
 }
 
 func (e *Executor) runPreparedPlan(

@@ -10,4 +10,4 @@
 
 Secret 私有清单由 `PTS_SECRETS_FILE` 可选启用，要求同时配置成员文件。文件必须是当前用户拥有、无组/其他用户权限的普通文件，拒绝符号链接，限制1MiB。数组条目为 `project_id/environment/ref:{secret_id,version}/value`；value 不进入模型 repr/JSON。配置不随 API 返回。生产环境应由运维用 Secret volume 挂载，历史版本不得覆盖，新增值须新增 version；该适配器不提供密钥托管或磁盘加密服务。
 
-可信执行代码以完整不可变 DatasetExecutionPlan、成员 ID、环境调用 `app.state.secret_provider.bind(...)`，取得既有 prepare_request/引擎批次接口可接受的 SecretResolver。计划自动推导项目、摘要和允许的固定引用。每次解析重新验证身份、PG 当前角色及精确审批，再读取相同项目/环境/版本的值；撤权、文件删除、存储不可用一律拒绝，错误固定为 SECRET_ACCESS_DENIED。明文仅进入临时 RuntimeRequest。没有 HTTP Secret 读取 API，不将值写入快照、租约、命令或审计。此交付提供解析适配器和真实授权验证；正式 Runner 的带 Secret 任务贯通属于 D08，不能据此声明已可执行。
+可信执行代码以完整不可变 DatasetExecutionPlan、成员 ID、环境调用 `app.state.secret_provider.bind(...)`，取得既有 prepare_request/引擎批次接口可接受的 SecretResolver。计划自动推导项目、摘要和允许的固定引用。每次解析重新验证身份、PG 当前角色及精确审批，再读取相同项目/环境/版本的值；撤权、文件删除、存储不可用一律拒绝，错误固定为 SECRET_ACCESS_DENIED。明文仅进入临时 RuntimeRequest。没有 HTTP Secret 读取 API，不将值写入快照、租约、命令或审计。D08 M04已将此适配器接入显式启用的固定发布任务：Gateway按证书节点及原命令复检后，以独立RPC逐请求返回瞬时值。Runner不持有私有存储，默认入口仍关闭。见[正式Secret契约](../http-jobs/spec.md)；完整同机闭环以J04为准。

@@ -14,8 +14,10 @@ from threading import BoundedSemaphore, Event
 import grpc
 import psycopg
 from google.protobuf.empty_pb2 import Empty
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
+from pts_platform.http_spec.models import SecretRef, strict_json
+from pts_platform.http_spec.runtime import runtime_secret_references
 from pts_platform.leases import (
     LeaseError,
     LeaseKey,
@@ -23,11 +25,17 @@ from pts_platform.leases import (
     RunnerLease,
     RunnerRegistration,
 )
-from pts_platform.leases.plan import StagedDatasetCommand
-from pts_platform.project_membership import MemberCatalogUnavailable, execution_member_roles
+from pts_platform.leases.models import Id
+from pts_platform.leases.plan import PublishedDatasetExecutionPlan, StagedDatasetCommand
+from pts_platform.project_membership import (
+    MemberCatalogUnavailable,
+    PostgresProjectMembership,
+    execution_member_roles,
+)
 from pts_platform.runner_identity import RunnerCertificates
 from pts_platform.runner_proto import runner_pb2 as wire
 from pts_platform.runner_proto import runner_pb2_grpc as rpc
+from pts_platform.secrets import ProjectSecretProvider, SecretAccessDenied
 
 PAGE_SIZE = 128
 MAX_CONTROL_STREAMS = 16
@@ -93,12 +101,16 @@ class _Gateway(rpc.RunnerGatewayServicer):
         formal_enabled: bool,
         published_snapshot_test_nodes: Collection[str],
         published_job_nodes: Collection[str],
+        runtime_secret_nodes: Collection[str],
+        secret_provider: ProjectSecretProvider | None,
     ):
         self._store = store
         self._identities = identities
         self._formal_enabled = formal_enabled
         self._published_snapshot_test_nodes = frozenset(published_snapshot_test_nodes)
         self._published_job_nodes = frozenset(published_job_nodes)
+        self._runtime_secret_nodes = frozenset(runtime_secret_nodes)
+        self._secret_provider = secret_provider
         self._control_slots = BoundedSemaphore(MAX_CONTROL_STREAMS)
 
     def Register(self, request, context):
@@ -169,6 +181,56 @@ class _Gateway(rpc.RunnerGatewayServicer):
             )
         return Empty()
 
+    def ResolveRuntimeSecrets(self, request, context):
+        node = self._identities.require_node(context)
+        if (
+            not self._formal_enabled
+            or node not in self._runtime_secret_nodes
+            or self._secret_provider is None
+        ):
+            context.abort(grpc.StatusCode.PERMISSION_DENIED, "RUNTIME_SECRETS_DISABLED")
+        try:
+            refs = tuple(
+                SecretRef(secret_id=ref.secret_id, version=ref.version)
+                for ref in request.references
+            )
+            if (
+                not 1 <= len(refs) <= 64
+                or len(set(refs)) != len(refs)
+                or request.command_id <= 0
+                or request.fencing_token <= 0
+                or re.fullmatch(r"[0-9a-f]{64}", request.plan_sha256) is None
+            ):
+                raise ValueError
+        except ValueError:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "INVALID_RUNTIME_SECRET_REQUEST")
+        with _ledger_errors(context, fallback="RUNTIME_SECRET_AUTHORIZATION_FAILED"):
+            actor, command = self._store.recheck_staged_plan_context(
+                node,
+                request.command_id,
+                request.fencing_token,
+                plan_sha256=request.plan_sha256,
+                allow_published=True,
+            )
+        plan = command.submission.plan
+        if not isinstance(plan, PublishedDatasetExecutionPlan) or set(
+            refs
+        ) != runtime_secret_references(plan.snapshot):
+            context.abort(grpc.StatusCode.PERMISSION_DENIED, "SECRET_ACCESS_DENIED")
+        resolver = self._secret_provider.bind(actor, plan, command.submission.environment)
+        try:
+            values = [(ref, resolver(command.lease.key.project_id, ref)) for ref in refs]
+        except SecretAccessDenied:
+            context.abort(grpc.StatusCode.PERMISSION_DENIED, "SECRET_ACCESS_DENIED")
+        return wire.ResolveRuntimeSecretsResponse(
+            secrets=[
+                wire.ResolvedRuntimeSecret(
+                    ref=wire.RuntimeSecretReference(**ref.model_dump()), value=value
+                )
+                for ref, value in values
+            ]
+        )
+
     def Connect(self, request_iterator, context):
         node = self._identities.require_node(context)
         if not self._control_slots.acquire(blocking=False):
@@ -187,6 +249,11 @@ class _Gateway(rpc.RunnerGatewayServicer):
                 and node in self._published_snapshot_test_nodes | self._published_job_nodes
                 and wire.RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1 in ready.capabilities
             )
+            secret_capable = (
+                published_capable
+                and node in self._runtime_secret_nodes
+                and wire.RUNNER_CAPABILITY_RUNTIME_SECRETS_V1 in ready.capabilities
+            )
             done = Event()
             if not context.add_callback(done.set):
                 return
@@ -203,7 +270,12 @@ class _Gateway(rpc.RunnerGatewayServicer):
                     if published_capable and not commands:
                         published = self._store.next_published_snapshot_delivery(node)
                         if published is not None:
-                            commands = (published,)
+                            if (
+                                node in self._published_snapshot_test_nodes
+                                or secret_capable
+                                or not runtime_secret_references(published.submission.plan.snapshot)
+                            ):
+                                commands = (published,)
                     if not commands:
                         done.wait(CONTROL_POLL_SECONDS)
                         continue
@@ -267,7 +339,15 @@ def create_server(
     formal_enabled: bool = False,
     published_snapshot_test_nodes: Collection[str] = (),
     published_job_nodes: Collection[str] = (),
+    runtime_secret_nodes: Collection[str] = (),
+    secret_provider: ProjectSecretProvider | None = None,
 ) -> tuple[grpc.Server, int]:
+    if runtime_secret_nodes and (
+        not formal_enabled
+        or secret_provider is None
+        or not set(runtime_secret_nodes).issubset(published_job_nodes)
+    ):
+        raise ValueError("invalid runtime secret node configuration")
     identities = RunnerCertificates(certificate_nodes)
     credentials = grpc.ssl_server_credentials(
         [(server_key, server_chain)], root_certificates=runner_ca, require_client_auth=True
@@ -279,12 +359,29 @@ def create_server(
     )
     rpc.add_RunnerGatewayServicer_to_server(
         _Gateway(
-            store, identities, formal_enabled, published_snapshot_test_nodes, published_job_nodes
+            store,
+            identities,
+            formal_enabled,
+            published_snapshot_test_nodes,
+            published_job_nodes,
+            runtime_secret_nodes,
+            secret_provider,
         ),
         server,
     )
     port = server.add_secure_port(address, credentials)
     return server, port
+
+
+def read_node_inventory(path: Path) -> tuple[str, ...]:
+    with path.open("rb") as source:
+        raw = source.read(64 * 1024 + 1)
+    if len(raw) > 64 * 1024:
+        raise ValueError("node inventory too large")
+    nodes = TypeAdapter(tuple[Id, ...]).validate_python(strict_json(raw.decode()))
+    if len(set(nodes)) != len(nodes):
+        raise ValueError("duplicate node")
+    return nodes
 
 
 def main() -> None:
@@ -296,27 +393,18 @@ def main() -> None:
     parser.add_argument("--certificate-nodes", type=Path, required=True)
     parser.add_argument("--enable-formal-plans", action="store_true")
     parser.add_argument("--published-http-nodes", type=Path)
+    parser.add_argument("--runtime-secret-nodes", type=Path)
     args = parser.parse_args()
     published_nodes = ()
     if args.published_http_nodes:
-        from pydantic import TypeAdapter
-
-        from pts_platform.http_spec.models import strict_json
-        from pts_platform.leases.models import Id
-
         try:
             if not args.enable_formal_plans:
                 raise ValueError
-            with args.published_http_nodes.open("rb") as source:
-                raw = source.read(64 * 1024 + 1)
-            if len(raw) > 64 * 1024:
-                raise ValueError
-            published_nodes = TypeAdapter(tuple[Id, ...]).validate_python(strict_json(raw.decode()))
-            if len(set(published_nodes)) != len(published_nodes):
-                raise ValueError
+            published_nodes = read_node_inventory(args.published_http_nodes)
         except (OSError, ValueError, RecursionError):
             parser.error("invalid published HTTP node configuration")
     catalog = None
+    members_file = None
     if args.enable_formal_plans:
         members_file = os.getenv("PTS_PROJECT_MEMBERS_FILE")
         if not members_file:
@@ -326,6 +414,23 @@ def main() -> None:
         except MemberCatalogUnavailable:
             parser.error("could not read PTS_PROJECT_MEMBERS_FILE")
         catalog = partial(execution_member_roles, members_file)
+    runtime_nodes = ()
+    secret_provider = None
+    if args.runtime_secret_nodes:
+        try:
+            if not args.enable_formal_plans or not members_file:
+                raise ValueError
+            runtime_nodes = read_node_inventory(args.runtime_secret_nodes)
+            if not set(runtime_nodes).issubset(published_nodes):
+                raise ValueError
+            if runtime_nodes:
+                secret_provider = ProjectSecretProvider(
+                    Path(os.environ["PTS_SECRETS_FILE"]),
+                    Path(members_file),
+                    PostgresProjectMembership(os.environ["PTS_POSTGRES_DSN"]),
+                )
+        except (OSError, ValueError, RecursionError, KeyError):
+            parser.error("invalid runtime secret configuration")
     server, _ = create_server(
         PostgresLeaseStore(os.environ["PTS_POSTGRES_DSN"], execution_members=catalog),
         args.listen,
@@ -335,6 +440,8 @@ def main() -> None:
         certificate_nodes=json.loads(args.certificate_nodes.read_text(encoding="utf-8")),
         formal_enabled=args.enable_formal_plans,
         published_job_nodes=published_nodes,
+        runtime_secret_nodes=runtime_nodes,
+        secret_provider=secret_provider,
     )
     server.start()
     try:

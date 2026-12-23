@@ -15,13 +15,14 @@ import (
 
 // TargetClient sends a single request per connection under a trusted origin and endpoint policy.
 type TargetClient struct {
-	scheme    string
-	host      string
-	port      uint16
-	allowed   map[netip.AddrPort]struct{}
-	lookup    func(context.Context, string, string) ([]netip.Addr, error)
-	authorize func(context.Context) error
-	scope     context.Context
+	scheme         string
+	host           string
+	port           uint16
+	allowed        map[netip.AddrPort]struct{}
+	lookup         func(context.Context, string, string) ([]netip.Addr, error)
+	authorize      func(context.Context) error
+	resolveSecrets func(context.Context, []runtimeSecretReference) ([]runtimeSecretValue, error)
+	scope          context.Context
 }
 
 var (
