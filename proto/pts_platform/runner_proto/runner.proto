@@ -12,6 +12,8 @@ service RunnerGateway {
   rpc ListOpenLeases(ListOpenLeasesRequest) returns (ListOpenLeasesResponse);
   rpc ConfirmStopped(ConfirmStoppedRequest) returns (google.protobuf.Empty);
   rpc AuthorizeConnection(AuthorizeConnectionRequest) returns (google.protobuf.Empty);
+  // Full serial plan and exact staged position, never a single-snapshot substitute.
+  rpc AuthorizeSerialConnection(AuthorizeSerialConnectionRequest) returns (google.protobuf.Empty);
   // Transient values are returned only to an explicitly enabled certificate-bound node.
   rpc ResolveRuntimeSecrets(ResolveRuntimeSecretsRequest) returns (ResolveRuntimeSecretsResponse);
   rpc Connect(stream RunnerEvent) returns (stream RunnerCommand);
@@ -154,4 +156,16 @@ message AuthorizeConnectionRequest {
   int64 command_id = 1;
   int64 fencing_token = 2;
   string plan_sha256 = 3;
+}
+
+message SerialStepIdentity {
+  string plan_sha256 = 1;
+  int32 step_number = 2;
+  string step_sha256 = 3;
+}
+
+message AuthorizeSerialConnectionRequest {
+  int64 command_id = 1;
+  int64 fencing_token = 2;
+  SerialStepIdentity step = 3;
 }

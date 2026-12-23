@@ -34,8 +34,12 @@ Python uv locked .venv，隔离wheel环境.local/d08-wheel，uv.lock哈希requir
 
 拆S01串行步骤身份RPC、S02真实响应提取及逐步执行、S03公开整链/事务/失败/耗尽验收，每切片增量测试并保存摘要，完成多切片再回归。
 
-已有PostgresLeaseStore.stage_serial_step_identity/recheck_staged_serial_step（leases/postgres.py约875–1010）在同项目/租约锁下从固定场景重算身份，绑定command/node/fence/完整串行digest/step_number/step_digest，精确重试，校验单快照和完整场景审批；测试test_dataset_postgres.py::test_p05_staged_serial_step_identity已在历史通过。RunnerGateway现只有单快照AuthorizeConnection；proto FormalPlan仅单snapshot/origin，没有串行身份传输，不能声称正式串行执行。S01可先添加明确Authoriz​eSerialConnection RPC及typed identity，复用已有存储重检，真实mTLS/PG验证同摘要不同位置、节点/command/fence/审批撤销/过期及默认边界；此切片只RPC不声称已整链。完整串行模型和公开任务准入及Runner执行仍要后续实现。旧单快照兼容性必须保留，不通过删除授权门槛使串行“能跑”。合成Bearer绑定仍仅离线，正式鉴权须另建安全运行时语义。
+已有PostgresLeaseStore.stage_serial_step_identity/recheck_staged_serial_step（leases/postgres.py约875–1010）在同项目/租约锁下从固定场景重算身份，绑定command/node/fence/完整串行digest/step_number/step_digest，精确重试，校验单快照和完整场景审批；测试test_dataset_postgres.py::test_p05_staged_serial_step_identity已在历史通过。RunnerGateway现只有单快照AuthorizeConnection；proto FormalPlan仅单snapshot/origin，没有串行身份传输，不能声称正式串行执行。S01可先添加明确AuthorizeSerialConnection RPC及typed identity，复用已有存储重检，真实mTLS/PG验证同摘要不同位置、节点/command/fence/审批撤销/过期及默认边界；此切片只RPC不声称已整链。完整串行模型和公开任务准入及Runner执行仍要后续实现。旧单快照兼容性必须保留，不通过删除授权门槛使串行“能跑”。合成Bearer绑定仍仅离线，正式鉴权须另建安全运行时语义。
 
-已有serial模型/离线prepare_next_serial_step/prepare_serial_http_request在http_spec/scenario.py及固定version store，支持extract/variables/query/body绑定、断言及stop_transaction；响应仅内存repr隐藏，须真实运行时接入。详细既有规格docs/specs/b03-serial-http-scenario-draft/spec.md。
+已有serial模型/离线prepare_next_serial_step/prepare_serial_http_request在http_spec/scenarios.py及固定version store，支持extract/variables/query/body绑定、断言及stop_transaction；响应仅内存repr隐藏，须真实运行时接入。详细既有规格docs/specs/b03-serial-http-scenario-draft/spec.md。
 
 测试注意：真实fixture deployment需PTS_TEST_POSTGRES_DSN；等待注册先查SQL runner_registrations，不可用要求已注册的reconcile_runner轮询。fixture随机application_name并等自己的会话drain再DROP避免handler尾部与DDL死锁。make TESTS参数不安全嵌套-k引号，复杂选择器直接uv run pytest。格式/ruff先过再测试，修失败只跑受影响选择器。
+
+最新：D08已保存并同步main32754b40967338c76681b93558d4abbda27a73a9。证据包/workspace/PTS-D08-evidence.zip，sha256 221d10e120b7fa3aba560310dfd57a4249f2a446aa1bc9c598544f37e57d396b，42文件30.8MB，zip逐文件读回复核。Cloud CI ClickHouse ingest已success；Foundation Linux Python/engine已success、PG在跑、Mac排队，未全绿。当前分支delivery/d09-serial，S01代码/生成绑定/Go及PG测试已实现，未提交；先完成23个RPC增量例/描述符/构建及保存，再S02。报告docs/poc/D09-serial-validation.md。RPC只重检不触发执行，默认节点空；不计完整D09。
+
+S01完成：24个PG/mTLS/config新增例均有通过结果（2+21，增强peer与首个成功后撤权另2含1重跑）；Go8含子例，旧Secret/身份2例通过。原18消息/3枚举/6RPC定义一致只新增2消息1RPC，Ruff155/build/diff过。即将保存delivery/d09-serial，actualHEAD优先；main仍32754b4。下一切片S02需要有界实际响应到断言/提取/变量作用域接入：现有scenarios.prepare_next_serial_step是离线prefix纯函数，可复用解析但必须新加总响应/逐响应/变量预算，拒绝synthetic_bearer；响应只内存，不入metadata/log。步骤RPC当前只对原单快照命令上可信固定位置重检；完整串行计划命令/逐步暂存与事务执行仍需S03设计，不能通过任意改绑原immutable identity绕过。

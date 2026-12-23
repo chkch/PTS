@@ -151,3 +151,9 @@ PTS_TEST_CHROMIUM=/absolute/path/to/chromium \
 独立记录只保存身份和摘要。内部读取重新校验当前命令、节点、租约与审批，并从固定版本重算身份。调用方提交的身份须逐项与持久记录和重算结果一致。既有单快照读取和授权继续使用其原有计划，投递查询不读取串行身份表。
 
 隔离 PostgreSQL 验收覆盖新实例读回、步骤相同但序号不同、身份或存储摘要修改、错命令、错节点、旧 token、审批撤销、合成 Bearer 拒绝，以及原单快照正向对照。探针禁止目标 DNS 和连接。RPC 步骤身份传递待后续接入，精确端点白名单位于 [Runner 的目标客户端路径](../../../runner/plan.go)。P05 正式运行和指定环境验收保持 `NOT_RUN`。
+
+### D09 S01 mTLS 步骤授权
+
+`AuthorizeSerialConnection` 接收命令与 fencing token，以及 `SerialStepIdentity(plan_sha256, step_number, step_sha256)`。完整串行摘要和位置摘要均为小写 SHA-256，步骤序号为 1–100。节点仅从证书映射取得；Gateway 显式 `serial_step_nodes` 默认空，必须属于正式发布节点。CLI 对应 `--serial-step-nodes`，沿用有界、无重复节点清单读取。
+
+RPC 复用同锁事务的 `recheck_staged_serial_step`；不存在、换位、同摘要不同位置、存储损坏、过期或当前授权撤销均拒绝。它不登记身份、不预留资源、不改完成状态。Go 提供有界 `AuthorizeSerialStep` 调用；真正运行时仍需逐连接调用并保留数字端点白名单。S01 只完成传输契约，完整串行调度和实际响应提取待 S02/S03，见[验证记录](../../poc/D09-serial-validation.md)。

@@ -55,6 +55,11 @@ class RunnerGatewayStub:
                 request_serializer=pts__platform_dot_runner__proto_dot_runner__pb2.AuthorizeConnectionRequest.SerializeToString,
                 response_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
                 _registered_method=True)
+        self.AuthorizeSerialConnection = channel.unary_unary(
+                '/performance.runner.v1.RunnerGateway/AuthorizeSerialConnection',
+                request_serializer=pts__platform_dot_runner__proto_dot_runner__pb2.AuthorizeSerialConnectionRequest.SerializeToString,
+                response_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+                _registered_method=True)
         self.ResolveRuntimeSecrets = channel.unary_unary(
                 '/performance.runner.v1.RunnerGateway/ResolveRuntimeSecrets',
                 request_serializer=pts__platform_dot_runner__proto_dot_runner__pb2.ResolveRuntimeSecretsRequest.SerializeToString,
@@ -94,6 +99,13 @@ class RunnerGatewayServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def AuthorizeSerialConnection(self, request, context):
+        """Full serial plan and exact staged position, never a single-snapshot substitute.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def ResolveRuntimeSecrets(self, request, context):
         """Transient values are returned only to an explicitly enabled certificate-bound node.
         """
@@ -128,6 +140,11 @@ def add_RunnerGatewayServicer_to_server(servicer, server):
             'AuthorizeConnection': grpc.unary_unary_rpc_method_handler(
                     servicer.AuthorizeConnection,
                     request_deserializer=pts__platform_dot_runner__proto_dot_runner__pb2.AuthorizeConnectionRequest.FromString,
+                    response_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+            ),
+            'AuthorizeSerialConnection': grpc.unary_unary_rpc_method_handler(
+                    servicer.AuthorizeSerialConnection,
+                    request_deserializer=pts__platform_dot_runner__proto_dot_runner__pb2.AuthorizeSerialConnectionRequest.FromString,
                     response_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
             ),
             'ResolveRuntimeSecrets': grpc.unary_unary_rpc_method_handler(
@@ -248,6 +265,33 @@ class RunnerGateway:
             target,
             '/performance.runner.v1.RunnerGateway/AuthorizeConnection',
             pts__platform_dot_runner__proto_dot_runner__pb2.AuthorizeConnectionRequest.SerializeToString,
+            google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def AuthorizeSerialConnection(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/performance.runner.v1.RunnerGateway/AuthorizeSerialConnection',
+            pts__platform_dot_runner__proto_dot_runner__pb2.AuthorizeSerialConnectionRequest.SerializeToString,
             google_dot_protobuf_dot_empty__pb2.Empty.FromString,
             options,
             channel_credentials,

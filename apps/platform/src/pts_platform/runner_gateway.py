@@ -103,6 +103,7 @@ class _Gateway(rpc.RunnerGatewayServicer):
         published_job_nodes: Collection[str],
         runtime_secret_nodes: Collection[str],
         secret_provider: ProjectSecretProvider | None,
+        serial_step_nodes: Collection[str],
     ):
         self._store = store
         self._identities = identities
@@ -111,6 +112,7 @@ class _Gateway(rpc.RunnerGatewayServicer):
         self._published_job_nodes = frozenset(published_job_nodes)
         self._runtime_secret_nodes = frozenset(runtime_secret_nodes)
         self._secret_provider = secret_provider
+        self._serial_step_nodes = frozenset(serial_step_nodes)
         self._control_slots = BoundedSemaphore(MAX_CONTROL_STREAMS)
 
     def Register(self, request, context):
@@ -178,6 +180,30 @@ class _Gateway(rpc.RunnerGatewayServicer):
                 plan_sha256=request.plan_sha256,
                 allow_published=node
                 in self._published_snapshot_test_nodes | self._published_job_nodes,
+            )
+        return Empty()
+
+    def AuthorizeSerialConnection(self, request, context):
+        node = self._identities.require_node(context)
+        if not self._formal_enabled or node not in self._serial_step_nodes:
+            context.abort(grpc.StatusCode.PERMISSION_DENIED, "SERIAL_STEP_DISABLED")
+        if (
+            request.command_id <= 0
+            or request.fencing_token <= 0
+            or not request.HasField("step")
+            or not 1 <= request.step.step_number <= 100
+            or re.fullmatch(r"[0-9a-f]{64}", request.step.plan_sha256) is None
+            or re.fullmatch(r"[0-9a-f]{64}", request.step.step_sha256) is None
+        ):
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "INVALID_SERIAL_AUTHORIZATION")
+        with _ledger_errors(context, fallback="SERIAL_AUTHORIZATION_FAILED"):
+            self._store.recheck_staged_serial_step(
+                node,
+                request.command_id,
+                request.fencing_token,
+                plan_sha256=request.step.plan_sha256,
+                step_number=request.step.step_number,
+                step_sha256=request.step.step_sha256,
             )
         return Empty()
 
@@ -341,6 +367,7 @@ def create_server(
     published_job_nodes: Collection[str] = (),
     runtime_secret_nodes: Collection[str] = (),
     secret_provider: ProjectSecretProvider | None = None,
+    serial_step_nodes: Collection[str] = (),
 ) -> tuple[grpc.Server, int]:
     if runtime_secret_nodes and (
         not formal_enabled
@@ -348,6 +375,10 @@ def create_server(
         or not set(runtime_secret_nodes).issubset(published_job_nodes)
     ):
         raise ValueError("invalid runtime secret node configuration")
+    if serial_step_nodes and (
+        not formal_enabled or not set(serial_step_nodes).issubset(published_job_nodes)
+    ):
+        raise ValueError("invalid serial step node configuration")
     identities = RunnerCertificates(certificate_nodes)
     credentials = grpc.ssl_server_credentials(
         [(server_key, server_chain)], root_certificates=runner_ca, require_client_auth=True
@@ -366,6 +397,7 @@ def create_server(
             published_job_nodes,
             runtime_secret_nodes,
             secret_provider,
+            serial_step_nodes,
         ),
         server,
     )
@@ -394,6 +426,7 @@ def main() -> None:
     parser.add_argument("--enable-formal-plans", action="store_true")
     parser.add_argument("--published-http-nodes", type=Path)
     parser.add_argument("--runtime-secret-nodes", type=Path)
+    parser.add_argument("--serial-step-nodes", type=Path)
     args = parser.parse_args()
     published_nodes = ()
     if args.published_http_nodes:
@@ -431,6 +464,14 @@ def main() -> None:
                 )
         except (OSError, ValueError, RecursionError, KeyError):
             parser.error("invalid runtime secret configuration")
+    serial_nodes = ()
+    if args.serial_step_nodes:
+        try:
+            serial_nodes = read_node_inventory(args.serial_step_nodes)
+            if not args.enable_formal_plans or not set(serial_nodes).issubset(published_nodes):
+                raise ValueError
+        except (OSError, ValueError, RecursionError):
+            parser.error("invalid serial step node configuration")
     server, _ = create_server(
         PostgresLeaseStore(os.environ["PTS_POSTGRES_DSN"], execution_members=catalog),
         args.listen,
@@ -442,6 +483,7 @@ def main() -> None:
         published_job_nodes=published_nodes,
         runtime_secret_nodes=runtime_nodes,
         secret_provider=secret_provider,
+        serial_step_nodes=serial_nodes,
     )
     server.start()
     try:

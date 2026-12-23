@@ -20,12 +20,13 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	RunnerGateway_Register_FullMethodName              = "/performance.runner.v1.RunnerGateway/Register"
-	RunnerGateway_ListOpenLeases_FullMethodName        = "/performance.runner.v1.RunnerGateway/ListOpenLeases"
-	RunnerGateway_ConfirmStopped_FullMethodName        = "/performance.runner.v1.RunnerGateway/ConfirmStopped"
-	RunnerGateway_AuthorizeConnection_FullMethodName   = "/performance.runner.v1.RunnerGateway/AuthorizeConnection"
-	RunnerGateway_ResolveRuntimeSecrets_FullMethodName = "/performance.runner.v1.RunnerGateway/ResolveRuntimeSecrets"
-	RunnerGateway_Connect_FullMethodName               = "/performance.runner.v1.RunnerGateway/Connect"
+	RunnerGateway_Register_FullMethodName                  = "/performance.runner.v1.RunnerGateway/Register"
+	RunnerGateway_ListOpenLeases_FullMethodName            = "/performance.runner.v1.RunnerGateway/ListOpenLeases"
+	RunnerGateway_ConfirmStopped_FullMethodName            = "/performance.runner.v1.RunnerGateway/ConfirmStopped"
+	RunnerGateway_AuthorizeConnection_FullMethodName       = "/performance.runner.v1.RunnerGateway/AuthorizeConnection"
+	RunnerGateway_AuthorizeSerialConnection_FullMethodName = "/performance.runner.v1.RunnerGateway/AuthorizeSerialConnection"
+	RunnerGateway_ResolveRuntimeSecrets_FullMethodName     = "/performance.runner.v1.RunnerGateway/ResolveRuntimeSecrets"
+	RunnerGateway_Connect_FullMethodName                   = "/performance.runner.v1.RunnerGateway/Connect"
 )
 
 // RunnerGatewayClient is the client API for RunnerGateway service.
@@ -36,6 +37,8 @@ type RunnerGatewayClient interface {
 	ListOpenLeases(ctx context.Context, in *ListOpenLeasesRequest, opts ...grpc.CallOption) (*ListOpenLeasesResponse, error)
 	ConfirmStopped(ctx context.Context, in *ConfirmStoppedRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	AuthorizeConnection(ctx context.Context, in *AuthorizeConnectionRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// Full serial plan and exact staged position, never a single-snapshot substitute.
+	AuthorizeSerialConnection(ctx context.Context, in *AuthorizeSerialConnectionRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// Transient values are returned only to an explicitly enabled certificate-bound node.
 	ResolveRuntimeSecrets(ctx context.Context, in *ResolveRuntimeSecretsRequest, opts ...grpc.CallOption) (*ResolveRuntimeSecretsResponse, error)
 	Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RunnerEvent, RunnerCommand], error)
@@ -89,6 +92,16 @@ func (c *runnerGatewayClient) AuthorizeConnection(ctx context.Context, in *Autho
 	return out, nil
 }
 
+func (c *runnerGatewayClient) AuthorizeSerialConnection(ctx context.Context, in *AuthorizeSerialConnectionRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, RunnerGateway_AuthorizeSerialConnection_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *runnerGatewayClient) ResolveRuntimeSecrets(ctx context.Context, in *ResolveRuntimeSecretsRequest, opts ...grpc.CallOption) (*ResolveRuntimeSecretsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ResolveRuntimeSecretsResponse)
@@ -120,6 +133,8 @@ type RunnerGatewayServer interface {
 	ListOpenLeases(context.Context, *ListOpenLeasesRequest) (*ListOpenLeasesResponse, error)
 	ConfirmStopped(context.Context, *ConfirmStoppedRequest) (*emptypb.Empty, error)
 	AuthorizeConnection(context.Context, *AuthorizeConnectionRequest) (*emptypb.Empty, error)
+	// Full serial plan and exact staged position, never a single-snapshot substitute.
+	AuthorizeSerialConnection(context.Context, *AuthorizeSerialConnectionRequest) (*emptypb.Empty, error)
 	// Transient values are returned only to an explicitly enabled certificate-bound node.
 	ResolveRuntimeSecrets(context.Context, *ResolveRuntimeSecretsRequest) (*ResolveRuntimeSecretsResponse, error)
 	Connect(grpc.BidiStreamingServer[RunnerEvent, RunnerCommand]) error
@@ -144,6 +159,9 @@ func (UnimplementedRunnerGatewayServer) ConfirmStopped(context.Context, *Confirm
 }
 func (UnimplementedRunnerGatewayServer) AuthorizeConnection(context.Context, *AuthorizeConnectionRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method AuthorizeConnection not implemented")
+}
+func (UnimplementedRunnerGatewayServer) AuthorizeSerialConnection(context.Context, *AuthorizeSerialConnectionRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method AuthorizeSerialConnection not implemented")
 }
 func (UnimplementedRunnerGatewayServer) ResolveRuntimeSecrets(context.Context, *ResolveRuntimeSecretsRequest) (*ResolveRuntimeSecretsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveRuntimeSecrets not implemented")
@@ -244,6 +262,24 @@ func _RunnerGateway_AuthorizeConnection_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RunnerGateway_AuthorizeSerialConnection_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AuthorizeSerialConnectionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RunnerGatewayServer).AuthorizeSerialConnection(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RunnerGateway_AuthorizeSerialConnection_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RunnerGatewayServer).AuthorizeSerialConnection(ctx, req.(*AuthorizeSerialConnectionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _RunnerGateway_ResolveRuntimeSecrets_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ResolveRuntimeSecretsRequest)
 	if err := dec(in); err != nil {
@@ -291,6 +327,10 @@ var RunnerGateway_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "AuthorizeConnection",
 			Handler:    _RunnerGateway_AuthorizeConnection_Handler,
+		},
+		{
+			MethodName: "AuthorizeSerialConnection",
+			Handler:    _RunnerGateway_AuthorizeSerialConnection_Handler,
 		},
 		{
 			MethodName: "ResolveRuntimeSecrets",
