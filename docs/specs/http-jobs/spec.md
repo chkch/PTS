@@ -21,3 +21,7 @@ Gateway新增published_job_nodes及CLI --published-http-nodes，要求正式计�
 ## J03 M01 真实指标密封
 
 生产Runner现在把有限HTTP请求的完整响应观察先密封到执行根目录metrics.sqlite，再报告本地完成。批次身份取原命令project/run/http/attempt，workload固定http，按原行段校验；无URL/正文/Header入队。具体上限和不完整规则见[M01验证](../../poc/D08-metrics-validation.md)。M02上传与M03结果判定完成前，result继续pending；M04正式Secret接入也仍待实现。
+
+## J03 M02 mTLS补传
+
+配置telemetry_endpoint的pts-runner管理固定上传器子进程，复用节点证书、独立遥测端点和原批次键；同步CH写入ACK前不清队列。子进程断开/重启和Runner重启均保留同root队列，原键重放由CH逻辑去重。上传不延长目标租约，也不参与可信停流判定。M03前仍不报告PASS；证据见[上传记录](../../poc/D08-metrics-validation.md)。

@@ -54,13 +54,15 @@ def main() -> None:
     parser.add_argument("--gateway-ca", type=Path, required=True)
     parser.add_argument("--runner-key", type=Path, required=True)
     parser.add_argument("--runner-chain", type=Path, required=True)
+    parser.add_argument("--server-name", help="Operator-owned expected TLS server name")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     credentials = grpc.ssl_channel_credentials(
         args.gateway_ca.read_bytes(), args.runner_key.read_bytes(), args.runner_chain.read_bytes()
     )
-    with grpc.secure_channel(args.endpoint, credentials) as channel:
+    options = (("grpc.ssl_target_name_override", args.server_name),) if args.server_name else ()
+    with grpc.secure_channel(args.endpoint, credentials, options=options) as channel:
         try:
             run_uploads(RunnerSpool(args.spool), TelemetryUpload(channel), Event())
         except KeyboardInterrupt:

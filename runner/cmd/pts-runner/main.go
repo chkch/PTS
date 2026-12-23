@@ -23,18 +23,20 @@ import (
 )
 
 type configuration struct {
-	NodeID        string              `json:"node_id"`
-	NodeName      string              `json:"node_name"`
-	Gateway       string              `json:"gateway"`
-	ServerName    string              `json:"server_name"`
-	CA            string              `json:"server_ca"`
-	Certificate   string              `json:"certificate"`
-	Key           string              `json:"key"`
-	Root          string              `json:"root"`
-	Supervisor    string              `json:"supervisor"`
-	Python        string              `json:"python"`
-	PublishedHTTP bool                `json:"published_http"`
-	Targets       map[string][]string `json:"targets"`
+	NodeID              string              `json:"node_id"`
+	NodeName            string              `json:"node_name"`
+	Gateway             string              `json:"gateway"`
+	ServerName          string              `json:"server_name"`
+	CA                  string              `json:"server_ca"`
+	Certificate         string              `json:"certificate"`
+	Key                 string              `json:"key"`
+	Root                string              `json:"root"`
+	Supervisor          string              `json:"supervisor"`
+	Python              string              `json:"python"`
+	PublishedHTTP       bool                `json:"published_http"`
+	TelemetryEndpoint   string              `json:"telemetry_endpoint"`
+	TelemetryServerName string              `json:"telemetry_server_name"`
+	Targets             map[string][]string `json:"targets"`
 }
 
 var errConfiguration = errors.New("RUNNER_CONFIGURATION_INVALID")
@@ -172,6 +174,15 @@ func run(ctx context.Context, path string) (code int) {
 		return 2
 	}
 	registration := &runnerpb.RegisterRequest{NodeId: config.NodeID, NodeName: config.NodeName, AgentVersion: "0.1.0"}
+	if config.TelemetryEndpoint != "" {
+		uploadCtx, cancelUpload := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			followTelemetry(uploadCtx, config, filepath.Join(local.Root(), "metrics.sqlite"))
+		}()
+		defer func() { cancelUpload(); <-done }()
+	}
 	delay := 250 * time.Millisecond
 	for ctx.Err() == nil {
 		if config.PublishedHTTP {
