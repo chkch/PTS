@@ -21,6 +21,7 @@ from pts_platform.http_spec.scenarios import (
     prepare_serial_http_request,
     serial_response_variables,
 )
+from pts_platform.leases.plan import SerialDatasetExecutionPlan
 
 MAX_SNAPSHOT_BYTES = 256 * 1024
 MAX_RESPONSE_BYTES = 1024 * 1024
@@ -83,6 +84,17 @@ class SerialTransaction:
         self._pending = False
         self._closed = False
         self._response_bytes = 0
+
+    @classmethod
+    def from_plan(cls, plan: SerialDatasetExecutionPlan):
+        """Bind private step identities to the complete validated execution input."""
+        try:
+            verified = SerialDatasetExecutionPlan.model_validate(plan.model_dump(mode="json"))
+            transaction = cls(verified.snapshot)
+            transaction.plan_sha256 = checksum(verified.model_dump(mode="json"))
+            return transaction
+        except (ValueError, TypeError, RecursionError):
+            raise PreparationError("SERIAL_RUNTIME_PLAN_INVALID") from None
 
     def close(self):
         self._variables.clear()
@@ -182,9 +194,13 @@ def main() -> int:
         first = sys.stdin.buffer.readline(MAX_SNAPSHOT_BYTES + 2)
         if not first.endswith(b"\n") or len(first) > MAX_SNAPSHOT_BYTES + 1:
             raise PreparationError("SERIAL_RUNTIME_PLAN_INVALID")
-        transaction = SerialTransaction(
-            SerialHttpScenarioSnapshot.model_validate(strict_json(first))
-        )
+        data = strict_json(first)
+        if isinstance(data, dict) and data.get("kind") == "serial":
+            transaction = SerialTransaction.from_plan(
+                SerialDatasetExecutionPlan.model_validate(data)
+            )
+        else:
+            transaction = SerialTransaction(SerialHttpScenarioSnapshot.model_validate(data))
         print('{"status":"ready"}', flush=True)
         while True:
             raw = sys.stdin.buffer.readline(MAX_FRAME_BYTES + 2)

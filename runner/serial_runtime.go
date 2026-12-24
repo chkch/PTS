@@ -63,14 +63,27 @@ func newSerialSession(ctx context.Context, python string, snapshot []byte, planD
 		!datasetDigest.MatchString(planDigest) || len(snapshot) > maxSerialSnapshotBytes {
 		return nil, ErrInvalid
 	}
-	var document struct {
+	type scenario struct {
 		Payload struct {
 			Steps []json.RawMessage `json:"steps"`
 		} `json:"payload"`
 	}
+	var document struct {
+		Kind string `json:"kind"`
+		scenario
+		Snapshot scenario `json:"snapshot"`
+	}
 	compact := new(bytes.Buffer)
-	if json.Unmarshal(snapshot, &document) != nil || len(document.Payload.Steps) < 1 || len(document.Payload.Steps) > 100 ||
-		json.Compact(compact, snapshot) != nil {
+	if json.Unmarshal(snapshot, &document) != nil || json.Compact(compact, snapshot) != nil {
+		return nil, ErrInvalid
+	}
+	count := len(document.Payload.Steps)
+	if document.Kind == "serial" {
+		count = len(document.Snapshot.Payload.Steps)
+	} else if document.Kind != "" {
+		return nil, ErrInvalid
+	}
+	if count < 1 || count > 100 {
 		return nil, ErrInvalid
 	}
 	process := exec.CommandContext(ctx, python, "-I", "-m", "pts_platform.serial_runtime")
@@ -92,7 +105,7 @@ func newSerialSession(ctx context.Context, python string, snapshot []byte, planD
 	}
 	scanner := bufio.NewScanner(output)
 	scanner.Buffer(make([]byte, 64*1024), maxSerialSnapshotBytes+1024)
-	s := &serialSession{ctx: ctx, process: process, input: input, output: scanner, planDigest: planDigest, count: len(document.Payload.Steps), nextNumber: 1}
+	s := &serialSession{ctx: ctx, process: process, input: input, output: scanner, planDigest: planDigest, count: count, nextNumber: 1}
 	if _, err = input.Write(append(compact.Bytes(), '\n')); err != nil {
 		s.close()
 		return nil, errSerialRuntime

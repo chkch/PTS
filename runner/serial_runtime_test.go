@@ -24,6 +24,7 @@ from pts_platform.http_spec.draft import HttpRequestDraft
 from pts_platform.http_spec.models import checksum
 from pts_platform.http_spec.scenarios import HttpScenarioDraftVersionStore,SerialHttpScenarioDraft
 from pts_platform.version_storage import SQLiteVersionRows,VersionTable
+from pts_platform.leases.plan import SerialDatasetExecutionPlan
 path=Path(sys.argv[1])/"versions.sqlite"
 origin,mode=sys.argv[2:]
 assets=HttpDraftVersionStore(SQLiteVersionRows(path,VersionTable.HTTP_DRAFT),SQLiteVersionRows(path,VersionTable.HTTP_PUBLICATION))
@@ -40,7 +41,9 @@ if mode=="expected404":steps[0]["expected_status"]=404
 store=HttpScenarioDraftVersionStore(SQLiteVersionRows(path,VersionTable.HTTP_SCENARIO_DRAFT),assets)
 saved=store.save("p1","chain",1,SerialHttpScenarioDraft.model_validate({"mode":"serial","steps":steps}))
 snapshot=store.snapshot("p1","chain",1,saved.content_sha256)
-print(json.dumps({"snapshot":snapshot.model_dump(mode="json"),"digest":checksum(snapshot.model_dump(mode="json")),"steps":[checksum(step.model_dump(mode="json")) for step in snapshot.payload.steps]}))
+execution=snapshot
+if mode=="full-plan":execution=SerialDatasetExecutionPlan(snapshot=snapshot,dataset={"dataset_ref":{"project_id":"p1","dataset_id":"data","version":1,"content_sha256":"a"*64,"schema_sha256":"b"*64}})
+print(json.dumps({"snapshot":execution.model_dump(mode="json"),"digest":checksum(execution.model_dump(mode="json")),"steps":[checksum(step.model_dump(mode="json")) for step in snapshot.payload.steps]}))
 `
 
 type serialFixture struct {
@@ -70,7 +73,7 @@ func serialTestFixture(t *testing.T, origin, mode string) (string, serialFixture
 }
 
 func TestSerialRuntimeRealResponsesAndFailures(t *testing.T) {
-	for _, mode := range []string{"success", "last-failure", "invalid-json", "oversized", "revoked", "timeout", "secret", "expected404", "unapproved-dns"} {
+	for _, mode := range []string{"success", "last-failure", "invalid-json", "oversized", "revoked", "timeout", "secret", "expected404", "unapproved-dns", "full-plan"} {
 		t.Run(mode, func(t *testing.T) {
 			var traffic, authorized, resolved atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +117,7 @@ func TestSerialRuntimeRealResponsesAndFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer session.close()
-			successful := mode == "success" || mode == "secret" || mode == "expected404"
+			successful := mode == "full-plan" || mode == "success" || mode == "secret" || mode == "expected404"
 			for number := int32(1); number <= 2; number++ {
 				request, err := session.next()
 				if err != nil || request == nil {

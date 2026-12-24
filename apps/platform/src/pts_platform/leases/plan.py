@@ -13,6 +13,10 @@ from pts_platform.execution_authorization import (
 )
 from pts_platform.http_spec.assets import HttpPublishedVersion, PublishedSnapshot
 from pts_platform.http_spec.models import Snapshot, checksum
+from pts_platform.http_spec.scenarios import (
+    SerialHttpScenarioSnapshot,
+    serial_execution_authorization,
+)
 
 from .models import MAX_BIGINT, LeaseError, RunnerCommand
 
@@ -109,3 +113,64 @@ class StagedSerialStepIdentity(SerialStepSelection):
     command_plan_sha256: Digest
     plan_sha256: Digest
     step_sha256: Digest
+
+
+class SerialScenarioVersion(Contract):
+    """Pinned immutable scenario reference; no caller-supplied execution snapshot."""
+
+    project_id: ID
+    scenario_id: ID
+    version: Positive
+    content_sha256: Digest
+    snapshot_digest: Digest
+
+
+class SerialDatasetExecutionSelection(_DatasetPlanInputs):
+    kind: Literal["serial"] = "serial"
+    scenario: SerialScenarioVersion
+
+    @model_validator(mode="after")
+    def same_project(self) -> Self:
+        if self.scenario.project_id != self.dataset.dataset_ref.project_id:
+            raise ValueError("serial plan inputs must belong to one project")
+        return self
+
+
+class SerialDatasetExecutionPlan(_DatasetPlanInputs):
+    """Complete fixed scenario AND parameter reference covered by one approval digest."""
+
+    kind: Literal["serial"] = "serial"
+    snapshot: SerialHttpScenarioSnapshot
+
+    @model_validator(mode="after")
+    def same_project(self) -> Self:
+        if self.snapshot.payload.project_id != self.dataset.dataset_ref.project_id:
+            raise ValueError("serial plan inputs must belong to one project")
+        return self
+
+    def authorization(
+        self, project_id: str, environment: ExecutionEnvironment
+    ) -> ExecutionAuthorization:
+        if self.snapshot.payload.project_id != project_id:
+            raise LeaseError("PERMISSION_DENIED")
+        scenario = serial_execution_authorization(self.snapshot, environment)
+        return ExecutionAuthorization(
+            environment=environment,
+            plan_sha256=checksum(self.model_dump(mode="json")),
+            target_origins=scenario.target_origins,
+        )
+
+    def reference(self) -> SerialScenarioVersion:
+        payload = self.snapshot.payload
+        return SerialScenarioVersion(
+            project_id=payload.project_id,
+            scenario_id=payload.scenario_id,
+            version=payload.version,
+            content_sha256=payload.content_sha256,
+            snapshot_digest=self.snapshot.digest,
+        )
+
+
+class SerialDatasetExecutionAdmission(Contract):
+    environment: ExecutionEnvironment
+    plan: SerialDatasetExecutionPlan
