@@ -174,3 +174,18 @@ class SerialDatasetExecutionPlan(_DatasetPlanInputs):
 class SerialDatasetExecutionAdmission(Contract):
     environment: ExecutionEnvironment
     plan: SerialDatasetExecutionPlan
+
+
+class SerialDatasetExecutionAdmissionRequest(Contract):
+    environment: ExecutionEnvironment
+    plan: SerialDatasetExecutionSelection
+
+
+class SerialExecutionPlanBinding(Contract):
+    actor_member_id: ID
+    plan_sha256: Digest
+    submission: SerialDatasetExecutionAdmission
+
+
+class StagedSerialDatasetCommand(RunnerCommand):
+    submission: SerialDatasetExecutionAdmission

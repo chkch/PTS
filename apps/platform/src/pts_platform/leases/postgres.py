@@ -53,13 +53,21 @@ from .plan import (
     PublishedDatasetExecutionAdmission,
     PublishedDatasetExecutionPlan,
     PublishedDatasetExecutionSelection,
+    SerialDatasetExecutionAdmission,
+    SerialDatasetExecutionAdmissionRequest,
+    SerialDatasetExecutionPlan,
+    SerialDatasetExecutionSelection,
+    SerialExecutionPlanBinding,
     SerialStepSelection,
     StagedDatasetCommand,
+    StagedSerialDatasetCommand,
     StagedSerialStepIdentity,
 )
 
 RECLAIM_BUFFER = timedelta(seconds=5)
-_BOUND_SUBMISSION = TypeAdapter(DatasetExecutionAdmission | PublishedDatasetExecutionAdmission)
+_BOUND_SUBMISSION = TypeAdapter(
+    DatasetExecutionAdmission | PublishedDatasetExecutionAdmission | SerialDatasetExecutionAdmission
+)
 _SHARD_MATCH = "project_id = %s AND run_id = %s AND shard_id = %s"
 _LEASE_MATCH = f"{_SHARD_MATCH} AND attempt = %s"
 _LOCK_SHARD = f"SELECT 1 FROM lease_shards WHERE {_SHARD_MATCH} FOR UPDATE"
@@ -427,7 +435,7 @@ def _require_registered(conn: Connection[DictRow], runner_id: str) -> None:
 
 def _bound_submission(
     row: DictRow, key: LeaseKey, allocation: Allocation | None, policy: ReadPolicy
-) -> tuple[DatasetExecutionAdmission, ExecutionAuthorization]:
+) -> tuple[DatasetExecutionAdmission | SerialDatasetExecutionAdmission, ExecutionAuthorization]:
     submission = _BOUND_SUBMISSION.validate_python(
         {"environment": row["environment"], "plan": row["plan"]}
     )
@@ -436,7 +444,9 @@ def _bound_submission(
         allocation is None
         or auth.plan_sha256 != row["plan_sha256"]
         or (
-            isinstance(submission, PublishedDatasetExecutionAdmission)
+            isinstance(
+                submission, (PublishedDatasetExecutionAdmission, SerialDatasetExecutionAdmission)
+            )
             and checksum(row["plan"]) != auth.plan_sha256
         )
         or submission.plan.dataset.dataset_ref != allocation.dataset_ref
@@ -690,6 +700,38 @@ class PostgresLeaseStore:
                 command.dataset_input.read_policy,
             )
             commands.append(StagedDatasetCommand(**command.model_dump(), submission=submission))
+        return tuple(commands)
+
+    def list_staged_serial_commands(
+        self, runner_id: str, *, limit: int = 128
+    ) -> tuple[StagedSerialDatasetCommand, ...]:
+        """Trusted internal inspection only; never exposes serial inputs to old delivery."""
+        with self._connect() as conn:
+            rows = self._pending_commands(
+                conn,
+                runner_id,
+                limit,
+                True,
+                False,
+                formal=True,
+                published=None,
+                serial=True,
+            )
+        commands = []
+        for row in rows:
+            command = _runner_command(row)
+            assert command.dataset_input is not None
+            submission, _ = _bound_submission(
+                row,
+                command.lease.key,
+                command.dataset_input.allocation,
+                command.dataset_input.read_policy,
+            )
+            if not isinstance(submission, SerialDatasetExecutionAdmission):
+                raise LeaseError("EXECUTION_PLAN_INVALID")
+            commands.append(
+                StagedSerialDatasetCommand(**command.model_dump(), submission=submission)
+            )
         return tuple(commands)
 
     def next_published_snapshot_delivery(self, runner_id: str) -> StagedDatasetCommand | None:
@@ -1018,6 +1060,7 @@ class PostgresLeaseStore:
         formal: bool = False,
         command_id: int | None = None,
         published: bool | None = False,
+        serial: bool = False,
     ) -> list[DictRow]:
         _require_registered(conn, runner_id)
         return conn.execute(
@@ -1039,6 +1082,7 @@ class PostgresLeaseStore:
                 ON c.formal AND p.fencing_token = l.fencing_token
             WHERE c.node_id = %s AND c.formal = %s
               AND c.acknowledged_at IS NULL AND NOT c.superseded
+              AND (coalesce(p.plan ->> 'kind', '') = 'serial') = %s
               AND (%s::bigint IS NULL OR c.event_id = %s)
               AND (%s OR d.read_policy IS NULL)
               AND (%s::boolean IS NULL
@@ -1054,6 +1098,7 @@ class PostgresLeaseStore:
             (
                 runner_id,
                 formal,
+                serial,
                 command_id,
                 command_id,
                 include_dataset_commands,
@@ -1178,13 +1223,21 @@ class PostgresLeaseStore:
         self,
         request: ReservationRequest,
         actor_member_id: str,
-        submission: DatasetExecutionAdmission | DatasetExecutionAdmissionRequest,
+        submission: DatasetExecutionAdmission
+        | DatasetExecutionAdmissionRequest
+        | SerialDatasetExecutionAdmissionRequest,
     ) -> LeaseGrant:
         project = request.key.project_id
         with self._connect() as conn:
             PostgresProjectMembership.lock_project(conn, project)
-            selection = DatasetExecutionAdmissionRequest.model_validate(
-                submission.model_dump(mode="json")
+            selection = (
+                SerialDatasetExecutionAdmissionRequest.model_validate(
+                    submission.model_dump(mode="json")
+                )
+                if isinstance(submission, SerialDatasetExecutionAdmissionRequest)
+                else DatasetExecutionAdmissionRequest.model_validate(
+                    submission.model_dump(mode="json")
+                )
             )
             config = selection.plan.dataset
             if (
@@ -1195,7 +1248,12 @@ class PostgresLeaseStore:
                 raise LeaseError("EXECUTION_PLAN_INVALID")
             resolved = self._resolve_execution_plan(conn, project, selection)
             auth = resolved.plan.authorization(project, resolved.environment)
-            binding = ExecutionPlanBinding(
+            binding_type = (
+                SerialExecutionPlanBinding
+                if isinstance(resolved, SerialDatasetExecutionAdmission)
+                else ExecutionPlanBinding
+            )
+            binding = binding_type(
                 actor_member_id=actor_member_id, plan_sha256=auth.plan_sha256, submission=resolved
             )
             decision = self._execution_decision(conn, project, actor_member_id, auth)
@@ -1218,9 +1276,40 @@ class PostgresLeaseStore:
         self,
         conn: Connection[DictRow],
         project: str,
-        selection: DatasetExecutionAdmissionRequest,
-    ) -> DatasetExecutionAdmission | PublishedDatasetExecutionAdmission:
+        selection: DatasetExecutionAdmissionRequest | SerialDatasetExecutionAdmissionRequest,
+    ) -> (
+        DatasetExecutionAdmission
+        | PublishedDatasetExecutionAdmission
+        | SerialDatasetExecutionAdmission
+    ):
         plan = selection.plan
+        if isinstance(plan, SerialDatasetExecutionSelection):
+            reference = plan.scenario
+            if reference.project_id != project or plan.dataset.dataset_ref.project_id != project:
+                raise LeaseError("PERMISSION_DENIED")
+            if "\x00" in project or "\x00" in reference.scenario_id or reference.version >= 10**128:
+                raise LeaseError("EXECUTION_PLAN_INVALID")
+            scenarios = HttpScenarioDraftVersionStore(
+                PostgresVersionRows(
+                    self._dsn, VersionTable.HTTP_SCENARIO_DRAFT, read_connection=conn
+                ),
+                self._http_drafts(conn),
+            )
+            try:
+                snapshot = scenarios.snapshot(
+                    project, reference.scenario_id, reference.version, reference.content_sha256
+                )
+                if snapshot.digest != reference.snapshot_digest:
+                    raise LeaseError("EXECUTION_PLAN_INVALID")
+                return SerialDatasetExecutionAdmission(
+                    environment=selection.environment,
+                    plan=SerialDatasetExecutionPlan(
+                        schema_version=plan.schema_version, dataset=plan.dataset, snapshot=snapshot
+                    ),
+                )
+            except HttpScenarioDraftVersionError as exc:
+                raise LeaseError(str(exc)) from None
+
         if not isinstance(plan, PublishedDatasetExecutionSelection):
             return DatasetExecutionAdmission(environment=selection.environment, plan=plan)
         reference = plan.publication
@@ -1251,7 +1340,7 @@ class PostgresLeaseStore:
         self,
         conn: Connection[DictRow],
         request: ReservationRequest,
-        binding: ExecutionPlanBinding | None = None,
+        binding: ExecutionPlanBinding | SerialExecutionPlanBinding | None = None,
     ) -> LeaseGrant:
         key = request.key
         if request.dataset and request.dataset.metadata.ref.project_id != key.project_id:
@@ -1281,7 +1370,8 @@ class PostgresLeaseStore:
                 if existing["status"] != "active" or existing["expires_at"] <= now:
                     raise LeaseError("LEASE_EXPIRED")
             if binding is not None and isinstance(
-                binding.submission, PublishedDatasetExecutionAdmission
+                binding.submission,
+                (PublishedDatasetExecutionAdmission, SerialDatasetExecutionAdmission),
             ):
                 stored = conn.execute(
                     """

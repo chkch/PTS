@@ -23,6 +23,7 @@ from pts_platform.leases.plan import (
     DatasetExecutionAdmission,
     DatasetExecutionAdmissionRequest,
     DatasetExecutionPlan,
+    SerialDatasetExecutionAdmissionRequest,
 )
 
 
@@ -85,7 +86,9 @@ def reserve_dataset_plan(
     store: DatasetStore,
     ledger: PostgresLeaseStore,
     actor_member_id: Id,
-    submission: DatasetExecutionAdmission | DatasetExecutionAdmissionRequest,
+    submission: DatasetExecutionAdmission
+    | DatasetExecutionAdmissionRequest
+    | SerialDatasetExecutionAdmissionRequest,
     *,
     key: LeaseKey,
     node_id: str,

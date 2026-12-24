@@ -157,3 +157,9 @@ PTS_TEST_CHROMIUM=/absolute/path/to/chromium \
 `AuthorizeSerialConnection` 接收命令与 fencing token，以及 `SerialStepIdentity(plan_sha256, step_number, step_sha256)`。完整串行摘要和位置摘要均为小写 SHA-256，步骤序号为 1–100。节点仅从证书映射取得；Gateway 显式 `serial_step_nodes` 默认空，必须属于正式发布节点。CLI 对应 `--serial-step-nodes`，沿用有界、无重复节点清单读取。
 
 RPC 复用同锁事务的 `recheck_staged_serial_step`；不存在、换位、同摘要不同位置、存储损坏、过期或当前授权撤销均拒绝。它不登记身份、不预留资源、不改完成状态。Go 提供有界 `AuthorizeSerialStep` 调用；真正运行时仍需逐连接调用并保留数字端点白名单。S01 只完成传输契约，完整串行调度和实际响应提取待 S02/S03，见[验证记录](../../poc/D09-serial-validation.md)。
+
+### D09 完整串行参数计划与内部预留
+
+`SerialDatasetExecutionSelection` 固定 `kind=serial`、参数版本/ref/策略及 `SerialScenarioVersion`（project/scenario/version/content/snapshot 摘要）。内部预留在 PG 项目锁内读取不可变版本库，构建 `SerialDatasetExecutionPlan`；审批摘要覆盖整个计划，不能用仅场景或单 API 的审批替代。预留复用原资源/唯一行段/计划/Outbox 原子事务及当前成员重检，暂存再次复核完整审批。
+
+新增类型默认不进入旧投递与单快照授权。`list_staged_serial_commands` 是内部检查入口，不是运行权限。公开串行提交和完整事务 Worker 尚待后续接入；旧 `/runs` 单任务契约继续拒绝此选择器。完整进度需要固定行、确切步骤和 revision，原 `serial_step_identities` 记录继续不可换绑。
