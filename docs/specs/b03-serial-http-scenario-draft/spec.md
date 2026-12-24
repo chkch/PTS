@@ -163,3 +163,11 @@ RPC 复用同锁事务的 `recheck_staged_serial_step`；不存在、换位、�
 `SerialDatasetExecutionSelection` 固定 `kind=serial`、参数版本/ref/策略及 `SerialScenarioVersion`（project/scenario/version/content/snapshot 摘要）。内部预留在 PG 项目锁内读取不可变版本库，构建 `SerialDatasetExecutionPlan`；审批摘要覆盖整个计划，不能用仅场景或单 API 的审批替代。预留复用原资源/唯一行段/计划/Outbox 原子事务及当前成员重检，暂存再次复核完整审批。
 
 新增类型默认不进入旧投递与单快照授权。`list_staged_serial_commands` 是内部检查入口，不是运行权限。公开串行提交和完整事务 Worker 尚待后续接入；旧 `/runs` 单任务契约继续拒绝此选择器。完整进度需要固定行、确切步骤和 revision，原 `serial_step_identities` 记录继续不可换绑。
+
+### S03c 内部事务进度
+
+新完整串行命令使用独立 `serial_command_progress` 和 `serial_step_receipts`。事务位置从分配行段 start 开始，指行段内按读取策略运行的事务序号；不传参数值。当前完整计划摘要、事务位置、步骤号/摘要及 revision 必须全部匹配。一次只领取一个新连接许可，同步重复许可拒绝；未发出请求的失败可按 stop_transaction 结束该事务。
+
+完成回执有幂等键，同身份同 outcome 重复返回原进度，不重复推进；不同 outcome、旧/未来 revision、越界、节点/fence/审批错误均拒绝。最后一步或失败进入下一个事务；全部行处理后 progress.complete 不替代停流证明或指标判定。每次从有界回执重建状态，损坏或丢失不自动修复成成功。最多20事务、100步骤、256KiB完整计划；SQL及锁局部3秒超时。
+
+这些是内部 PG 契约，S01 的原 RPC 仍未开放完整命令。后续须加入明确字段/能力、正式 Worker、真实参数绑定、指标与独立进程整链，才能称为正式串行任务。

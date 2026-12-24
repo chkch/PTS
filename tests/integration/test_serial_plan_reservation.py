@@ -96,6 +96,8 @@ def serial_reservation(jobs, tmp_path):
 
     return {
         "dsn": dsn,
+        "drafts": drafts,
+        "scenarios": scenarios,
         "tokens": tokens,
         "api": api,
         "body": body,

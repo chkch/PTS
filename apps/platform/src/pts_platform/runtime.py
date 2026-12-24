@@ -190,6 +190,12 @@ def check_postgres(settings: RuntimeSettings) -> str:
                 "outbox_events",
             ):
                 db.execute(f"SELECT * FROM {table} LIMIT 0")
+            db.execute("SELECT command_id, identity FROM serial_step_identities LIMIT 0")
+            db.execute("SELECT command_id, progress FROM serial_command_progress LIMIT 0")
+            db.execute(
+                "SELECT command_id, row_index, step_number, revision, identity, "
+                "connection_authorized, succeeded, progress FROM serial_step_receipts LIMIT 0"
+            )
         return "ok"
     except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):
         return "schema_mismatch"

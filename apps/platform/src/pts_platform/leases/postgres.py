@@ -63,6 +63,7 @@ from .plan import (
     StagedSerialDatasetCommand,
     StagedSerialStepIdentity,
 )
+from .serial_progress import MAX_SERIAL_PLAN_BYTES, MAX_SERIAL_ROWS, SerialProgressLedger
 
 RECLAIM_BUFFER = timedelta(seconds=5)
 _BOUND_SUBMISSION = TypeAdapter(
@@ -494,7 +495,7 @@ def _stage_runner_command(
     )
 
 
-class PostgresLeaseStore:
+class PostgresLeaseStore(SerialProgressLedger):
     """Each call owns its transaction. Use only with trusted control-plane inputs."""
 
     def __init__(
@@ -633,7 +634,7 @@ class PostgresLeaseStore:
             raise LeaseError("EXECUTION_PLAN_INVALID")
         decision: ExecutionDecision = "execution_plan_invalid"
         try:
-            _, auth = _bound_submission(
+            submission, auth = _bound_submission(
                 row, lease.key, lease.allocation, ReadPolicy.model_validate(row["read_policy"])
             )
         except (ValueError, LeaseError):
@@ -655,6 +656,8 @@ class PostgresLeaseStore:
         if decision != "authorized":
             return False
         _stage_runner_command(conn, event, formal=True)
+        if isinstance(submission, SerialDatasetExecutionAdmission):
+            self._initialize_serial_progress(conn, event.event_id, lease.allocation.start_row)
         return True
 
     def list_runner_commands(
@@ -865,6 +868,7 @@ class PostgresLeaseStore:
         *,
         allow_published: bool,
         lock_command: bool = False,
+        serial: bool = False,
     ) -> DictRow:
         if any(
             type(value) is not int or not 1 <= value <= MAX_BIGINT
@@ -904,6 +908,7 @@ class PostgresLeaseStore:
             formal=True,
             command_id=command_id,
             published=None if allow_published else False,
+            serial=serial,
         )
         if (
             not rows
@@ -1247,6 +1252,11 @@ class PostgresLeaseStore:
             ):
                 raise LeaseError("EXECUTION_PLAN_INVALID")
             resolved = self._resolve_execution_plan(conn, project, selection)
+            if isinstance(resolved, SerialDatasetExecutionAdmission) and (
+                request.dataset.rows > MAX_SERIAL_ROWS
+                or len(resolved.plan.model_dump_json().encode()) > MAX_SERIAL_PLAN_BYTES
+            ):
+                raise LeaseError("EXECUTION_PLAN_INVALID")
             auth = resolved.plan.authorization(project, resolved.environment)
             binding_type = (
                 SerialExecutionPlanBinding
