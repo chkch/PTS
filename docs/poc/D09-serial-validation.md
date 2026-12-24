@@ -119,3 +119,13 @@ ResolveRuntimeSecretsRequest 仅追加 step=5；完整串行命令必须提供�
 所有预留先取得项目锁，并在既有run锁下检查同项目/run历史：串行计划与非串行/未绑定计划不能以不同shard或attempt混用。沿用RESERVATION_CONFLICT，不消费参数行、不写新租约/Outbox；原key精确重试仍先验证原摘要及存储全文。过期历史也保留类型约束，同类多分片和不同run继续允许。
 
 12个新增真实PG用例有通过结果：首轮8过，4个历史夹具直接改status违反原DB约束；改为设置过去期限后调用正式reap_expired，仅这4例重测通过3.99秒。覆盖两方向含未绑定参数任务、并发唯一胜出、历史、多分片和独立run。旧租约并发/项目作用域/摘要重放及串行存储损坏5个直接消费方通过3.00秒。Ruff/格式/diff及wheel/sdist通过。日志.local/delivery/d09-run-scope。
+
+## 私有参数行准备与Go有界桥接
+
+新增独立serial_input私有CLI，核对完整串行计划SHA、命令/租约身份、期限、固定dataset/ref/read_policy及最多20行分配区间后，复用真实参数reader，只投影步骤声明列。每行以SerialTransaction校验标量/必需值/64KiB共享状态与动态Bearer，所有准备完成后一次输出至私有管道，输入输出均限2MiB。事务row_index=start+ordinal，source_row_index独立保留实际读取次序；随机顺序复现固定seed。不持久化行值，不写普通日志。当前准备阶段对非法行整体失败且不发流；逐行失败回执属于后续正式Worker工作。
+
+Go新增私有PlanPreparer桥接，-I隔离解释器、租约期限内运行、有限stdout读取，超限主动kill/reap，stderr丢弃；验证连续事务位置/物理索引不重复且在区间内、sequential次序、必需显式位置（null不作0）、对象形状及数据大小，格式化结构隐藏行值。CLI没有正式执行入口，不声明cap6。
+
+16个新增单元用例通过0.87秒，最终输出去除重复plan后重测2个直接消费方0.33秒。2个真实PG/隔离安装wheel CLI用例通过：SELECT参数表角色实测拒绝读控制租约表，仓库外cwd，非零起点2..5，顺序/随机实际值与物理行一致；最终wheel两例再次通过4.10秒。Go新输入/畸形帧/输出超限/进程失败与取消race组通过1.306秒，新增零位置null拒绝单例通过1.099秒。合并收集发现unit/integration文件同名，已重命名PG文件且18例统一收集通过，未把收集错误当测试通过。Ruff/格式、Go vet/build、wheel/sdist、diff通过；CI追加新PG文件一次。日志.local/delivery/d09-serial-input。
+
+这是私有数据准备，不是正式Supervisor/HTTP事务/指标或公开E2E交付。
