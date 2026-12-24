@@ -88,6 +88,8 @@ message ResolveRuntimeSecretsRequest {
   int64 fencing_token = 2;
   string plan_sha256 = 3;
   repeated RuntimeSecretReference references = 4;
+  // Full serial commands require the exact current transaction position.
+  SerialStepIdentity step = 5;
 }
 
 message ResolvedRuntimeSecret {

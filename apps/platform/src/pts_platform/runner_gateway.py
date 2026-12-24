@@ -278,20 +278,44 @@ class _Gateway(rpc.RunnerGatewayServicer):
                 raise ValueError
         except ValueError:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "INVALID_RUNTIME_SECRET_REQUEST")
-        with _ledger_errors(context, fallback="RUNTIME_SECRET_AUTHORIZATION_FAILED"):
-            actor, command = self._store.recheck_staged_plan_context(
-                node,
-                request.command_id,
-                request.fencing_token,
-                plan_sha256=request.plan_sha256,
-                allow_published=True,
+        if request.HasField("step"):
+            if node not in self._serial_step_nodes:
+                context.abort(grpc.StatusCode.PERMISSION_DENIED, "SERIAL_STEP_DISABLED")
+            if (
+                not request.step.HasField("row_index")
+                or not request.step.HasField("revision")
+                or request.step.plan_sha256 != request.plan_sha256
+            ):
+                context.abort(grpc.StatusCode.INVALID_ARGUMENT, "INVALID_RUNTIME_SECRET_REQUEST")
+            with _ledger_errors(context, fallback="RUNTIME_SECRET_AUTHORIZATION_FAILED"):
+                checked = self._store.recheck_serial_execution_step(
+                    node,
+                    request.command_id,
+                    request.fencing_token,
+                    step=_execution_step(request.step),
+                )
+            actor, command = checked.actor_member_id, checked.command
+            plan = command.submission.plan
+            snapshot = plan.snapshot.payload.steps[request.step.step_number - 1].snapshot
+            resolver = self._secret_provider.bind_serial(
+                actor, plan, command.submission.environment, request.step.step_number
             )
-        plan = command.submission.plan
-        if not isinstance(plan, PublishedDatasetExecutionPlan) or set(
-            refs
-        ) != runtime_secret_references(plan.snapshot):
+        else:
+            with _ledger_errors(context, fallback="RUNTIME_SECRET_AUTHORIZATION_FAILED"):
+                actor, command = self._store.recheck_staged_plan_context(
+                    node,
+                    request.command_id,
+                    request.fencing_token,
+                    plan_sha256=request.plan_sha256,
+                    allow_published=True,
+                )
+            plan = command.submission.plan
+            if not isinstance(plan, PublishedDatasetExecutionPlan):
+                context.abort(grpc.StatusCode.PERMISSION_DENIED, "SECRET_ACCESS_DENIED")
+            snapshot = plan.snapshot
+            resolver = self._secret_provider.bind(actor, plan, command.submission.environment)
+        if set(refs) != runtime_secret_references(snapshot):
             context.abort(grpc.StatusCode.PERMISSION_DENIED, "SECRET_ACCESS_DENIED")
-        resolver = self._secret_provider.bind(actor, plan, command.submission.environment)
         try:
             resolved = resolver.resolve_many(command.lease.key.project_id, refs)
             values = [(ref, resolved[ref]) for ref in refs]

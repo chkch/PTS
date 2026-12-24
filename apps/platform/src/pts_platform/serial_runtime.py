@@ -79,7 +79,7 @@ class SerialTransaction:
                     for selector in step.extract.values()
                 ):
                     raise ValueError
-                validate_finite_http_snapshot(step.snapshot, secret_refs=True)
+                validate_finite_http_snapshot(step.snapshot, secret_refs=True, serial_step=True)
         except (ValueError, TypeError, RecursionError):
             raise PreparationError("SERIAL_RUNTIME_PLAN_INVALID") from None
         self.plan_sha256 = checksum(data)

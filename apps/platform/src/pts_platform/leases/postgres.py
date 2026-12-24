@@ -1253,6 +1253,15 @@ class PostgresLeaseStore(SerialProgressLedger):
                 raise LeaseError("EXECUTION_PLAN_INVALID")
             resolved = self._resolve_execution_plan(conn, project, selection)
             if isinstance(resolved, SerialDatasetExecutionAdmission):
+                from pts_platform.datasets.native_plan import validate_finite_http_snapshot
+
+                try:
+                    for step in resolved.plan.snapshot.payload.steps:
+                        validate_finite_http_snapshot(
+                            step.snapshot, secret_refs=True, serial_step=True
+                        )
+                except ValueError:
+                    raise LeaseError("EXECUTION_PLAN_INVALID") from None
                 columns = {column.name: column.kind for column in request.dataset.metadata.columns}
                 steps = resolved.plan.snapshot.payload.steps
                 needed = {column for step in steps for column in step.data_variables.values()}

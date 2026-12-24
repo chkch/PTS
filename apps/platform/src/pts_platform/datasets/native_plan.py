@@ -16,6 +16,7 @@ from pts_platform.runner_proto.runner_pb2 import (
     ResolveRuntimeSecretsRequest,
     RunnerCommand,
     RuntimeSecretReference,
+    SerialStepIdentity,
 )
 
 from .models import Allocation
@@ -41,7 +42,9 @@ BLOCKED_HEADERS = frozenset(
 )
 
 
-def validate_finite_http_snapshot(snapshot, *, secret_refs: bool = False) -> None:
+def validate_finite_http_snapshot(
+    snapshot, *, secret_refs: bool = False, serial_step: bool = False
+) -> None:
     spec, config = snapshot.payload.spec, snapshot.payload.config
     if (
         spec.method not in {"GET", "POST"}
@@ -73,6 +76,16 @@ def validate_finite_http_snapshot(snapshot, *, secret_refs: bool = False) -> Non
         plan_sha256="f" * 64,
         references=[RuntimeSecretReference(**ref.model_dump()) for ref in refs],
     )
+    if serial_step:
+        probe.step.CopyFrom(
+            SerialStepIdentity(
+                plan_sha256="f" * 64,
+                step_number=100,
+                step_sha256="f" * 64,
+                row_index=2**63 - 1,
+                revision=2**63 - 1,
+            )
+        )
     if probe.ByteSize() > 16 * 1024:
         raise ValueError("runtime secret request exceeds control limit")
 

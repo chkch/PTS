@@ -656,11 +656,13 @@ func (x *RuntimeSecretReference) GetVersion() int64 {
 }
 
 type ResolveRuntimeSecretsRequest struct {
-	state         protoimpl.MessageState    `protogen:"open.v1"`
-	CommandId     int64                     `protobuf:"varint,1,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
-	FencingToken  int64                     `protobuf:"varint,2,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
-	PlanSha256    string                    `protobuf:"bytes,3,opt,name=plan_sha256,json=planSha256,proto3" json:"plan_sha256,omitempty"`
-	References    []*RuntimeSecretReference `protobuf:"bytes,4,rep,name=references,proto3" json:"references,omitempty"`
+	state        protoimpl.MessageState    `protogen:"open.v1"`
+	CommandId    int64                     `protobuf:"varint,1,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
+	FencingToken int64                     `protobuf:"varint,2,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
+	PlanSha256   string                    `protobuf:"bytes,3,opt,name=plan_sha256,json=planSha256,proto3" json:"plan_sha256,omitempty"`
+	References   []*RuntimeSecretReference `protobuf:"bytes,4,rep,name=references,proto3" json:"references,omitempty"`
+	// Full serial commands require the exact current transaction position.
+	Step          *SerialStepIdentity `protobuf:"bytes,5,opt,name=step,proto3" json:"step,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -719,6 +721,13 @@ func (x *ResolveRuntimeSecretsRequest) GetPlanSha256() string {
 func (x *ResolveRuntimeSecretsRequest) GetReferences() []*RuntimeSecretReference {
 	if x != nil {
 		return x.References
+	}
+	return nil
+}
+
+func (x *ResolveRuntimeSecretsRequest) GetStep() *SerialStepIdentity {
+	if x != nil {
+		return x.Step
 	}
 	return nil
 }
@@ -1638,7 +1647,7 @@ const file_pts_platform_runner_proto_runner_proto_rawDesc = "" +
 	"\x12dataset_exhaustion\x18\x03 \x01(\x0e2(.performance.runner.v1.DatasetExhaustionR\x11datasetExhaustion\"O\n" +
 	"\x16RuntimeSecretReference\x12\x1b\n" +
 	"\tsecret_id\x18\x01 \x01(\tR\bsecretId\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x03R\aversion\"\xd2\x01\n" +
+	"\aversion\x18\x02 \x01(\x03R\aversion\"\x91\x02\n" +
 	"\x1cResolveRuntimeSecretsRequest\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\x03R\tcommandId\x12#\n" +
@@ -1647,7 +1656,8 @@ const file_pts_platform_runner_proto_runner_proto_rawDesc = "" +
 	"planSha256\x12M\n" +
 	"\n" +
 	"references\x18\x04 \x03(\v2-.performance.runner.v1.RuntimeSecretReferenceR\n" +
-	"references\"n\n" +
+	"references\x12=\n" +
+	"\x04step\x18\x05 \x01(\v2).performance.runner.v1.SerialStepIdentityR\x04step\"n\n" +
 	"\x15ResolvedRuntimeSecret\x12?\n" +
 	"\x03ref\x18\x01 \x01(\v2-.performance.runner.v1.RuntimeSecretReferenceR\x03ref\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value\"g\n" +
@@ -1809,39 +1819,40 @@ var file_pts_platform_runner_proto_runner_proto_depIdxs = []int32{
 	5,  // 3: performance.runner.v1.ConfirmStoppedRequest.key:type_name -> performance.runner.v1.LeaseKey
 	0,  // 4: performance.runner.v1.ConfirmStoppedRequest.dataset_exhaustion:type_name -> performance.runner.v1.DatasetExhaustion
 	10, // 5: performance.runner.v1.ResolveRuntimeSecretsRequest.references:type_name -> performance.runner.v1.RuntimeSecretReference
-	10, // 6: performance.runner.v1.ResolvedRuntimeSecret.ref:type_name -> performance.runner.v1.RuntimeSecretReference
-	12, // 7: performance.runner.v1.ResolveRuntimeSecretsResponse.secrets:type_name -> performance.runner.v1.ResolvedRuntimeSecret
-	26, // 8: performance.runner.v1.RunnerEvent.ready:type_name -> google.protobuf.Empty
-	1,  // 9: performance.runner.v1.RunnerEvent.capabilities:type_name -> performance.runner.v1.RunnerCapability
-	15, // 10: performance.runner.v1.DatasetInput.ref:type_name -> performance.runner.v1.DatasetReference
-	16, // 11: performance.runner.v1.DatasetInput.read_policy:type_name -> performance.runner.v1.DatasetReadPolicy
-	2,  // 12: performance.runner.v1.RunnerCommand.notice_type:type_name -> performance.runner.v1.LeaseNoticeType
-	6,  // 13: performance.runner.v1.RunnerCommand.lease:type_name -> performance.runner.v1.OpenLease
-	17, // 14: performance.runner.v1.RunnerCommand.dataset_input:type_name -> performance.runner.v1.DatasetInput
-	19, // 15: performance.runner.v1.RunnerCommand.formal_plan:type_name -> performance.runner.v1.FormalPlan
-	21, // 16: performance.runner.v1.AuthorizeSerialConnectionRequest.step:type_name -> performance.runner.v1.SerialStepIdentity
-	21, // 17: performance.runner.v1.ConfirmSerialStepRequest.step:type_name -> performance.runner.v1.SerialStepIdentity
-	3,  // 18: performance.runner.v1.RunnerGateway.Register:input_type -> performance.runner.v1.RegisterRequest
-	7,  // 19: performance.runner.v1.RunnerGateway.ListOpenLeases:input_type -> performance.runner.v1.ListOpenLeasesRequest
-	9,  // 20: performance.runner.v1.RunnerGateway.ConfirmStopped:input_type -> performance.runner.v1.ConfirmStoppedRequest
-	20, // 21: performance.runner.v1.RunnerGateway.AuthorizeConnection:input_type -> performance.runner.v1.AuthorizeConnectionRequest
-	22, // 22: performance.runner.v1.RunnerGateway.AuthorizeSerialConnection:input_type -> performance.runner.v1.AuthorizeSerialConnectionRequest
-	23, // 23: performance.runner.v1.RunnerGateway.ConfirmSerialStep:input_type -> performance.runner.v1.ConfirmSerialStepRequest
-	11, // 24: performance.runner.v1.RunnerGateway.ResolveRuntimeSecrets:input_type -> performance.runner.v1.ResolveRuntimeSecretsRequest
-	14, // 25: performance.runner.v1.RunnerGateway.Connect:input_type -> performance.runner.v1.RunnerEvent
-	4,  // 26: performance.runner.v1.RunnerGateway.Register:output_type -> performance.runner.v1.RegisterResponse
-	8,  // 27: performance.runner.v1.RunnerGateway.ListOpenLeases:output_type -> performance.runner.v1.ListOpenLeasesResponse
-	26, // 28: performance.runner.v1.RunnerGateway.ConfirmStopped:output_type -> google.protobuf.Empty
-	26, // 29: performance.runner.v1.RunnerGateway.AuthorizeConnection:output_type -> google.protobuf.Empty
-	26, // 30: performance.runner.v1.RunnerGateway.AuthorizeSerialConnection:output_type -> google.protobuf.Empty
-	24, // 31: performance.runner.v1.RunnerGateway.ConfirmSerialStep:output_type -> performance.runner.v1.SerialProgress
-	13, // 32: performance.runner.v1.RunnerGateway.ResolveRuntimeSecrets:output_type -> performance.runner.v1.ResolveRuntimeSecretsResponse
-	18, // 33: performance.runner.v1.RunnerGateway.Connect:output_type -> performance.runner.v1.RunnerCommand
-	26, // [26:34] is the sub-list for method output_type
-	18, // [18:26] is the sub-list for method input_type
-	18, // [18:18] is the sub-list for extension type_name
-	18, // [18:18] is the sub-list for extension extendee
-	0,  // [0:18] is the sub-list for field type_name
+	21, // 6: performance.runner.v1.ResolveRuntimeSecretsRequest.step:type_name -> performance.runner.v1.SerialStepIdentity
+	10, // 7: performance.runner.v1.ResolvedRuntimeSecret.ref:type_name -> performance.runner.v1.RuntimeSecretReference
+	12, // 8: performance.runner.v1.ResolveRuntimeSecretsResponse.secrets:type_name -> performance.runner.v1.ResolvedRuntimeSecret
+	26, // 9: performance.runner.v1.RunnerEvent.ready:type_name -> google.protobuf.Empty
+	1,  // 10: performance.runner.v1.RunnerEvent.capabilities:type_name -> performance.runner.v1.RunnerCapability
+	15, // 11: performance.runner.v1.DatasetInput.ref:type_name -> performance.runner.v1.DatasetReference
+	16, // 12: performance.runner.v1.DatasetInput.read_policy:type_name -> performance.runner.v1.DatasetReadPolicy
+	2,  // 13: performance.runner.v1.RunnerCommand.notice_type:type_name -> performance.runner.v1.LeaseNoticeType
+	6,  // 14: performance.runner.v1.RunnerCommand.lease:type_name -> performance.runner.v1.OpenLease
+	17, // 15: performance.runner.v1.RunnerCommand.dataset_input:type_name -> performance.runner.v1.DatasetInput
+	19, // 16: performance.runner.v1.RunnerCommand.formal_plan:type_name -> performance.runner.v1.FormalPlan
+	21, // 17: performance.runner.v1.AuthorizeSerialConnectionRequest.step:type_name -> performance.runner.v1.SerialStepIdentity
+	21, // 18: performance.runner.v1.ConfirmSerialStepRequest.step:type_name -> performance.runner.v1.SerialStepIdentity
+	3,  // 19: performance.runner.v1.RunnerGateway.Register:input_type -> performance.runner.v1.RegisterRequest
+	7,  // 20: performance.runner.v1.RunnerGateway.ListOpenLeases:input_type -> performance.runner.v1.ListOpenLeasesRequest
+	9,  // 21: performance.runner.v1.RunnerGateway.ConfirmStopped:input_type -> performance.runner.v1.ConfirmStoppedRequest
+	20, // 22: performance.runner.v1.RunnerGateway.AuthorizeConnection:input_type -> performance.runner.v1.AuthorizeConnectionRequest
+	22, // 23: performance.runner.v1.RunnerGateway.AuthorizeSerialConnection:input_type -> performance.runner.v1.AuthorizeSerialConnectionRequest
+	23, // 24: performance.runner.v1.RunnerGateway.ConfirmSerialStep:input_type -> performance.runner.v1.ConfirmSerialStepRequest
+	11, // 25: performance.runner.v1.RunnerGateway.ResolveRuntimeSecrets:input_type -> performance.runner.v1.ResolveRuntimeSecretsRequest
+	14, // 26: performance.runner.v1.RunnerGateway.Connect:input_type -> performance.runner.v1.RunnerEvent
+	4,  // 27: performance.runner.v1.RunnerGateway.Register:output_type -> performance.runner.v1.RegisterResponse
+	8,  // 28: performance.runner.v1.RunnerGateway.ListOpenLeases:output_type -> performance.runner.v1.ListOpenLeasesResponse
+	26, // 29: performance.runner.v1.RunnerGateway.ConfirmStopped:output_type -> google.protobuf.Empty
+	26, // 30: performance.runner.v1.RunnerGateway.AuthorizeConnection:output_type -> google.protobuf.Empty
+	26, // 31: performance.runner.v1.RunnerGateway.AuthorizeSerialConnection:output_type -> google.protobuf.Empty
+	24, // 32: performance.runner.v1.RunnerGateway.ConfirmSerialStep:output_type -> performance.runner.v1.SerialProgress
+	13, // 33: performance.runner.v1.RunnerGateway.ResolveRuntimeSecrets:output_type -> performance.runner.v1.ResolveRuntimeSecretsResponse
+	18, // 34: performance.runner.v1.RunnerGateway.Connect:output_type -> performance.runner.v1.RunnerCommand
+	27, // [27:35] is the sub-list for method output_type
+	19, // [19:27] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_pts_platform_runner_proto_runner_proto_init() }

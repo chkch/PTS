@@ -11,6 +11,7 @@ import (
 
 	"github.com/chkch/PTS/runner/runnerpb"
 	"golang.org/x/net/http/httpguts"
+	"google.golang.org/protobuf/proto"
 )
 
 type runtimeSecretReference struct {
@@ -120,13 +121,45 @@ func resolvedValues(refs []runtimeSecretReference, values []runtimeSecretValue) 
 }
 
 func (g *RunnerGateway) resolveRuntimeSecrets(ctx context.Context, command *runnerpb.RunnerCommand, refs []runtimeSecretReference) ([]runtimeSecretValue, error) {
-	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	request := &runnerpb.ResolveRuntimeSecretsRequest{CommandId: command.GetCommandId(),
 		FencingToken: command.GetLease().GetFencingToken(), PlanSha256: command.GetFormalPlan().GetPlanSha256()}
 	for _, ref := range refs {
 		request.References = append(request.References, &runnerpb.RuntimeSecretReference{SecretId: ref.SecretID, Version: ref.Version})
 	}
+	return g.resolveSecretBatch(ctx, request, refs)
+}
+
+// resolveSerialRuntimeSecrets reads current-step values without claiming a connection permit.
+func (g *RunnerGateway) resolveSerialRuntimeSecrets(ctx context.Context, commandID, fence int64,
+	step *runnerpb.SerialStepIdentity, refs []runtimeSecretReference,
+) ([]runtimeSecretValue, error) {
+	if commandID <= 0 || fence <= 0 || !validSerialExecutionIdentity(step) {
+		return nil, ErrInvalid
+	}
+	request := &runnerpb.ResolveRuntimeSecretsRequest{CommandId: commandID, FencingToken: fence,
+		PlanSha256: step.GetPlanSha256(), Step: step}
+	for _, ref := range refs {
+		request.References = append(request.References, &runnerpb.RuntimeSecretReference{SecretId: ref.SecretID, Version: ref.Version})
+	}
+	return g.resolveSecretBatch(ctx, request, refs)
+}
+
+func (g *RunnerGateway) resolveSecretBatch(ctx context.Context, request *runnerpb.ResolveRuntimeSecretsRequest,
+	refs []runtimeSecretReference,
+) ([]runtimeSecretValue, error) {
+	if request.GetCommandId() <= 0 || request.GetFencingToken() <= 0 || !datasetDigest.MatchString(request.GetPlanSha256()) ||
+		len(refs) < 1 || len(refs) > 64 || proto.Size(request) > 16*1024 {
+		return nil, ErrInvalid
+	}
+	seen := map[runtimeSecretReference]bool{}
+	for _, ref := range refs {
+		if seen[ref] || ref.Version <= 0 || ref.SecretID == "" || !utf8.ValidString(ref.SecretID) || utf8.RuneCountInString(ref.SecretID) > 128 {
+			return nil, ErrInvalid
+		}
+		seen[ref] = true
+	}
+	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	response, err := g.client.ResolveRuntimeSecrets(bounded, request)
 	if err != nil {
 		return nil, err

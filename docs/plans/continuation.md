@@ -2,7 +2,7 @@
 
 ## 用户目标与执行约定
 
-持续自主完成交付滚动计划，不停在“可以继续”；任务结束保存压缩摘要后直接下一任务。每任务仅增量测试，多任务后扩大相关消费方，避免反复全量。用户只有一台云机，同机能做则做，指定硬件/独立主机/集群不足记SKIPPED_ENV，不计通过。只对本任务自建回环Mock发流。原Mac dev bundle评审与main同步早已在9dd5dd5完成，当前为后续产品交付。用户已授权修复并同步chkch/PTS main，无需重复确认。不创建子代理。工具没有主动对话压缩接口，本文件用于持久接续，不虚称已调用系统压缩。
+持续自主完成交付滚动计划，不停在“可以继续”；每轮开始前先保存精简接续记录，再执行任务；结束记录结果后直接下一轮。每任务仅增量测试，多任务后扩大相关消费方，避免反复全量。用户只有一台云机，同机能做则做，指定硬件/独立主机/集群不足记SKIPPED_ENV，不计通过。只对本任务自建回环Mock发流。原Mac dev bundle评审与main同步早已在9dd5dd5完成，当前为后续产品交付。用户已授权修复并同步chkch/PTS main，无需重复确认。不创建子代理。工具没有主动对话压缩接口，本文件用于持久接续，不虚称已调用系统压缩。
 
 ## 当前状态 / Git
 
@@ -39,7 +39,7 @@ S03d c65cfb4：SerialStepIdentity新增optional row_index/revision，新ConfirmS
 
 Bearer已保存e15262b：runtime_bearer_parameter仅声明txn/data，RFC token string<=8192，临时Authorization不进query/body，拒绝synthetic/config.auth/signer/静态Authorization冲突。PG credential列string，23新unit/3PG/Go实际请求、56旧消费者过。日志.local/delivery/d09-bearer；wheel含此改动。
 
-当前Secret批处理完成待保存：Provider.bind仍callable，新增resolve_many一次当前成员/全文审批/受保护文件读取，非空<=64无重复、同项目且固定refs子集。缺任意值整体拒绝，不缓存权限/值。bind_serial以完整SerialDatasetExecutionPlan审批且只当前step refs，严格int/bounded序号。旧Gateway RPC改一次批处理。17新unit过0.81s，18旧PG/mTLS过15.60s；Ruff168/build/format/diff过。日志.local/delivery/d09-secret-batch。下一项proto/Gateway/Go步级RPC+16KiB元数据预算；不要重复已过范围。
+Secret批处理24498b9已保存：Provider.bind仍callable，新增resolve_many一次当前成员/全文审批/受保护文件读取，非空<=64无重复、同项目且固定refs子集。缺任意值整体拒绝，不缓存权限/值。bind_serial以完整SerialDatasetExecutionPlan审批且只当前step refs，严格int/bounded序号。旧Gateway RPC改一次批处理。17新unit过0.81s，18旧PG/mTLS过15.60s；Ruff168/build/format/diff过。日志.local/delivery/d09-secret-batch。下一项proto/Gateway/Go步级RPC+16KiB元数据预算；不要重复已过范围。
 
 ## 下一任务及D09缺口
 
@@ -59,3 +59,9 @@ Bearer已保存e15262b：runtime_bearer_parameter仅声明txn/data，RFC token s
 
 测试注意：fixture随机application_name，等自有会话drain再DROP避免handler尾部DDL死锁；初次等注册查SQL，不能用要求已注册的reconcile_runner。缺真实PG在fixture中skip。Ruff format先、check过再pytest；失败只复测影响选择器。make TESTS嵌套-k引号不安全，复杂选择直接uv run pytest。没有新证据/改动不重复全量/密度/长稳/浏览器。授权内测试仅自建回环，不向真实用户目标压测。
 
+
+## 本轮起始检查点：Secret RPC 收尾
+
+云工作区已恢复；HEAD24498b9，步级Secret RPC未提交。新用例通过记录：2预算unit、25 PG（授权/预算2与负向23）、Go新RPC除边界夹具误差外通过，修正该夹具后单例通过。相关Python103过3.42s，描述符21原消息/3枚举/8方法不变，仅请求追加step5，Ruff170与构建通过。下一步只跑共享消费方PG/Go并保存本切片，不重跑已过新用例。恢复自有PG后继续；CH不需要。
+
+Secret RPC收尾已验证：新PG25有通过记录、预算unit2、相关Python103/PG34均过，Go旧共享RPC与实际桥接3子例race过，vet/build过。协议仅请求追加step5，21其他消息/3枚举/8方法不变。新PG文件已加入CI一次。下一轮先保存起始检查点，再实现cap6/独立SerialFormalPlan投递；未接worker前不开放CLI能力，不同步半成品main。新PG容器IDd5256429f49c，自有label/端口同前。
