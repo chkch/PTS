@@ -255,6 +255,9 @@ func (g *RunnerGateway) followCommands(
 		if id <= 0 || commandLease.GetKey() == nil || commandLease.GetFencingToken() <= 0 {
 			return errors.New("invalid Runner command")
 		}
+		if command.GetSerialPlan() != nil {
+			return errors.New("serial command requires an advertised handler")
+		}
 		if command.GetFormalPlan() != nil {
 			if receiptTest != nil {
 				err = handleDatasetCommand(session, command, func(ctx context.Context, command *runnerpb.RunnerCommand) error {

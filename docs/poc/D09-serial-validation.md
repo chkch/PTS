@@ -105,3 +105,11 @@ ResolveRuntimeSecretsRequest 仅追加 step=5；完整串行命令必须提供�
 2个新增预算单元用例、25个真实PG/mTLS用例均有通过结果；授权/预算夹具修正后仅重跑失败2例，负向23例21.73秒。Go新增RPC覆盖正确值、非法返回和11种传输前拒绝；边界夹具修正后仅复测该子例通过。多个切片后扩大相关Python103例3.42秒、PG预留与旧Secret34例29.95秒、旧Go Secret/步骤RPC及真实Go/Python/HTTP三种桥接路径均通过race。首次Go桥接选择器未匹配，已纠正并确认实际运行三个子例，未把空测试计入通过。Ruff170、格式/diff、Go vet/build、wheel/sdist通过。协议比较确认21个其他消息、3枚举、8方法不变，原请求字段1–4不变。CI仅追加新的PG用例文件一次。日志.local/delivery/d09-secret-rpc。
 
 正式串行命令投递、能力协商、Worker、指标和公开整链仍待实现，D09保持进行中。
+
+## 串行命令格式与能力门控
+
+追加capability6及RunnerCommand.serial_plan字段6，独立SerialFormalPlan包含完整固定计划JSON和全文SHA；不以单步骤FormalPlan代替。Gateway同时要求dataset/stop/formal/published/serial能力、正式开关和发布/串行节点白名单；含Secret的任意步骤还需Secret能力及白名单，无Secret计划不依赖Secret能力。PG投递在项目/租约锁内重读计划、原发起者当前审批/角色与期限。ACK只标记收到命令，不领取许可、不产生回执。现有Go Runner不声明cap6，并显式拒绝包含新字段的命令，含旧新字段混用也拒绝。
+
+17个新增PG/mTLS模式均有通过记录：首轮夹具错表名导致失败；修正后14过、2因测试配置违反既有开关依赖而失败，调整为合法禁用配置后只重测这2例及新增无Secret例，3过7.76秒。旧发布与串行共存消费方1例通过。Go拒绝新命令及混合命令2子例race通过1.094秒。Ruff/格式、Go vet/build、wheel/sdist与diff通过。描述符移除新增消息/字段/枚举值后逐字节等同旧描述符，22旧消息/8方法保留，原枚举值不变。日志.local/delivery/d09-command。
+
+正式Worker和CLI能力声明尚未实现，本节不代表串行任务已执行。

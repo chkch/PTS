@@ -739,9 +739,25 @@ class PostgresLeaseStore(SerialProgressLedger):
 
     def next_published_snapshot_delivery(self, runner_id: str) -> StagedDatasetCommand | None:
         """Revalidate the next published command for an explicitly enabled node."""
+        return self._next_snapshot_delivery(runner_id, serial=False)
+
+    def next_serial_plan_delivery(self, runner_id: str) -> StagedSerialDatasetCommand | None:
+        """Revalidate a complete serial command for an explicitly capable node."""
+        return self._next_snapshot_delivery(runner_id, serial=True)
+
+    def _next_snapshot_delivery(
+        self, runner_id: str, *, serial: bool
+    ) -> StagedDatasetCommand | StagedSerialDatasetCommand | None:
         with self._connect() as conn:
             rows = self._pending_commands(
-                conn, runner_id, 1, True, False, formal=True, published=True
+                conn,
+                runner_id,
+                1,
+                True,
+                False,
+                formal=True,
+                published=None if serial else True,
+                serial=serial,
             )
             if not rows:
                 return None
@@ -760,7 +776,8 @@ class PostgresLeaseStore(SerialProgressLedger):
                 False,
                 formal=True,
                 command_id=candidate["event_id"],
-                published=True,
+                published=None if serial else True,
+                serial=serial,
             )
             if not rows or rows[0]["fencing_token"] != fence or rows[0]["project_id"] != project:
                 return None
@@ -775,7 +792,12 @@ class PostgresLeaseStore(SerialProgressLedger):
                     command.dataset_input.allocation,
                     command.dataset_input.read_policy,
                 )
-                if not isinstance(submission, PublishedDatasetExecutionAdmission):
+                if not isinstance(
+                    submission,
+                    SerialDatasetExecutionAdmission
+                    if serial
+                    else PublishedDatasetExecutionAdmission,
+                ):
                     raise LeaseError("EXECUTION_PLAN_INVALID")
             except ValueError:
                 raise LeaseError("EXECUTION_PLAN_INVALID") from None
@@ -785,7 +807,8 @@ class PostgresLeaseStore(SerialProgressLedger):
             now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
             if row["expires_at"] <= now:
                 return None
-            return StagedDatasetCommand(**command.model_dump(), submission=submission)
+            model = StagedSerialDatasetCommand if serial else StagedDatasetCommand
+            return model(**command.model_dump(), submission=submission)
 
     def recheck_staged_plan_command(
         self,

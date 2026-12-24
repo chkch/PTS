@@ -76,6 +76,7 @@ enum RunnerCapability {
   // Controlled delivery of fixed published snapshots. Requires FORMAL_PLAN_V1.
   RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1 = 4;
   RUNNER_CAPABILITY_RUNTIME_SECRETS_V1 = 5;
+  RUNNER_CAPABILITY_SERIAL_PLAN_V1 = 6;
 }
 
 message RuntimeSecretReference {
@@ -146,6 +147,13 @@ message RunnerCommand {
   OpenLease lease = 3;
   DatasetInput dataset_input = 4;
   FormalPlan formal_plan = 5;
+  SerialFormalPlan serial_plan = 6;
+}
+
+// Full canonical plan, including fixed dataset policy; never a single-step snapshot.
+message SerialFormalPlan {
+  string plan_sha256 = 1;
+  bytes plan_json = 2;
 }
 
 message FormalPlan {

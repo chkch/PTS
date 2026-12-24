@@ -65,3 +65,8 @@ Secret批处理24498b9已保存：Provider.bind仍callable，新增resolve_many�
 云工作区已恢复；HEAD24498b9，步级Secret RPC未提交。新用例通过记录：2预算unit、25 PG（授权/预算2与负向23）、Go新RPC除边界夹具误差外通过，修正该夹具后单例通过。相关Python103过3.42s，描述符21原消息/3枚举/8方法不变，仅请求追加step5，Ruff170与构建通过。下一步只跑共享消费方PG/Go并保存本切片，不重跑已过新用例。恢复自有PG后继续；CH不需要。
 
 Secret RPC收尾已验证：新PG25有通过记录、预算unit2、相关Python103/PG34均过，Go旧共享RPC与实际桥接3子例race过，vet/build过。协议仅请求追加step5，21其他消息/3枚举/8方法不变。新PG文件已加入CI一次。下一轮先保存起始检查点，再实现cap6/独立SerialFormalPlan投递；未接worker前不开放CLI能力，不同步半成品main。新PG容器IDd5256429f49c，自有label/端口同前。
+
+## 新轮起始：串行命令投递
+Secret RPC已保存67d6ac4；本轮只增加cap6、独立SerialFormalPlan及受门控Gateway投递和PG当前审批重检。Go现有客户端明确拒绝新串行字段，不声明cap6；worker后续实现。先测试新门控/撤权/格式，旧发布消费方只在共享选择器变化后抽测。
+
+串行命令切片验证完成：cap6/独立SerialFormalPlan(field6)/PG重检投递；含Secret额外门控，plain无Secret可投。旧Runner不声明cap6且拒绝新/混合字段。新PG17模式有通过记录（14+修正配置3），旧发布共存1过；Go2子例race过，proto22旧消息/8方法保留，vet/build/Ruff/打包过。夹具错误日志保留，不计失败作通过。下一轮固定run_id跨kind约束，再正式Worker/持久claim。

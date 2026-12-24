@@ -26,7 +26,11 @@ from pts_platform.leases import (
     RunnerRegistration,
 )
 from pts_platform.leases.models import Id
-from pts_platform.leases.plan import PublishedDatasetExecutionPlan, StagedDatasetCommand
+from pts_platform.leases.plan import (
+    PublishedDatasetExecutionPlan,
+    StagedDatasetCommand,
+    StagedSerialDatasetCommand,
+)
 from pts_platform.leases.serial_progress import SerialExecutionStep
 from pts_platform.project_membership import (
     MemberCatalogUnavailable,
@@ -353,6 +357,13 @@ class _Gateway(rpc.RunnerGatewayServicer):
                 and node in self._runtime_secret_nodes
                 and wire.RUNNER_CAPABILITY_RUNTIME_SECRETS_V1 in ready.capabilities
             )
+            serial_capable = (
+                published_capable
+                and dataset_capable
+                and stop_capable
+                and node in self._serial_step_nodes
+                and wire.RUNNER_CAPABILITY_SERIAL_PLAN_V1 in ready.capabilities
+            )
             done = Event()
             if not context.add_callback(done.set):
                 return
@@ -375,6 +386,16 @@ class _Gateway(rpc.RunnerGatewayServicer):
                                 or not runtime_secret_references(published.submission.plan.snapshot)
                             ):
                                 commands = (published,)
+                    if serial_capable and not commands:
+                        serial = self._store.next_serial_plan_delivery(node)
+                        if serial is not None and (
+                            secret_capable
+                            or not any(
+                                runtime_secret_references(step.snapshot)
+                                for step in serial.submission.plan.snapshot.payload.steps
+                            )
+                        ):
+                            commands = (serial,)
                     if not commands:
                         done.wait(CONTROL_POLL_SECONDS)
                         continue
@@ -401,8 +422,19 @@ class _Gateway(rpc.RunnerGatewayServicer):
                         )
                         if policy.seed is not None:
                             message.dataset_input.read_policy.seed = str(policy.seed)
-                    formal = isinstance(command, StagedDatasetCommand)
-                    if formal:
+                    formal = isinstance(command, (StagedDatasetCommand, StagedSerialDatasetCommand))
+                    if isinstance(command, StagedSerialDatasetCommand):
+                        submission = command.submission
+                        authorization = submission.plan.authorization(
+                            command.lease.key.project_id, submission.environment
+                        )
+                        message.serial_plan.CopyFrom(
+                            wire.SerialFormalPlan(
+                                plan_sha256=authorization.plan_sha256,
+                                plan_json=submission.plan.model_dump_json().encode(),
+                            )
+                        )
+                    elif formal:
                         submission = command.submission
                         authorization = submission.plan.authorization(
                             command.lease.key.project_id, submission.environment
