@@ -32,8 +32,10 @@ func TestSerialWorkerProcessLifetimeAndClaim(t *testing.T) {
 	if output, err := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-o", binary, "./cmd/lease-supervisor").CombinedOutput(); err != nil {
 		t.Fatalf("build supervisor: %v %s", err, output)
 	}
-	for _, mode := range []string{"success", "row-failure", "lost-ack", "secret", "cancel", "ttl"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, testMode := range []string{"success", "row-failure", "lost-ack", "secret", "cancel", "ttl", "run-success", "run-row-failure", "run-lost-ack", "run-secret", "run-cancel", "run-unknown-claim"} {
+		t.Run(testMode, func(t *testing.T) {
+			mode := strings.TrimPrefix(testMode, "run-")
+			throughRun := mode != testMode
 			var traffic, confirmed atomic.Int32
 			started := make(chan struct{})
 			var once sync.Once
@@ -73,7 +75,7 @@ func TestSerialWorkerProcessLifetimeAndClaim(t *testing.T) {
 			t.Setenv("PTS_RUNNER_DATASET_DSN", "private-data-dsn")
 			wrapper := filepath.Join(t.TempDir(), "private-python")
 			pythonLiteral, _ := json.Marshal(python)
-			script := "#!" + python + "\nimport os,sys\nassert 'PTS_POSTGRES_DSN' not in os.environ\nassert os.environ.get('PTS_RUNNER_DATASET_DSN')=='private-data-dsn'\nif sys.argv[1:]==['-I','-m','pts_platform.datasets.serial_input']:\n sys.stdin.read()\n sys.stdout.write('{\"rows\":[{\"row_index\":0,\"source_row_index\":0,\"data\":{}},{\"row_index\":1,\"source_row_index\":1,\"data\":{}}]}')\nelse:\n os.execv(" + string(pythonLiteral) + ",[" + string(pythonLiteral) + "]+sys.argv[1:])\n"
+			script := "#!" + python + "\nimport os,sys\nif 'PTS_TEST_RECEIPT_PYTHON' not in os.environ:\n assert 'PTS_POSTGRES_DSN' not in os.environ\n assert os.environ.get('PTS_RUNNER_DATASET_DSN')=='private-data-dsn'\nif sys.argv[1:]==['-I','-m','pts_platform.datasets.serial_input']:\n sys.stdin.read()\n sys.stdout.write('{\"rows\":[{\"row_index\":0,\"source_row_index\":0,\"data\":{}},{\"row_index\":1,\"source_row_index\":1,\"data\":{}}]}')\nelse:\n os.execv(" + string(pythonLiteral) + ",[" + string(pythonLiteral) + "]+sys.argv[1:])\n"
 			if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -134,6 +136,64 @@ func TestSerialWorkerProcessLifetimeAndClaim(t *testing.T) {
 					case <-ctx.Done():
 					}
 				}()
+			}
+			if throughRun {
+				spool := filepath.Join(t.TempDir(), "serial-spool.sqlite")
+				t.Setenv("PTS_RUNNER_METRICS_DB", spool)
+				if mode == "unknown-claim" {
+					if err := claimSerialCommand(ctx, local.Root(), command); err != nil {
+						t.Fatal(err)
+					}
+					err := local.runSerialPreparedPlan(ctx, command, preparer, map[string][]netip.AddrPort{origin: {endpoint}}, hooks)
+					if !errors.Is(err, ErrConflict) {
+						t.Fatalf("old claim accepted: %v", err)
+					}
+					if _, err := local.ConfirmLeaseStopped(ctx, uint64(command.GetLease().GetFencingToken())); !errors.Is(err, ErrNotFound) {
+						t.Fatalf("unknown claim invented stop evidence: %v", err)
+					}
+					if traffic.Load() != 0 {
+						t.Fatal("unknown claimed fence sent traffic")
+					}
+					return
+				}
+				if err := local.runSerialPreparedPlan(ctx, command, preparer, map[string][]netip.AddrPort{origin: {endpoint}}, hooks); err != nil {
+					t.Fatal(err)
+				}
+				status, err := local.Status(leaseRunID(uint64(command.GetLease().GetFencingToken())))
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantedState, wantedTraffic, incomplete := Completed, int32(4), false
+				if mode == "row-failure" {
+					wantedTraffic = 2
+				}
+				if mode == "lost-ack" {
+					wantedState, wantedTraffic, incomplete = Failed, 1, true
+				}
+				if mode == "cancel" {
+					wantedState, wantedTraffic, incomplete = Stopped, 1, true
+				}
+				if status.State != wantedState || traffic.Load() != wantedTraffic {
+					t.Fatalf("local lifecycle state=%s traffic=%d", status.State, traffic.Load())
+				}
+				proof, err := local.ConfirmLeaseStopped(context.Background(), uint64(command.GetLease().GetFencingToken()))
+				if err != nil || (proof.DatasetExhaustion == "stop_run") == incomplete {
+					t.Fatalf("wrong physical stop proof %+v %v", proof, err)
+				}
+				script := `import sqlite3,sys,json
+with sqlite3.connect(sys.argv[1]) as db:
+ rows=db.execute('SELECT payload FROM pending_batches').fetchall()
+ assert len(rows)==1
+ raw=rows[0][0]
+ assert b'private-pipe-secret' not in raw and b'snapshot' not in raw
+ data=json.loads(raw)
+ print(json.dumps(data['incomplete']))`
+				output, err := exec.Command(python, "-I", "-c", script, spool).Output()
+				var actualIncomplete bool
+				if err != nil || json.Unmarshal(output, &actualIncomplete) != nil || actualIncomplete != incomplete {
+					t.Fatalf("wrong metric completion %s %v", output, err)
+				}
+				return
 			}
 			state, result, samples, err := local.superviseSerialRows(ctx, command, preparer, map[string][]netip.AddrPort{origin: {endpoint}}, hooks)
 			switch mode {

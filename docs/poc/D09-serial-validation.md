@@ -165,3 +165,9 @@ lease-supervisor追加私有serial-worker模式，子进程先准备参数，再
 内部followCommands新增可选串行处理器；原调用与能力序列不变。显式串行处理器要求published前置开关，自动声明dataset/stop/formal/published/serial能力，可选Secret能力。新serial_plan只路由至该处理器，混合新旧格式拒绝，依旧用handleDatasetCommand建立租约期限；接入后台reconcile与接收协程，控制流消失会取消正在执行的串行处理器。尚未开放生产CLI或公开串行任务。
 
 真实mTLS新增5个路由子场景和1个前置配置组race通过1.151秒，涵盖ACK、Secret能力、混合格式/非法区间拒绝、断流取消及nil/重复处理器/缺前置开关拒绝；旧客户端默认拒绝新/混合格式两子例race通过1.081秒。Go vet/build/diff通过。日志.local/delivery/d09-routing。这里的处理器是测试回调，尚非完整PG/Worker/指标整链。
+
+## 本地运行状态与停止证据
+
+新增私有runSerialPreparedPlan，先成功领取全新claim再注册本地run，随后启动已领取Worker。旧/未知claim立即拒绝，不创造运行或停止确认。只有Supervisor/Worker退出并完成数值指标封装后才关闭run.done和更新terminal；全部事务确实结束才设置参数耗尽。普通失败行全部结束仍是引擎Completed，任务FAIL由PG失败回执决定；控制失败/取消不标耗尽，指标部分记录保持incomplete。拆出私有superviseClaimedSerialRows以免二次领取，启动前再次检查上下文。
+
+6个新增真实独立Worker/HTTP/SQLite生命周期子例race通过9.477秒：正常、失败行、丢ACK、Secret、取消、未知旧claim。测试检查实际请求数、durable metric完整性、停止确认与耗尽，未知claim无流量且ConfirmLeaseStopped明确ErrNotFound。参数读取和控制回调在本组仍为夹具，不称PG整链。拆分后的原硬TTL消费者再次通过。Go vet/build/diff通过。日志.local/delivery/d09-lifecycle。生产会话装配/能力探测/公开串行与结果仍待实现。

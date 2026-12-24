@@ -54,3 +54,8 @@ Cloud7dd6752eb0ec8191a95846c97b917a01，2CPU/8GiB，磁盘约218MiB。uv run --l
 35e6923已同步；仅接内部显式serial handler/cap6路由、后台reconcile和断流取消。旧调用能力不变，拒绝混合格式；生产CLI仍关闭，下一项持久claim后run生命周期/指标与结果整链。
 
 控制路由切片验证完成待保存：followCommands内部可选serial handler，原调用cap不变，要求published前置且自动dataset/stop/formal/published/serial，Secret可选；新格式明确dispatch，混合拒绝，后台reconcile/流断取消覆盖serial。新5子例+1配置组mTLS race1.151s、旧默认拒绝2子例1.081s，vet/build/diff过。下一项本地run生命周期，claim成功后才创建run，不能对未知旧claim生成Stopped证据；尚未生产CLI optin。
+
+## 本轮起始：本地运行生命周期
+路由455b992已保存。先拆claim与已领取worker启动，claim成功后才注册run，未知旧claim不产生stop证据；接指标后按真实进程退出更新terminal/exhaustion。此次不开放CLI，能力探测/合并published处理器随后独立切片。只测领取冲突/失效控制/完成与失败指标、stop证据。
+
+run生命周期完成待保存：serial_workload.go claim成功后才注册run→superviseClaimedSerialRows→sealSerialMetrics→真实退出后terminal/done；未知claim无本地run/stop证据，丢ACK/取消不耗尽，已知失败行全结束可引擎Completed但不是任务PASS。6新真实Worker/HTTP/SQLite场景race9.477s（参数/控制仍fixture）、旧硬TTL过，vet/build/diff过。下一轮Python+Supervisor profile自检，再组合published/serial会话处理器，仍不直接开放生产CLI。

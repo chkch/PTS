@@ -234,18 +234,30 @@ func serveSerialWorker(ctx context.Context, channel net.Conn, config serialWorke
 
 func (e *Executor) superviseSerialRows(ctx context.Context, command *runnerpb.RunnerCommand, preparer *PlanPreparer,
 	targets map[string][]netip.AddrPort, hooks serialExecutionHooks) (State, serialExecutionResult, []httpSample, error) {
+	if e == nil || e.supervisorPath == "" || preparer == nil || hooks.authorize == nil || hooks.confirm == nil || len(targets) == 0 {
+		return Failed, serialExecutionResult{}, nil, ErrInvalid
+	}
+	if err := claimSerialCommand(ctx, e.Root(), command); err != nil {
+		return Failed, serialExecutionResult{}, nil, err
+	}
+	return e.superviseClaimedSerialRows(ctx, command, preparer, targets, hooks)
+}
+
+// superviseClaimedSerialRows requires the caller to own a fresh persisted claim.
+func (e *Executor) superviseClaimedSerialRows(ctx context.Context, command *runnerpb.RunnerCommand, preparer *PlanPreparer,
+	targets map[string][]netip.AddrPort, hooks serialExecutionHooks) (State, serialExecutionResult, []httpSample, error) {
 	var result serialExecutionResult
 	if e == nil || e.supervisorPath == "" || preparer == nil || hooks.authorize == nil || hooks.confirm == nil || len(targets) == 0 {
 		return Failed, result, nil, ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return Failed, result, nil, err
 	}
 	payload, err := proto.Marshal(command)
 	if err != nil {
 		return Failed, result, nil, ErrInvalid
 	}
 	config := serialWorkerInput{payload, preparer.python, targets}
-	if err := claimSerialCommand(ctx, e.Root(), command); err != nil {
-		return Failed, result, nil, err
-	}
 	syscall.ForkLock.RLock()
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
 	if err == nil {
