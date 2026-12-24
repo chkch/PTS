@@ -159,3 +159,9 @@ lease-supervisor追加私有serial-worker模式，子进程先准备参数，再
 18个新增Python用例有通过记录（17例0.96秒，租约结束后封装1例0.50秒），包括真实SQLite幂等/数值守恒、失败跳步、缺口/错误summary拒绝。共享参数命令校验提取为无DB函数，旧16个参数输入消费方通过1.00秒。真实Go→隔离安装wheel→SQLite完整/失败行/部分三子例race通过3.161秒；首轮夹具沿用旧dataset_id/version被完整计划绑定正确拒绝，修正测试引用后仅复测该组。诊断代码已移除，未放宽生产校验。统一修正其他串行Go夹具的固定引用，IPC summary追加JSON标签后真实Worker正向消费方race通过2.767秒。Ruff/格式、Go vet/build、wheel/sdist、diff通过。日志.local/delivery/d09-metrics。
 
 生产控制会话/结果API/公开串行入口和完整PG/CH整链尚未接通，D09仍未完成。
+
+## 显式串行控制流路由
+
+内部followCommands新增可选串行处理器；原调用与能力序列不变。显式串行处理器要求published前置开关，自动声明dataset/stop/formal/published/serial能力，可选Secret能力。新serial_plan只路由至该处理器，混合新旧格式拒绝，依旧用handleDatasetCommand建立租约期限；接入后台reconcile与接收协程，控制流消失会取消正在执行的串行处理器。尚未开放生产CLI或公开串行任务。
+
+真实mTLS新增5个路由子场景和1个前置配置组race通过1.151秒，涵盖ACK、Secret能力、混合格式/非法区间拒绝、断流取消及nil/重复处理器/缺前置开关拒绝；旧客户端默认拒绝新/混合格式两子例race通过1.081秒。Go vet/build/diff通过。日志.local/delivery/d09-routing。这里的处理器是测试回调，尚非完整PG/Worker/指标整链。

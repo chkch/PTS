@@ -33,7 +33,7 @@ be8af79参数输入：serial_input私有CLI核对全文SHA/身份/期限/ref/pol
 bdf853a claim：每fence原子mkdir，身份仅version/command/fence/SHA/key，0600/0700，file→dir→root fsync。已存在/空/损坏/改身份都拒绝，部分失败保留，未知流量不重启。11项含子例race过。
 4b4a0a4 worker：lease-supervisor私有serial-worker，claim先行、独立组/硬TTL/lifeline、取消关闭socket，正常EOF等退出证明。初始2MiB/请求128KiB/回复4MiB JSON行，重复/未知字段拒绝；父RPC期限min lease，sample<=2000唯一slot，最后trusted Confirm complete+计数吻合才Completed。只传PTS_RUNNER_DATASET_DSN、剔其他PTS控制配置；普通系统env保留。6真实进程HTTP生命周期、Secret最大转义、父deadline及旧Supervisor消费方过。本组参数读取stub，不称PG整链。
 
-当前数值指标切片待保存：serial_metrics.py+runner/serial_metrics.go，v2 Recorder/Spool，workload=http-serial；失败跳步slot验证，完整须全部事务/summary失败与步骤数吻合，否则incomplete，未sent只dropped。最多2000样本/2MiB/120秒窗口，只数值与固定维度，不持久化plan/data/txn/body/headers/Secret。validated_serial_input无DB绑定函数供读取/指标共用，指标可在发流租约结束后封装。18新Python、旧输入16、真实Go/wheel/SQLite三子例、summary JSON标签后的Worker正向race过；Ruff/vet/build/wheel/diff过。首轮Go指标夹具固定ref错被正确拒绝，修正test、诊断代码已移除，不放宽校验。日志.local/delivery/d09-metrics。
+数值指标35e6923已保存：serial_metrics.py+runner/serial_metrics.go，v2 Recorder/Spool，workload=http-serial；失败跳步slot验证，完整须全部事务/summary失败与步骤数吻合，否则incomplete，未sent只dropped。最多2000样本/2MiB/120秒窗口，只数值与固定维度，不持久化plan/data/txn/body/headers/Secret。validated_serial_input无DB绑定函数供读取/指标共用，指标可在发流租约结束后封装。18新Python、旧输入16、真实Go/wheel/SQLite三子例、summary JSON标签后的Worker正向race过；Ruff/vet/build/wheel/diff过。首轮Go指标夹具固定ref错被正确拒绝，修正test、诊断代码已移除，不放宽校验。日志.local/delivery/d09-metrics。
 
 ## 下一轮任务
 
@@ -49,3 +49,8 @@ Cloud7dd6752eb0ec8191a95846c97b917a01，2CPU/8GiB，磁盘约218MiB。uv run --l
 自有PG17.12容器pts-d07-postgres，当前IDd5256429f49c...，label pts.task=delivery，512MiB/1CPU，127.0.0.1:55437。docker --host=unix:///var/run/docker.sock。PTS_TEST_POSTGRES_DSN=postgresql://pts_test:pts_test@127.0.0.1:55437/pts_test，每测试随机schema/appname、等本fixture会话drain再DROP。额度中断可能丢容器，恢复仅本任务环境。CH现未运行，旧PID29602已消失勿误杀；官方binary /workspace/scratch/clickhouse/clickhouse25.8.1.5101，config /workspace/scratch/clickhouse/runtime/config.xml，HTTP18123/TCP19000，DSN http://pts:pts_test@127.0.0.1:18123/default，需要时检查锁/状态再启动，不删status锁。原DockerCH vfs无空间，勿拉大镜像/全局prune。
 
 隔离wheel .local/d08-wheel/bin/python；uv pip install --python ... --no-deps --reinstall dist/pts_platform-0.1.0-py3-none-any.whl；Go桥接PTS_TEST_RECEIPT_PYTHON，PG CLI测试PTS_TEST_RUNTIME_PYTHON指此路径。外部DNS仅127.0.0.1.nip.io回环，Go单元lookup内部钩子固定127.0.0.1，不改hosts。复杂pytest -k用uv直接，make嵌套引号不稳；先Ruff再测试，失败仅复测受影响选择器；测试文件跨目录也需唯一本名。低影响文档只diff。工作期间每60秒内简短中文更新。
+
+## 本轮起始：控制流路由
+35e6923已同步；仅接内部显式serial handler/cap6路由、后台reconcile和断流取消。旧调用能力不变，拒绝混合格式；生产CLI仍关闭，下一项持久claim后run生命周期/指标与结果整链。
+
+控制路由切片验证完成待保存：followCommands内部可选serial handler，原调用cap不变，要求published前置且自动dataset/stop/formal/published/serial，Secret可选；新格式明确dispatch，混合拒绝，后台reconcile/流断取消覆盖serial。新5子例+1配置组mTLS race1.151s、旧默认拒绝2子例1.081s，vet/build/diff过。下一项本地run生命周期，claim成功后才创建run，不能对未知旧claim生成Stopped证据；尚未生产CLI optin。

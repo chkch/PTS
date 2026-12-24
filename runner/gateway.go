@@ -169,7 +169,15 @@ func (g *RunnerGateway) followCommands(
 	receiptTest *PublishedReceiptTestConfig,
 	publishedJobs bool,
 	runtimeSecrets bool,
+	serialHandlers ...func(context.Context, *runnerpb.RunnerCommand) error,
 ) error {
+	if len(serialHandlers) > 1 || (len(serialHandlers) == 1 && serialHandlers[0] == nil) {
+		return ErrInvalid
+	}
+	serialEnabled := len(serialHandlers) == 1
+	if serialEnabled && !publishedJobs {
+		return ErrInvalid
+	}
 	if err := g.Reconcile(ctx, local, registration); err != nil {
 		return err
 	}
@@ -181,23 +189,26 @@ func (g *RunnerGateway) followCommands(
 	}
 	ready := &runnerpb.RunnerEvent{Event: &runnerpb.RunnerEvent_Ready{Ready: &emptypb.Empty{}}}
 	ready.Capabilities = []runnerpb.RunnerCapability{runnerpb.RunnerCapability_RUNNER_CAPABILITY_STOP_REQUEST_V1}
-	if handle != nil {
+	if handle != nil || serialEnabled {
 		ready.Capabilities = append(ready.Capabilities, runnerpb.RunnerCapability_RUNNER_CAPABILITY_DATASET_INPUT_V1)
 	}
-	if handlePlan != nil || receiptTest != nil {
+	if handlePlan != nil || receiptTest != nil || serialEnabled {
 		ready.Capabilities = append(ready.Capabilities, runnerpb.RunnerCapability_RUNNER_CAPABILITY_FORMAL_PLAN_V1)
 	}
 	if receiptTest != nil || publishedJobs {
 		ready.Capabilities = append(ready.Capabilities, runnerpb.RunnerCapability_RUNNER_CAPABILITY_PUBLISHED_SNAPSHOT_V1)
 	}
-	if runtimeSecrets && publishedJobs && handlePlan != nil {
+	if runtimeSecrets && publishedJobs && (handlePlan != nil || serialEnabled) {
 		ready.Capabilities = append(ready.Capabilities, runnerpb.RunnerCapability_RUNNER_CAPABILITY_RUNTIME_SECRETS_V1)
+	}
+	if serialEnabled {
+		ready.Capabilities = append(ready.Capabilities, runnerpb.RunnerCapability_RUNNER_CAPABILITY_SERIAL_PLAN_V1)
 	}
 	if err := stream.Send(ready); err != nil {
 		return fmt.Errorf("open Runner control session: %w", err)
 	}
 
-	if handle != nil || handlePlan != nil {
+	if handle != nil || handlePlan != nil || serialEnabled {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -212,7 +223,7 @@ func (g *RunnerGateway) followCommands(
 	}
 
 	receive := stream.Recv
-	if handlePlan != nil {
+	if handlePlan != nil || serialEnabled {
 		// Keep reading while formal work is running so a lost stream
 		// cancels the active command even while its receipt is pending.
 		commands := make(chan *runnerpb.RunnerCommand)
@@ -256,9 +267,11 @@ func (g *RunnerGateway) followCommands(
 			return errors.New("invalid Runner command")
 		}
 		if command.GetSerialPlan() != nil {
-			return errors.New("serial command requires an advertised handler")
-		}
-		if command.GetFormalPlan() != nil {
+			if !serialEnabled || command.GetFormalPlan() != nil {
+				return errors.New("serial command requires an advertised handler")
+			}
+			err = handleDatasetCommand(session, command, serialHandlers[0])
+		} else if command.GetFormalPlan() != nil {
 			if receiptTest != nil {
 				err = handleDatasetCommand(session, command, func(ctx context.Context, command *runnerpb.RunnerCommand) error {
 					if err := receiptTest.validate(ctx, command); err != nil || handlePlan == nil {
