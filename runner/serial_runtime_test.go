@@ -32,7 +32,7 @@ refs=[]
 for name,query in (("login",[]),("orders",[{"name":"id","value":"fixed"}])):
  if mode=="data" and name=="login":query=[{"name":"account","value":"fixed"}]
  config={"base_url":origin}
- if mode=="secret":config["headers"]=[{"name":"Authorization","value":{"secret_id":"key","version":1}}]
+ if mode in ("secret","serial-secret"):config["headers"]=[{"name":"Authorization","value":{"secret_id":"key","version":1}}]
  draft=HttpRequestDraft.model_validate({"spec":{"project_id":"p1","request_id":name,"path":"/"+name,"query":query},"config":config})
  saved=assets.save("p1",name,1,draft)
  refs.append(assets.publish("p1",name,1,saved.content_sha256).model_dump(mode="json"))
@@ -45,7 +45,7 @@ store=HttpScenarioDraftVersionStore(SQLiteVersionRows(path,VersionTable.HTTP_SCE
 saved=store.save("p1","chain",1,SerialHttpScenarioDraft.model_validate({"mode":"serial","steps":steps}))
 snapshot=store.snapshot("p1","chain",1,saved.content_sha256)
 execution=snapshot
-if mode in ("full-plan","data","bearer"):execution=SerialDatasetExecutionPlan(snapshot=snapshot,dataset={"dataset_ref":{"project_id":"p1","dataset_id":"data","version":1,"content_sha256":"a"*64,"schema_sha256":"b"*64}})
+if mode in ("full-plan","data","bearer","serial-secret"):execution=SerialDatasetExecutionPlan(snapshot=snapshot,dataset={"dataset_ref":{"project_id":"p1","dataset_id":"data","version":1,"content_sha256":"a"*64,"schema_sha256":"b"*64}})
 private_input=execution.model_dump(mode="json")
 if mode=="data":private_input={"plan":private_input,"data":{"account":"private-row/a b","unused":"unmapped-private-row"}}
 print(json.dumps({"snapshot":private_input,"digest":checksum(execution.model_dump(mode="json")),"steps":[checksum(step.model_dump(mode="json")) for step in snapshot.payload.steps]}))

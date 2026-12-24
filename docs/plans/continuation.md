@@ -6,7 +6,7 @@
 
 ## 项目与Git
 
-/workspace/PTS；main=32754b40967338c76681b93558d4abbda27a73a9(D08)。当前delivery/d09-serial，最新已同步c175ccb58c73e17535f1769122989b587e896b03(run类型隔离)。本轮serial_input Python/Go桥接待保存；git实际状态优先。报告docs/poc/D09-serial-validation.md；总计划docs/plans/delivery-readiness.md。D01/02/03/05/06/07/08完成，D04部分失败，D09进行中，D10–24未交付，D25缺环境。不称完整产品交付。
+/workspace/PTS；main=32754b40967338c76681b93558d4abbda27a73a9(D08)。当前delivery/d09-serial，最新已同步c175ccb58c73e17535f1769122989b587e896b03(run类型隔离)。serial_input Python/Go桥接已保存be8af79；git实际状态优先。报告docs/poc/D09-serial-validation.md；总计划docs/plans/delivery-readiness.md。D01/02/03/05/06/07/08完成，D04部分失败，D09进行中，D10–24未交付，D25缺环境。不称完整产品交付。
 
 CLI push曾403，使用GitHub连接器create_tree→create_commit→update_ref expected_sha/force:false。stage后git diff --cached --name-only -z按UTF8生成tree_elements，base HEAD^{tree}；远端tree必须==git write-tree。大JSON存.local/delivery/<slice>/publish.json；functions.exec内部Promise.allSettled(exec_command)分9000字符读json.dumps片段，max_output_tokens16000，取output以双引号开头一行JSON.parse后拼接。JS length对emoji与Python不同，用Array.from(s).length对Pythonlen。连接器成功再fetch，git diff --cached --exit-code origin/branch，reset --soft。未创建PR，无附件。不要强推main或覆盖未知上游。
 
@@ -46,3 +46,8 @@ Cloud7dd6752eb0ec8191a95846c97b917a01，2CPU/8GiB，磁盘约450MiB。uv run --l
 自有PG17.12容器pts-d07-postgres，当前IDd5256429f49c...，label pts.task=delivery，512MiB/1CPU，127.0.0.1:55437。docker --host=unix:///var/run/docker.sock。PTS_TEST_POSTGRES_DSN=postgresql://pts_test:pts_test@127.0.0.1:55437/pts_test，每测试随机schema/appname、等本fixture会话drain再DROP。额度中断可能丢容器，恢复仅本任务环境。CH现未运行，旧PID29602已消失勿误杀；官方binary /workspace/scratch/clickhouse/clickhouse25.8.1.5101，config /workspace/scratch/clickhouse/runtime/config.xml，HTTP18123/TCP19000，DSN http://pts:pts_test@127.0.0.1:18123/default，需要时检查锁/状态再启动，不删status锁。原DockerCH vfs无空间，勿拉大镜像/全局prune。
 
 隔离wheel .local/d08-wheel/bin/python；uv pip install --python ... --no-deps --reinstall dist/pts_platform-0.1.0-py3-none-any.whl；Go桥接PTS_TEST_RECEIPT_PYTHON，PG CLI测试PTS_TEST_RUNTIME_PYTHON指此路径。外部DNS仅127.0.0.1.nip.io回环，Go单元lookup内部钩子固定127.0.0.1，不改hosts。复杂pytest -k用uv直接，make嵌套引号不稳；先Ruff再测试，失败仅复测受影响选择器；测试文件跨目录也需唯一本名。低影响文档只diff。工作期间每60秒内简短中文更新。
+
+## 新轮起始：有限执行循环
+准备切片be8af79已同步。只做私有循环：每行fresh Session、当前row/revision+step许可/Secret、真实HTTP数值样本、Confirm精确ACK后推进。控制错误/未知ACK终止，不重发；已知步骤失败进入下一行。尚不开放cap6或接Supervisor。增量只测正常/行失败/错ACK/丢ACK/撤权等核心及真实Python/HTTP。
+
+有限循环已验证待保存：runner/serial_execute.go私有executeSerialRows+hooks，仅接受已准备行；每行freshSession、精确身份、每dial许可、Secret重检，sample后Confirm精确推进再下步；控制错/未知ACK终止，普通HTTP/断言失败下一行。行缓冲区完成清除。14新真实HTTP/隔离Python子例race过（正常1+负向10+Secret/Bearer3），旧Secret/data2过，vet/build/diff过。下一轮独立serial-worker/IPC/Supervisor及持久claim，CLI暂不声明cap6。指标slot=(事务ordinal*步骤数)+step-1，失败有空slot，后续新指标封装不能套旧max20单HTTP覆盖规则。

@@ -129,3 +129,11 @@ Go新增私有PlanPreparer桥接，-I隔离解释器、租约期限内运行、�
 16个新增单元用例通过0.87秒，最终输出去除重复plan后重测2个直接消费方0.33秒。2个真实PG/隔离安装wheel CLI用例通过：SELECT参数表角色实测拒绝读控制租约表，仓库外cwd，非零起点2..5，顺序/随机实际值与物理行一致；最终wheel两例再次通过4.10秒。Go新输入/畸形帧/输出超限/进程失败与取消race组通过1.306秒，新增零位置null拒绝单例通过1.099秒。合并收集发现unit/integration文件同名，已重命名PG文件且18例统一收集通过，未把收集错误当测试通过。Ruff/格式、Go vet/build、wheel/sdist、diff通过；CI追加新PG文件一次。日志.local/delivery/d09-serial-input。
 
 这是私有数据准备，不是正式Supervisor/HTTP事务/指标或公开E2E交付。
+
+## 有限行/步骤执行循环
+
+新增私有executeSerialRows：每行启动全新SerialSession，实际请求绑定当前row_index/revision，临时TargetClient复用origin/IP/port校验后才领取单次许可，Secret按当前身份只读解析。只输出数值样本；收到Confirm后逐字段验证预期下一行/步骤/revision/失败事务数/complete，再开始后续请求。断言/请求已知失败结束本行并进入下一行；授权/Secret控制错误、未知ACK、错误进度或样本写入失败立即停止，不把控制撤权记为普通行失败，不重发HTTP。结束清除私有行数据缓冲区。PG完成仍不代表停流/PASS。
+
+14个新增真实Go/隔离Python/HTTP子场景race通过：正常1例2.003秒，步骤失败/丢ACK/5种错误进度/撤权/样本失败10例7.873秒，动态Bearer/逐步Secret/Secret撤权3例3.480秒。Mock计数确认不确定后仅原HTTP一次，无后续或重发；失败行后新行使用独立提取状态。旧Secret与data私有执行两子例扩大回归通过。Go vet/build及diff通过。日志.local/delivery/d09-execute。
+
+此循环的控制回调由测试实现，未接正式独立Supervisor、持久claim、指标落盘或公开API，不能算完整D09验收。
