@@ -1252,16 +1252,22 @@ class PostgresLeaseStore(SerialProgressLedger):
             ):
                 raise LeaseError("EXECUTION_PLAN_INVALID")
             resolved = self._resolve_execution_plan(conn, project, selection)
-            if isinstance(resolved, SerialDatasetExecutionAdmission) and (
-                request.dataset.rows > MAX_SERIAL_ROWS
-                or len(resolved.plan.model_dump_json().encode()) > MAX_SERIAL_PLAN_BYTES
-                or not {
-                    column
-                    for step in resolved.plan.snapshot.payload.steps
-                    for column in step.data_variables.values()
-                }.issubset({column.name for column in request.dataset.metadata.columns})
-            ):
-                raise LeaseError("EXECUTION_PLAN_INVALID")
+            if isinstance(resolved, SerialDatasetExecutionAdmission):
+                columns = {column.name: column.kind for column in request.dataset.metadata.columns}
+                steps = resolved.plan.snapshot.payload.steps
+                needed = {column for step in steps for column in step.data_variables.values()}
+                if (
+                    request.dataset.rows > MAX_SERIAL_ROWS
+                    or len(resolved.plan.model_dump_json().encode()) > MAX_SERIAL_PLAN_BYTES
+                    or not needed.issubset(columns)
+                    or any(
+                        step.runtime_bearer_parameter in step.data_variables
+                        and columns.get(step.data_variables[step.runtime_bearer_parameter])
+                        != "string"
+                        for step in steps
+                    )
+                ):
+                    raise LeaseError("EXECUTION_PLAN_INVALID")
             auth = resolved.plan.authorization(project, resolved.environment)
             binding_type = (
                 SerialExecutionPlanBinding

@@ -83,3 +83,11 @@ Go 增加有界 5 秒的新授权/完成客户端，检查位置、显式 false 
 24 个新增单元用例通过（19例1.11秒，列语法5例0.39秒）；公开场景保存/快照与实际PG列校验3例通过（3.62秒）；Go独立Python+真实HTTP的新增行值单例及旧纯快照/完整计划两例通过（父组4项2.90秒）。多个切片后扩大到旧事务、全文计划及离线SQLite/PG消费者73例全部通过（11.78秒）。Ruff165、格式/diff、wheel/sdist构建通过。
 
 这证明参数绑定核心和固定声明准入；正式Worker从分配行段读取并传入数据的链路仍待接入。动态Bearer、步级Secret、正式命令/能力、指标与完整E2E均未完成，不把本节当作完整参数任务交付。
+
+## 真实响应 / 参数 Bearer 绑定
+
+新增显式 `runtime_bearer_parameter`，值只能来自已声明 txn/data 参数，以有界 RFC token 校验后注入临时 Authorization，不进入 query/body 绑定。拒绝静态 Authorization、config.auth、签名器或离线 synthetic 混用；原 synthetic 仍仅离线。空选项不改变历史摘要。PG 预留要求用作 Bearer 的数据列类型为 string；事务数据的非法 token 在首步前拒绝，前序响应提取值在准备使用该值的步骤前校验。允许其他显式 Secret 头与动态 Bearer 共存。
+
+23 个新增单元用例有通过结果：首轮21过、1个夹具错误（旧敏感头规则先拒绝字面值）；改为合法 SecretRef 后该选择器2例通过，额外 Secret 共存1例通过。3个新增真实PG/公开保存例有通过结果：首轮2过，1个清理断言误写表名，修正夹具后该例通过。真实Go/Python/HTTP Bearer及原Secret消费方3项含父例通过（2.548秒），56个旧事务/数据/离线鉴权消费者通过（5.73秒）。CI 去重了三个已有PG文件并纳入新声明用例，避免同批重复执行。Ruff167/格式/diff、Go vet、wheel/sdist构建通过。日志 `.local/delivery/d09-bearer`。
+
+这验证运行时参数到请求头的核心链路，正式Worker、步级Secret、capability、指标与公开整链仍待完成，D09保持进行中。

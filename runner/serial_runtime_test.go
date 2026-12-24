@@ -40,11 +40,12 @@ steps=[{**refs[0],"extract":{"token":"$.token"}},
        {**refs[1],"variables":{"id":"${txn.token}"},"query_bindings":{"id":"id"},"body_assertion":{"path":"$.ok","equals":True}}]
 if mode=="expected404":steps[0]["expected_status"]=404
 if mode=="data":steps[0].update({"data_variables":{"account":"account"},"query_bindings":{"account":"account"}})
+if mode=="bearer":steps[1].update({"variables":{"auth":"${txn.token}"},"query_bindings":{},"runtime_bearer_parameter":"auth"})
 store=HttpScenarioDraftVersionStore(SQLiteVersionRows(path,VersionTable.HTTP_SCENARIO_DRAFT),assets)
 saved=store.save("p1","chain",1,SerialHttpScenarioDraft.model_validate({"mode":"serial","steps":steps}))
 snapshot=store.snapshot("p1","chain",1,saved.content_sha256)
 execution=snapshot
-if mode in ("full-plan","data"):execution=SerialDatasetExecutionPlan(snapshot=snapshot,dataset={"dataset_ref":{"project_id":"p1","dataset_id":"data","version":1,"content_sha256":"a"*64,"schema_sha256":"b"*64}})
+if mode in ("full-plan","data","bearer"):execution=SerialDatasetExecutionPlan(snapshot=snapshot,dataset={"dataset_ref":{"project_id":"p1","dataset_id":"data","version":1,"content_sha256":"a"*64,"schema_sha256":"b"*64}})
 private_input=execution.model_dump(mode="json")
 if mode=="data":private_input={"plan":private_input,"data":{"account":"private-row/a b","unused":"unmapped-private-row"}}
 print(json.dumps({"snapshot":private_input,"digest":checksum(execution.model_dump(mode="json")),"steps":[checksum(step.model_dump(mode="json")) for step in snapshot.payload.steps]}))
@@ -77,7 +78,7 @@ func serialTestFixture(t *testing.T, origin, mode string) (string, serialFixture
 }
 
 func TestSerialRuntimeRealResponsesAndFailures(t *testing.T) {
-	for _, mode := range []string{"success", "last-failure", "invalid-json", "oversized", "revoked", "timeout", "secret", "expected404", "unapproved-dns", "full-plan", "data"} {
+	for _, mode := range []string{"success", "last-failure", "invalid-json", "oversized", "revoked", "timeout", "secret", "expected404", "unapproved-dns", "full-plan", "data", "bearer"} {
 		t.Run(mode, func(t *testing.T) {
 			var traffic, authorized, resolved atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -105,9 +106,17 @@ func TestSerialRuntimeRealResponsesAndFailures(t *testing.T) {
 					case "expected404":
 						w.WriteHeader(404)
 					}
-					fmt.Fprint(w, `{"token":"private-runtime-text/a b","ignored":"private-unmapped-marker"}`)
+					if mode == "bearer" {
+						fmt.Fprint(w, `{"token":"private.runtime.token","ignored":"private-unmapped-marker"}`)
+					} else {
+						fmt.Fprint(w, `{"token":"private-runtime-text/a b","ignored":"private-unmapped-marker"}`)
+					}
 				} else {
-					if r.URL.Query().Get("id") != "private-runtime-text/a b" {
+					if mode == "bearer" {
+						if r.Header.Get("Authorization") != "Bearer private.runtime.token" || r.URL.Query().Get("id") != "fixed" {
+							t.Error("real response token was not confined to Authorization")
+						}
+					} else if r.URL.Query().Get("id") != "private-runtime-text/a b" {
 						t.Error("response variable missing from actual next request")
 					}
 					fmt.Fprintf(w, `{"ok":%t}`, mode != "last-failure")
@@ -124,7 +133,7 @@ func TestSerialRuntimeRealResponsesAndFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer session.close()
-			successful := mode == "data" || mode == "full-plan" || mode == "success" || mode == "secret" || mode == "expected404"
+			successful := mode == "bearer" || mode == "data" || mode == "full-plan" || mode == "success" || mode == "secret" || mode == "expected404"
 			for number := int32(1); number <= 2; number++ {
 				request, err := session.next()
 				if err != nil || request == nil {

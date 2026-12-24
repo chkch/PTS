@@ -20,6 +20,7 @@ from pts_platform.http_spec.scenarios import (
     SerialHttpScenarioSnapshot,
     SerialHttpStepResponse,
     prepare_serial_http_request,
+    serial_bearer_value,
     serial_response_variables,
 )
 from pts_platform.leases.plan import SerialDatasetExecutionPlan
@@ -101,6 +102,11 @@ class SerialTransaction:
             if any(type(copied[key]) not in (str, bool, int, float) for key in needed):
                 raise PreparationError("VARIABLE_TYPE")
             self._data = {key: copied[key] for key in needed}
+            for step in self._snapshot.payload.steps:
+                if step.runtime_bearer_parameter in step.data_variables:
+                    serial_bearer_value(
+                        self._data[step.data_variables[step.runtime_bearer_parameter]]
+                    )
         except (ValueError, TypeError, RecursionError) as error:
             if isinstance(error, PreparationError):
                 raise
@@ -157,6 +163,7 @@ class SerialTransaction:
                 parameters,
                 MappingProxyType(step.query_bindings),
                 MappingProxyType(step.body_bindings),
+                runtime_bearer_parameter=step.runtime_bearer_parameter,
             )
             request = prepare_serial_http_request(
                 prepared,

@@ -8,7 +8,7 @@
 
 25包滚动计划见delivery-readiness.md。D01/02/03/05/06/07/08完成；D07本地Bearer模式，D08有限发布HTTP单任务，不是完整产品。D04部分失败（1k明文三次过，1kTLS CONNECT_RATE失败，5k首过/重复失败，1k100msg/s过），不升10k，不做100k/24h/Mac M4认证。D09进行中，D10–24未实现，D25待环境。
 
-main=32754b40967338c76681b93558d4abbda27a73a9（完整D08）。当前delivery/d09-serial，已远端保存S01 ca5099c、S02a 1618f2a、S02b c46946f、S03a baf4c9e、S03b 0b3163ba5790247888677c3af29371f735936d38。本轮S03c完成待保存（actual HEAD优先），不要把半成品D09同步main。完整D09后一次快进main，减少重复全套CI。
+main=32754b40967338c76681b93558d4abbda27a73a9（完整D08）。当前delivery/d09-serial，已远端保存S01 ca5099c、S02a 1618f2a、S02b c46946f、S03a baf4c9e、S03b 0b3163ba5790247888677c3af29371f735936d38。后续切片见下文，actual HEAD优先，不要把半成品D09同步main。完整D09后一次快进main，减少重复全套CI。
 
 CLI push历史403。GitHub连接器create_tree/create_commit/update_ref可写：stage验证改动，git diff --cached --no-renames --name-status -z生成tree_elements（删sha:null、其他UTF8content），tree须等git write-tree。大JSON写.local/delivery/<slice>/publish.json，functions.exec内exec_command按9000字符JSON切片Promise.allSettled读回拼接，直接传connector。更新ref expected_sha/force:false，fetch核对index==origin/branch再reset --soft。最终main先fetch排除上游变化，不强推。无PR无需创建附件。
 
@@ -29,23 +29,23 @@ D09详见docs/poc/D09-serial-validation.md及b03规格：
 - S03a SerialDatasetExecutionPlan(kind=serial)/固定选择器/Admission，全文SHA覆盖dataset/ref/策略+固定场景；同项目unique，旧single模型拒绝新kind。SerialTransaction.from_plan重新验全文再算SHA，不接受任意hash覆盖。Go session支持fullplan.snapshot.payload.steps。13新Py、Go3含子例及旧29过。
 - S03b SerialDatasetExecutionAdmissionRequest只收固定scenario selector；PG project锁内同conn重建快照/验摘要，原资源/唯一行段/全文计划/Outbox原子预留，当前身份审批重检，精确重试验存储全文。_pending_commands(serial=False)默认隔离新kind，旧Authorize/Secret/所有列表不见新命令；list_staged_serial_commands仅内部检查。16新PG及18旧消费方过。
 
-## 本轮 S03c（完成待保存）
+## 已保存 S03c/d 与参数绑定
 
-新增0017_serial_execution_progress：serial_command_progress(command,progressJSON)，serial_step_receipts(command,row,step PK + command/revision唯一，identityJSON、connection_authorized、succeeded nullable、progress nullable)。暂存serial命令和初始progress同事务；旧S03b草稿从未执行，迁移安全补齐初始进度。旧serial_step_identities不变。
+S03c 629dbd0：0017进度/回执迁移，分配事务位置row_index（非随机物理索引）+step+revision精确身份、单连接permit、幂等完成；True须permit，False可首发前失败，失败转下事务；complete不等于停流/PASS。重建<=20*100历史验证损坏，锁project→lease→command→progress，期限/权限审批重检。profile20事务/100步/256KiB全文。新30PG+旧30消费方过。
+S03d c65cfb4：SerialStepIdentity新增optional row_index/revision，新ConfirmSerialStep必须显式succeeded（包括false），旧无位置走原身份不降级。Go5秒新客户端校验基本推进，22新PG/mTLS、强化16负向、Go9新/10旧过。原19消息/3枚举/7方法定义不变，Identity保留原3字段；加2消息1RPC。
+参数 a2f8690：data_variables参数名→ASCII列名，txn/data不重，query/body覆盖并集，空映射排除保历史SHA；PG固定schema校验列。Runtime.from_plan私有单行只保留必需标量，缺失/null/容器/非有限/64KiB预算首步前拒绝，txn+data合计64KiB、结束清空。初始{plan,data}帧2MiB但全文仍256KiB，原形状兼容。原始帧/响应/准备输出及时释放。24新unit+3PG、Go新增行值和旧3父子、扩大73旧Python过。
 
-新leases/serial_progress.py mixin由PostgresLeaseStore继承。SerialExecutionStep绑定全文SHA/row_index/step number/step SHA/revision，row_index是分配行段内事务位置（从start计），不等于随机读取策略下的源数据物理行号。每连接原子领一次permit，重复拒绝。完成True必须有permit；未发流失败False可直接结束事务。精确重复完成返回原progress，改outcome/revision冲突。成功推进一步，末步或失败推进下一事务，failed_transactions累计；complete不代表停流/任务PASS。
+## 当前 Bearer 切片（完成待保存）
 
-每次按至多20×100条回执重建状态，核对当前progress、所有历史回执/挂起许可，拒绝损坏，不从缺失状态假恢复成功。project→lease→command→progress锁，SQL/锁3s，提交前复核期限；授权写connection audit。全文和步骤SHA每上下文只算一次，避免回执重放反复序列化大计划。profile最多20事务/100步/256KiB全文。runtime.check_postgres新增真实表/字段探测。
+runtime_bearer_parameter:来自声明txn/data，仅RFC token string<=8192，不进query/body，临时authorization注入。拒绝synthetic/config.auth/signer/静态AuthorizationRef冲突。空None排除保SHA，显式None拒绝。数据token初始化校验，txn在使用前校验；PG要求数据credential列string。23新unit/3PG均有通过结果（首轮各1夹具错误，仅失败选择器修正重测），Go新bearer+原Secret含父3项过；旧兼容56过5.73s。Ruff167/format/diff、Go vet、wheel/sdist过。CI去重重复PG文件并加入Bearer测试。日志.local/delivery/d09-bearer。当前wheel/.local/d08-wheel均已含Bearer。保存摘要和分支后直接步级Secret，不重复已过范围。
 
-30新真实PG例全部通过：1主路径2.30s；21边界/并发/回滚13.99s；迁移/健康/预算/锁5例7.10s；字节预算/初始化回滚2例7.02s；非零起点1例1.74s。相关S03b预留+S01正向+健康30例12.95s通过。Ruff162/format/diff、wheel/sdist过，wheel新核心/迁移/runtime逐字节核验(.local/delivery/d09-s03c/wheel-proof.json)。原样本/Body/Secret没有入PG回执。RPC尚未接这些新方法，D09未完成。下一步保存S03c分支与摘要后直接S03d。
+## 下一任务及D09缺口
 
-## 下一步 S03d 及剩余缺口
-
-1. 传输：SerialStepIdentity加optional row_index/revision（保留原3字段）；新完整计划必须两者present，旧S01无此字段走旧身份。ConfirmSerialStep RPC带optional succeeded、返回SerialProgress；新SerialFormalPlan(plan SHA/fullplan JSON)和RunnerCommand独立字段，cap6默认不宣告。旧节点仍不投递。新AuthorizeSerial走authorize_serial_execution_step（单permit），Secret先用recheck_serial_execution_step（不领permit）。RPC保留固定错误/5s客户端期限/当前node whitelist。
-2. Secret：ResolveRuntimeSecrets加optional step identity，新fullplan必须当前精确位置/refs；Provider抽共用授权函数再bind_serial，以全文plan授权但仅允许当前step refs。旧single路径和默认拒绝保留。新step元数据占字节后重算16KiB SecretRequest preflight，勿沿用旧边界误超帧。
-3. 正式worker/参数：S02桥接还未置Supervisor/命令。每事务新状态，readonly PG验证固定数据/ref/read_policy，实际数据按策略读；还缺真实`${data.*}`或等价固定列绑定（现B03只txn前序变量），需要固定声明/列校验/逐行私有值，不可只把rows当重复次数就宣称参数交付。参数值不入命令/日志。row_index是事务位置，源reader随机物理index另验。
-4. 执行：每目标连接领精确permit后保留origin/IP/port校验，样本后幂等Confirm ACK才准备下一步。失败终止本事务转下一行；ACK不确定则只重试相同回执或终止，不能重发目标。单fence持久claim和Supervisor硬TTL阻止重启未知步骤重复。进度完成仍需可信停流。
-5. 指标/结果/公开E2E：仅数值样本，v2 spool/CH复用，按PG回执/真实CH完整性判事务与步。已知失败FAIL，缺停流/指标INCONCLUSIVE。公开HTTP和serial同run_id不能混kind意外共享stop scope，须在PG project锁内约束。最后公开API、真实独立进程E2E/恢复后批次回归/证据包，一次main同步，再D10继续。
+1. 步级Secret+批处理：Provider旧bind每ref重复成员/审批/文件读取，改保持callable兼容的resolve_many，一次授权/文件快照、请求集合必须boundrefs子集；新bind_serial用全文authorization但只当前step refs。Gateway ResolveRuntimeSecretsRequest加optional step，fullserial须精确位置/revision，通过recheck_serial_execution_step只读重检（不领permit）。新路径同时需runtime_secret_nodes/serial_step_nodes；旧路径默认隔离serial。16KiB请求预算加入step元数据重算，64refs/128headers/8192值保持。测当前/错误位置/错步refs/撤权/原路径，批次只读一次。
+2. 新SerialFormalPlan/RunnerCommand字段和cap6，旧节点不投递；本机Python能力检查后新CLI optin。Supervisor持久fence claim，硬TTL/未知流量不恢复重发。
+3. 正式worker读取readonlyPG固定dataset/ref/read_policy的分配行段→每行新私有事务，不将rows当重复次数；row_index=start+ordinal，随机源物理索引另验。Secret先只读重检；每真实dial在origin/IP/port校验后单次permit；样本+断言后幂等Confirm ACK才下一步，不确定ACK仅重试相同回执或终止，绝不重发HTTP。失败转下一行，撤权终止。
+4. 指标只数值，不留data/txn/body/headers。v2 spool/CH复用，结果联合PG完成/可信stop/CH完整性；已知失败FAIL，缺stop/metrics INCONCLUSIVE。不同kind同run_id在project锁下拒绝以免共享停止作用域。
+5. 公开serial API、真实独立进程E2E/离线补传/批次回归/证据包；完成D09一次同步main、观察CI，然后D10继续。现在未接正式Worker或公开整链，不能称完整D09完成。
 
 ## 环境 / 运行命令
 
@@ -57,12 +57,3 @@ D09详见docs/poc/D09-serial-validation.md及b03规格：
 
 测试注意：fixture随机application_name，等自有会话drain再DROP避免handler尾部DDL死锁；初次等注册查SQL，不能用要求已注册的reconcile_runner。缺真实PG在fixture中skip。Ruff format先、check过再pytest；失败只复测影响选择器。make TESTS嵌套-k引号不安全，复杂选择直接uv run pytest。没有新证据/改动不重复全量/密度/长稳/浏览器。授权内测试仅自建回环，不向真实用户目标压测。
 
-最新S03c已保存629dbd0e7f4912b0f4426479f9daa75500392d4f，当前S03d步骤RPC完成待保存。proto.SerialStepIdentity加optional row_index/revision（原3字段不变），新ConfirmSerialStep RPC+SerialProgress/ConfirmRequest2消息，原19消息完整/3枚举/7旧方法不变。Gateway只有HasField双presence时调用新单permit，旧无字段走S01不降级，完成确认必有succeeded（false也显式）。Go新增AuthorizeSerialExecutionStep/ConfirmSerialExecutionStep，5s/bounds/revision与基础推进形状检查，无目标重试。22新PG/mTLS通过（2+20），加强16个Confirm负向再过；旧RPC3、Go新9含子例/旧10含子例过。Ruff163/build/diff过；日志.local/delivery/d09-s03d，compat.json。未加入cap6/SerialFormalPlan/投递/Worker，勿宣称已运行完整任务。保存切片和摘要后继续，不重复已过scope。
-
-后续参数/鉴权必须落地：当前B03变量只txn前序，data文件在计划里但尚未绑定到真正请求。可加固定data_variables{参数名:列名}独立声明（旧variables仍只txn），exclude_if empty保历史摘要，txn/data参数不得重名，query/body绑定覆盖二者；PG用固定dataset metadata验列名，Runtime每事务私有data值、总64KiB、标量/无递归解释，不入命令/日志，关闭清空。真实Bearer链不能删synthetic_bearer门槛，应另建明确runtime_bearer_parameter绑定，值只来自已声明参数，必须string/RFC安全/8192字节、无静态Authorization/auth冲突，在临时Request注入且repr隐藏；原synthetic仍仅离线。完整plan SHA包含新声明，每步相同目标/审批重检。接入前仍不称D09完成。
-
-S03d已保存c65cfb4f00854f53a264a005b17c71982be251ea。当前“固定数据绑定核心”完成待保存：scenarios.StepOptions新增data_variables{参数名:ASCII列名<=128}，exclude_if empty保历史SHA，与txn名不能重，query/body绑定覆盖并集，保存/快照两个include白名单都已补。prepare_next_serial_step可选data_values仅离线映射；Runtime.from_plan(data_values=...)私有单行输入，复制并仅保留所需列，缺失/null/容器/非有限值/超预算首步前拒绝，Data+Txn合计64KiB，完成/失败/close清空。main协议新增{plan:全文计划,data:行值}形状，原全文/旧snapshot形状兼容；原始输入帧、输出request、response/base64帧及时释放。initial wire cap2MiB允许JSON转义，canonical plan256KiB/data64KiB独立检查。Go bridge支持wrapper并保持SHA/steps计数验证。
-
-PG reserve在既有全文/20行/256KiB检查里新增neededCols subset request.dataset.metadata.columns，公开场景声明保存/快照保留，但旧公开/runs仍拒serial。新unit24（19+5）/PG3都过，Go新data真实请求1+原success/fullplan2（含父4项）过；旧Runtime26+plan13+离线34共73过11.78s。Ruff165/build/diff过。日志.local/delivery/d09-data；新测试test_serial_data_variables.py、test_serial_data_columns.py。正式Worker还没有从实际分配行段取数进请求，不称整链。下一项独立runtime_bearer_parameter安全动态鉴权（勿删synthetic门槛），然后步级Secret/cap6/Worker/指标/公开E2E。
-
-环境：.local/d08-wheel已装data改动初版（最新列名语法收紧之后最终wheel未重装；需要时reinstall当前dist）。PG自有容器仍在；CH仍未恢复。main32754b4不变，D09交付分支继续分切片保存，完成D09后一次main同步。勿重跑本轮已过27新Py/73批次，无新增问题只测后续增量。

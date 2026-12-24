@@ -67,6 +67,23 @@ TransactionReference = Annotated[StrictStr, Field(pattern=rf"^\$\{{txn\.{_VARIAB
 _TXN_PREFIX = "${txn."
 _OBJECT_SELECTOR = re.compile(rf"\$\.(?:{_VARIABLE_NAME}\.)*{_VARIABLE_NAME}")
 _SYNTHETIC_BEARER = "p05-offline-fixture-only"
+_RUNTIME_BEARER = re.compile(r"[A-Za-z0-9._~+/\-]+=*")
+
+
+def serial_bearer_value(value: object) -> str:
+    if type(value) is not str or len(value) > 8192 or _RUNTIME_BEARER.fullmatch(value) is None:
+        raise PreparationError("SERIAL_BEARER_INVALID")
+    return value
+
+
+def _check_runtime_bearer_target(payload: PublishedHttpRequest) -> None:
+    config = payload.config
+    if (
+        config.auth is not None
+        or config.signer_ref is not None
+        or any(header.name == "authorization" for header in config.headers)
+    ):
+        raise PreparationError("SERIAL_BEARER_CONFLICT")
 
 
 def _check_synthetic_bearer_target(payload: PublishedHttpRequest) -> None:
@@ -145,6 +162,9 @@ class SerialHttpScenarioStepOptions(Contract):
     synthetic_bearer_parameter: VariableName | None = Field(
         default=None, validate_default=False, exclude_if=lambda parameter: parameter is None
     )
+    runtime_bearer_parameter: VariableName | None = Field(
+        default=None, validate_default=False, exclude_if=lambda parameter: parameter is None
+    )
 
     expected_status: OptionalExpectedHttpStatus = Field(
         default=None, validate_default=False, exclude_if=lambda status: status is None
@@ -171,11 +191,27 @@ class SerialHttpScenarioStepOptions(Contract):
             raise ValueError("synthetic bearer parameter must be a variable name")
         return parameter
 
+    @field_validator("runtime_bearer_parameter", mode="before", json_schema_input_type=VariableName)
+    @classmethod
+    def check_runtime_bearer_parameter(cls, parameter: object) -> object:
+        if parameter is None:
+            raise ValueError("runtime bearer parameter must be a variable name")
+        return parameter
+
     @model_validator(mode="after")
     def check_bindings(self) -> Self:
         if self.variables.keys() & self.data_variables.keys():
             raise PreparationError("SERIAL_DATA_BINDINGS_INVALID")
-        if self.synthetic_bearer_parameter is not None:
+        if self.runtime_bearer_parameter is not None:
+            parameters = self.variables | self.data_variables
+            if (
+                self.synthetic_bearer_parameter is not None
+                or self.runtime_bearer_parameter not in parameters
+            ):
+                raise PreparationError("SERIAL_BEARER_INVALID")
+            del parameters[self.runtime_bearer_parameter]
+            _check_bindings(self.query_bindings, self.body_bindings, parameters)
+        elif self.synthetic_bearer_parameter is not None:
             if (
                 self.variables.keys() != {self.synthetic_bearer_parameter}
                 or self.data_variables
@@ -193,6 +229,8 @@ class SerialHttpScenarioStepOptions(Contract):
         spec = payload.spec
         if self.synthetic_bearer_parameter is not None:
             _check_synthetic_bearer_target(payload)
+        if self.runtime_bearer_parameter is not None:
+            _check_runtime_bearer_target(payload)
         if self.query_bindings:
             check_query_binding_targets(spec, self.query_bindings.values())
         if self.body_bindings:
@@ -319,6 +357,7 @@ class PreparedSerialHttpStep:
     query_bindings: Mapping[str, str] = field(default_factory=dict)
     body_bindings: Mapping[str, str] = field(default_factory=dict)
     synthetic_bearer: bool = False
+    runtime_bearer_parameter: str | None = None
 
 
 def prepare_serial_http_request(
@@ -329,7 +368,13 @@ def prepare_serial_http_request(
 ) -> RuntimeRequest:
     """Map synthetic step parameters to fixed request fields for offline preparation."""
     if step.synthetic_bearer:
-        if step.parameters or step.query_bindings or step.body_bindings or query_bindings:
+        if (
+            step.parameters
+            or step.query_bindings
+            or step.body_bindings
+            or query_bindings
+            or step.runtime_bearer_parameter is not None
+        ):
             raise PreparationError("SERIAL_SYNTHETIC_BEARER_INVALID")
         _check_synthetic_bearer_target(step.snapshot.payload)
         request = prepare_request(step.snapshot, {})
@@ -343,21 +388,36 @@ def prepare_serial_http_request(
         and query_bindings != step.query_bindings
     ):
         raise PreparationError("SERIAL_QUERY_BINDINGS_INVALID")
+    parameters = step.parameters.copy()
+    bearer = None
+    if step.runtime_bearer_parameter is not None:
+        _check_runtime_bearer_target(step.snapshot.payload)
+        try:
+            bearer = serial_bearer_value(parameters.pop(step.runtime_bearer_parameter))
+        except KeyError:
+            raise PreparationError("SERIAL_VARIABLE_MISSING") from None
     bindings = step.query_bindings or query_bindings or {}
-    _check_bindings(bindings, step.body_bindings, step.parameters)
-    query_values = {name: step.parameters[parameter] for parameter, name in bindings.items()}
+    _check_bindings(bindings, step.body_bindings, parameters)
+    query_values = {name: parameters[parameter] for parameter, name in bindings.items()}
     if not step.body_bindings:
-        return prepare_request(
+        request = prepare_request(
             step.snapshot, {}, query_values=query_values, secret_resolver=secret_resolver
         )
-    parameter, name = next(iter(step.body_bindings.items()))
-    return prepare_request(
-        step.snapshot,
-        {},
-        query_values=query_values,
-        body_binding=(name, step.parameters[parameter]),
-        secret_resolver=secret_resolver,
-    )
+    else:
+        parameter, name = next(iter(step.body_bindings.items()))
+        request = prepare_request(
+            step.snapshot,
+            {},
+            query_values=query_values,
+            body_binding=(name, parameters[parameter]),
+            secret_resolver=secret_resolver,
+        )
+    if bearer is not None:
+        request = replace(
+            request,
+            headers=tuple(sorted((*request.headers, ("authorization", "Bearer " + bearer)))),
+        )
+    return request
 
 
 def _object_path_value(value: JsonValue, selector: str) -> JsonValue:
@@ -449,6 +509,7 @@ def prepare_next_serial_step(
         MappingProxyType(next_step.query_bindings.copy()),
         MappingProxyType(next_step.body_bindings.copy()),
         synthetic_bearer=bearer_parameter is not None,
+        runtime_bearer_parameter=next_step.runtime_bearer_parameter,
     )
 
 
@@ -459,7 +520,12 @@ def validate_serial_http_scenario(
     resolved = []
     for step in draft.steps:
         key = (project_id, step.request_id, step.version, step.content_sha256)
-        if step.query_bindings or step.body_bindings or step.synthetic_bearer_parameter is not None:
+        if (
+            step.query_bindings
+            or step.body_bindings
+            or step.synthetic_bearer_parameter is not None
+            or step.runtime_bearer_parameter is not None
+        ):
             snapshot = assets.snapshot_published(*key)
             try:
                 step.check_binding_targets(snapshot.payload)
@@ -480,6 +546,7 @@ def validate_serial_http_scenario(
                         "query_bindings",
                         "body_bindings",
                         "synthetic_bearer_parameter",
+                        "runtime_bearer_parameter",
                         "expected_status",
                         "body_assertion",
                     }
@@ -546,6 +613,7 @@ class HttpScenarioDraftVersionStore:
                         "query_bindings",
                         "body_bindings",
                         "synthetic_bearer_parameter",
+                        "runtime_bearer_parameter",
                         "expected_status",
                         "body_assertion",
                     }
