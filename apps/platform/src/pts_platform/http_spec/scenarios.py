@@ -48,6 +48,7 @@ from .models import (
 from .runtime import (
     PreparationError,
     RuntimeRequest,
+    SecretResolver,
     check_body_binding_target,
     check_query_binding_targets,
     prepare_request,
@@ -312,7 +313,10 @@ class PreparedSerialHttpStep:
 
 
 def prepare_serial_http_request(
-    step: PreparedSerialHttpStep, *, query_bindings: Mapping[str, str] | None = None
+    step: PreparedSerialHttpStep,
+    *,
+    query_bindings: Mapping[str, str] | None = None,
+    secret_resolver: SecretResolver | None = None,
 ) -> RuntimeRequest:
     """Map synthetic step parameters to fixed request fields for offline preparation."""
     if step.synthetic_bearer:
@@ -334,13 +338,16 @@ def prepare_serial_http_request(
     _check_bindings(bindings, step.body_bindings, step.parameters)
     query_values = {name: step.parameters[parameter] for parameter, name in bindings.items()}
     if not step.body_bindings:
-        return prepare_request(step.snapshot, {}, query_values=query_values)
+        return prepare_request(
+            step.snapshot, {}, query_values=query_values, secret_resolver=secret_resolver
+        )
     parameter, name = next(iter(step.body_bindings.items()))
     return prepare_request(
         step.snapshot,
         {},
         query_values=query_values,
         body_binding=(name, step.parameters[parameter]),
+        secret_resolver=secret_resolver,
     )
 
 
@@ -361,6 +368,35 @@ def _extract_value(value: JsonValue, selector: str) -> JsonValue:
     return value
 
 
+def serial_response_variables(
+    step: SerialHttpScenarioSnapshotStep, response: SerialHttpStepResponse
+) -> dict[str, JsonValue]:
+    """Validate assertions before extracting values; never retain the response."""
+    extracted: dict[str, JsonValue] = {}
+    if not response.succeeded or (
+        step.expected_status is not None
+        and (type(response.status_code) is not int or response.status_code != step.expected_status)
+    ):
+        # The snapshot contract permits only stop_transaction.
+        raise PreparationError("SERIAL_STEP_FAILED")
+    assertion = step.body_assertion
+    if assertion is not None or step.extract:
+        try:
+            body = strict_json((response.body or b"").decode("utf-8"))
+        except (ValueError, RecursionError):
+            if assertion is not None:
+                raise PreparationError("SERIAL_STEP_FAILED") from None
+            raise PreparationError("SERIAL_EXTRACT_BODY_INVALID") from None
+        if assertion is not None:
+            actual = _object_path_value(body, assertion.path)
+            if type(actual) is not type(assertion.equals) or actual != assertion.equals:
+                raise PreparationError("SERIAL_STEP_FAILED")
+        for name, selector in step.extract.items():
+            extracted[name] = _extract_value(body, selector)
+
+    return extracted
+
+
 def prepare_next_serial_step(
     snapshot: SerialHttpScenarioSnapshot, responses: tuple[SerialHttpStepResponse, ...]
 ) -> PreparedSerialHttpStep | None:
@@ -372,29 +408,7 @@ def prepare_next_serial_step(
 
     transaction: dict[str, JsonValue] = {}
     for step, response in zip(steps[:completed], responses, strict=True):
-        if not response.succeeded or (
-            step.expected_status is not None
-            and (
-                type(response.status_code) is not int
-                or response.status_code != step.expected_status
-            )
-        ):
-            # The snapshot contract permits only stop_transaction.
-            raise PreparationError("SERIAL_STEP_FAILED")
-        assertion = step.body_assertion
-        if assertion is not None or step.extract:
-            try:
-                body = strict_json((response.body or b"").decode("utf-8"))
-            except (ValueError, RecursionError):
-                if assertion is not None:
-                    raise PreparationError("SERIAL_STEP_FAILED") from None
-                raise PreparationError("SERIAL_EXTRACT_BODY_INVALID") from None
-            if assertion is not None:
-                actual = _object_path_value(body, assertion.path)
-                if type(actual) is not type(assertion.equals) or actual != assertion.equals:
-                    raise PreparationError("SERIAL_STEP_FAILED")
-            for name, selector in step.extract.items():
-                transaction[name] = _extract_value(body, selector)
+        transaction.update(serial_response_variables(step, response))
 
     if completed == len(steps):
         return None
