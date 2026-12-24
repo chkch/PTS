@@ -171,3 +171,9 @@ lease-supervisor追加私有serial-worker模式，子进程先准备参数，再
 新增私有runSerialPreparedPlan，先成功领取全新claim再注册本地run，随后启动已领取Worker。旧/未知claim立即拒绝，不创造运行或停止确认。只有Supervisor/Worker退出并完成数值指标封装后才关闭run.done和更新terminal；全部事务确实结束才设置参数耗尽。普通失败行全部结束仍是引擎Completed，任务FAIL由PG失败回执决定；控制失败/取消不标耗尽，指标部分记录保持incomplete。拆出私有superviseClaimedSerialRows以免二次领取，启动前再次检查上下文。
 
 6个新增真实独立Worker/HTTP/SQLite生命周期子例race通过9.477秒：正常、失败行、丢ACK、Secret、取消、未知旧claim。测试检查实际请求数、durable metric完整性、停止确认与耗尽，未知claim无流量且ConfirmLeaseStopped明确ErrNotFound。参数读取和控制回调在本组仍为夹具，不称PG整链。拆分后的原硬TTL消费者再次通过。Go vet/build/diff通过。日志.local/delivery/d09-lifecycle。生产会话装配/能力探测/公开串行与结果仍待实现。
+
+## 配对运行协议探测
+
+Python参数模块追加无数据访问的--runtime-profile，Supervisor追加serial-runtime-profile，统一标记pts-serial-runtime-v1。Go在3秒共享期限内分别检查配对组件，stdout最多1024字节，超限kill/reap、stderr丢弃；过旧、不匹配或取消拒绝。探测不领取fence、不读取参数连接。下一切片组合会话必须先调用该检查，当前生产CLI仍不声明cap6。
+
+Python无PG访问探测1例通过0.37秒；真实安装wheel与新构建Supervisor的匹配、旧Python、旧Supervisor、输出超限、取消5子例race通过2.923秒，执行目录无claim。Ruff/格式、Go vet/build、wheel/sdist/diff通过。日志.local/delivery/d09-profile。

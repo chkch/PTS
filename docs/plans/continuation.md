@@ -59,3 +59,8 @@ Cloud7dd6752eb0ec8191a95846c97b917a01，2CPU/8GiB，磁盘约218MiB。uv run --l
 路由455b992已保存。先拆claim与已领取worker启动，claim成功后才注册run，未知旧claim不产生stop证据；接指标后按真实进程退出更新terminal/exhaustion。此次不开放CLI，能力探测/合并published处理器随后独立切片。只测领取冲突/失效控制/完成与失败指标、stop证据。
 
 run生命周期完成待保存：serial_workload.go claim成功后才注册run→superviseClaimedSerialRows→sealSerialMetrics→真实退出后terminal/done；未知claim无本地run/stop证据，丢ACK/取消不耗尽，已知失败行全结束可引擎Completed但不是任务PASS。6新真实Worker/HTTP/SQLite场景race9.477s（参数/控制仍fixture）、旧硬TTL过，vet/build/diff过。下一轮Python+Supervisor profile自检，再组合published/serial会话处理器，仍不直接开放生产CLI。
+
+## 本轮起始：运行协议自检
+run生命周期ff31916已保存。增加Python安装包与Supervisor profile token预检，有限输出/期限内完成，无PG/目标访问；匹配才允许下一切片组合会话cap6。生产CLI仍关闭。只测匹配/过旧/异常输出/取消。
+
+配对profile完成待保存：Python serial_input --runtime-profile、Supervisor serial-runtime-profile输出pts-serial-runtime-v1；checkSerialRuntime共享3秒/有限1024stdout/kill-reap/拒绝旧组件或取消，不开PG/claim。Python1过0.37s，Go实际安装wheel+Supervisor5子例race2.923s，Ruff/vet/build/wheel/diff过。下一项私有followSerialPreparedPlans组合旧published处理器与serial run，先profile后cap6，不开放CLI；真实mTLS+独立worker+HTTP+spool+stop组合测试。

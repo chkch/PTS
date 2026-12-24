@@ -15,6 +15,8 @@ from .native_plan import MAX_ROWS
 from .native_prepare import allocated_input
 from .storage import DatasetStore, PostgresDatasetVersionStore
 
+RUNTIME_PROFILE = "pts-serial-runtime-v1"
+
 MAX_INPUT_BYTES = 2 * 1024 * 1024
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 
@@ -71,6 +73,9 @@ def prepare_serial_input(command: RunnerCommand, store: DatasetStore) -> bytes:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--runtime-profile"]:
+        print(RUNTIME_PROFILE)
+        return
     if len(sys.argv) != 1:
         raise ValueError("unsupported serial input arguments")
     encoded = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
