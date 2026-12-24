@@ -151,3 +151,11 @@ lease-supervisor追加私有serial-worker模式，子进程先准备参数，再
 启动前先claim，复用Supervisor硬TTL/lifeline/进程组清理；控制取消关闭私有socket并停组，重领同fence拒绝。正常EOF等待Supervisor退出确认，避免关闭lifeline抢先把已完成工作误判停止。Worker只继承PTS_RUNNER_DATASET_DSN，其他PTS控制配置剔除；普通系统环境保留。尚未接正式Runner会话/指标/公开API。
 
 6种真实独立Supervisor/GoWorker/隔离Python/HTTP生命周期场景均有race通过记录：正常、行失败继续、未知ACK、Secret、取消和TTL；正常最终2.983秒，其他5例6.576秒，父期限裁剪后TTL复测3.049秒。参数读取在这些生命周期用例中被夹具替换，不能称PG整链；PG只读实际行读取见上节。最坏Secret编码帧及非法IPC用例1.501秒，父期限单例1.019秒；旧Supervisor正常/失败/硬TTL消费方2.949秒。首次编译夹具误用Python Timestamp方法，改用Go timestamppb.New后实际执行通过。一次选择器只匹配IPC例，已按正确子例选择器运行全部生命周期，未把空范围算通过。Go vet/build/diff通过。日志.local/delivery/d09-worker。
+
+## 串行数值指标封装
+
+新增私有serial_metrics与Go调用，复用v2 Recorder/RunnerSpool，workload_id=http-serial；按事务ordinal×步骤数的slot校验连续尝试，普通失败后只允许下一事务，拒绝缺步/重复/失败后继续本行。完整标记需全部事务结束且summary事务数/失败数/步骤数逐项吻合；失败事务可完整结束但不等于PASS。未完整则mark_incomplete，未发出的失败只计dropped，不虚构sent/完成/耗时。样本最多2000、封装2MiB、时间窗口120秒，持久载荷只含数值/既有维度，不含全文计划、运行时行/响应/鉴权。交通租约结束后允许有界本地封装，不延长发流期限。
+
+18个新增Python用例有通过记录（17例0.96秒，租约结束后封装1例0.50秒），包括真实SQLite幂等/数值守恒、失败跳步、缺口/错误summary拒绝。共享参数命令校验提取为无DB函数，旧16个参数输入消费方通过1.00秒。真实Go→隔离安装wheel→SQLite完整/失败行/部分三子例race通过3.161秒；首轮夹具沿用旧dataset_id/version被完整计划绑定正确拒绝，修正测试引用后仅复测该组。诊断代码已移除，未放宽生产校验。统一修正其他串行Go夹具的固定引用，IPC summary追加JSON标签后真实Worker正向消费方race通过2.767秒。Ruff/格式、Go vet/build、wheel/sdist、diff通过。日志.local/delivery/d09-metrics。
+
+生产控制会话/结果API/公开串行入口和完整PG/CH整链尚未接通，D09仍未完成。

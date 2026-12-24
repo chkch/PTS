@@ -19,7 +19,11 @@ type serialExecutionHooks struct {
 	observe   func(httpSample) error
 	lookup    func(context.Context, string, string) ([]netip.Addr, error)
 }
-type serialExecutionResult struct{ Transactions, FailedTransactions, Steps int64 }
+type serialExecutionResult struct {
+	Transactions       int64 `json:"transactions"`
+	FailedTransactions int64 `json:"failed_transactions"`
+	Steps              int64 `json:"steps"`
+}
 
 // executeSerialRows is private until a durable Supervisor claim owns the command.
 // Rows must come from prepareSerialInput; their private data buffers are consumed.

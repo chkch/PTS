@@ -6,7 +6,7 @@
 
 ## 项目与Git
 
-/workspace/PTS；main=32754b40967338c76681b93558d4abbda27a73a9(D08)。当前delivery/d09-serial，最新已同步c175ccb58c73e17535f1769122989b587e896b03(run类型隔离)。serial_input Python/Go桥接已保存be8af79；git实际状态优先。报告docs/poc/D09-serial-validation.md；总计划docs/plans/delivery-readiness.md。D01/02/03/05/06/07/08完成，D04部分失败，D09进行中，D10–24未交付，D25缺环境。不称完整产品交付。
+/workspace/PTS；main=32754b40967338c76681b93558d4abbda27a73a9(D08)。当前delivery/d09-serial，最新已同步4b4a0a430592cffa4e4b8a096c94878d672161b2(独立worker)。serial_input Python/Go桥接已保存be8af79；git实际状态优先。报告docs/poc/D09-serial-validation.md；总计划docs/plans/delivery-readiness.md。D01/02/03/05/06/07/08完成，D04部分失败，D09进行中，D10–24未交付，D25缺环境。不称完整产品交付。
 
 CLI push曾403，使用GitHub连接器create_tree→create_commit→update_ref expected_sha/force:false。stage后git diff --cached --name-only -z按UTF8生成tree_elements，base HEAD^{tree}；远端tree必须==git write-tree。大JSON存.local/delivery/<slice>/publish.json；functions.exec内部Promise.allSettled(exec_command)分9000字符读json.dumps片段，max_output_tokens16000，取output以双引号开头一行JSON.parse后拼接。JS length对emoji与Python不同，用Array.from(s).length对Pythonlen。连接器成功再fetch，git diff --cached --exit-code origin/branch，reset --soft。未创建PR，无附件。不要强推main或覆盖未知上游。
 
@@ -26,38 +26,26 @@ D08：有限固定发布HTTP <=20行、真实Runner+Supervisor/数值spool/mTLS�
 - 命令f47b089：cap6+RunnerCommand.serial_plan6+SerialFormalPlan(fullplanJSON/SHA)。Gateway要求dataset/stop/formal/published/serial能力和节点开关；含任何Secret还需Secret能力/白名单，无Secret不需要。PG投递项目/租约锁内重检全文/当前角色审批/期限。ACK仅收命令，不领permit。Go现有客户端不声明cap6且拒绝新/混合字段。新PG17模式有通过记录，旧发布共存1过，Go2子例race过。22旧消息/8方法保留，原枚举值不变。
 - run隔离c175ccb：所有reserve先项目锁，run锁后新key禁止serial与非serial/未绑定类型跨shard/attempt混用，保留历史，RESERVATION_CONFLICT不消耗行/资源。原精确重试先验摘要和完整存储。新12PG（8+修正历史夹具4）、旧5消费者过。
 
-## 当前切片：参数输入准备（待保存）
+## 最新已完成实现 / 当前待保存
 
-apps/platform/src/pts_platform/datasets/serial_input.py：私有CLI，完整plan+command身份/期限/ref/policy/行段一致性；实际reader，仅声明列；每行SerialTransaction预检，所有准备完一次输出{rows}，2MiB输入输出。每行row_index=start+ordinal，source_row_index=实际随机物理索引。当前非法行整体准备失败，无目标流量；逐行失败确认在后续Worker实现。
-runner/serial_input.go：PlanPreparer.prepareSerialInput私有-I进程，lease deadline、有限stdout、超限kill/reap、stderr丢弃；验证位置presence/null/范围/物理唯一/顺序/对象/64KiB，String/GoString隐藏值。未接CLI能力或Supervisor。
-测试：tests/unit/test_serial_input.py 16过0.87s，最终输出移除重复plan后2消费方过0.33s；tests/integration/test_serial_input_postgres.py 2过最终4.10s，安装wheel-I仓库外cwd，参数SELECT角色实测拒绝控制表、真实非零2..5顺序/随机值。Go新组race1.306s，新增null零位置1例race1.099s。unit/PG同名曾收集错误，已重命名PG文件，18例统一收集过。Ruff/格式、vet/build、wheel/sdist/diff过。日志.local/delivery/d09-serial-input。CI追加PG一次。当前安装.local/d08-wheel已含新helper。
+be8af79参数输入：serial_input私有CLI核对全文SHA/身份/期限/ref/policy/区间，从真实PG reader投影声明列；row_index=start+ordinal，source_row_index独立随机索引；2MiB框、每行64KiB；Go -I桥接stdout限量超限kill/reap，不传普通日志。16unit/2真实PG隔离安装SELECT角色过，控制表读实际拒绝。当前非法行整体准备失败、无目标流量，逐行无效数据策略仍待完善。
+574f395循环：每行fresh SerialSession，每dial origin/IP/port后精确permit，Secret当前步骤只读重检；numeric sample后Confirm精确核对row/step/revision/失败数/complete才下一请求。HTTP/断言失败下一行；控制错/未知ACK终止、不重发。清除私有行缓冲。14真实Go/Python/HTTP子例race过。
+bdf853a claim：每fence原子mkdir，身份仅version/command/fence/SHA/key，0600/0700，file→dir→root fsync。已存在/空/损坏/改身份都拒绝，部分失败保留，未知流量不重启。11项含子例race过。
+4b4a0a4 worker：lease-supervisor私有serial-worker，claim先行、独立组/硬TTL/lifeline、取消关闭socket，正常EOF等退出证明。初始2MiB/请求128KiB/回复4MiB JSON行，重复/未知字段拒绝；父RPC期限min lease，sample<=2000唯一slot，最后trusted Confirm complete+计数吻合才Completed。只传PTS_RUNNER_DATASET_DSN、剔其他PTS控制配置；普通系统env保留。6真实进程HTTP生命周期、Secret最大转义、父deadline及旧Supervisor消费方过。本组参数读取stub，不称PG整链。
+
+当前数值指标切片待保存：serial_metrics.py+runner/serial_metrics.go，v2 Recorder/Spool，workload=http-serial；失败跳步slot验证，完整须全部事务/summary失败与步骤数吻合，否则incomplete，未sent只dropped。最多2000样本/2MiB/120秒窗口，只数值与固定维度，不持久化plan/data/txn/body/headers/Secret。validated_serial_input无DB绑定函数供读取/指标共用，指标可在发流租约结束后封装。18新Python、旧输入16、真实Go/wheel/SQLite三子例、summary JSON标签后的Worker正向race过；Ruff/vet/build/wheel/diff过。首轮Go指标夹具固定ref错被正确拒绝，修正test、诊断代码已移除，不放宽校验。日志.local/delivery/d09-metrics。
 
 ## 下一轮任务
 
-1. 保存当前切片后，先存起始检查点，再实现有限串行执行循环：真实prepared rows→每行新SerialSession，按步骤精确row/revision；Secret只读重检后，每真实dial在origin/IP/port检查后单次Authorize permit。样本/断言完成后Confirm ACK才下一步。不确定ACK仅重试相同回执或终止，绝不重发HTTP。失败abort本行/下一行；撤权/未知控制状态终止。已有Confirm客户端只验基本形状，循环须对照已知步骤数/end/失败计数验精确推进。
-2. 正式Supervisor独立worker、持久fence/command claim（未知流量不可恢复重发）、硬TTL和流断取消。Runner不持控制DSN/Secret文件。能力/版本检查后再开CLI cap6。
-3. 只数值指标，禁止持久化data/txn/body/headers/Secret。v2 spool/CH复用；结果联合PG回执完成、可信stop、完整指标；已知失败FAIL，缺stop/metrics INCONCLUSIVE。PGcomplete不自动Stopped/PASS。
-4. 公开serial API/同机独立进程正常与离线恢复E2E/相关批次回归/证据包，完成D09后一次同步main观察CI，然后D10起继续25包路线。
+1. 保存指标切片，先更新起始接续记录，再接Runner控制会话+run生命周期。保留旧调用/capabilities，显式内部serial optin追加cap6；复用旧published handler以免新节点被旧任务阻塞。后台reconcile/流断取消须覆盖serial。
+2. 重要：claim成功后才注册本地run，未知旧claim不能创造Stopped证据。superviseSerialRows目前内部先claim；接run时可拆superviseClaimedSerialRows私有helper。只有实测Worker退出后才terminal；sealSerialMetrics失败保持结果不完整。全部事务耗尽才设置exhaustion，已知失败事务最终FAIL不等于引擎执行未完成。
+3. 结果API联合PG精确回执/完成、可信stop与CH完整数值覆盖；缺项INCONCLUSIVE。serial指标有跳过slot，不能套旧单HTTP每行一请求规则。完善非法参数行失败策略（当前准备整体拒绝）后才声称串行失败策略完整。
+4. 能力/版本自检后再开放生产CLI cap6与公开serial API，真实同机独立进程PG/CH正常/离线恢复E2E、相关批次回归、证据包。完整D09后一次同步main观察CI，随后D10–25继续。
 
 ## 环境与命令
 
-Cloud7dd6752eb0ec8191a95846c97b917a01，2CPU/8GiB，磁盘约450MiB。uv run --locked/.venv Python3.12.14；Go必须/workspace/scratch/go-sdk/go/bin/go1.27.5（/usr/bin/go是游戏），根目录go -C runner防双runner路径。grpc_tools1.86/protoc35.1，.local/proto-tools Go generators1.36.10/grpc1.6.0。proto命令见既有记录/Makefile。不要反复读全部文档或跑全套测试。
+Cloud7dd6752eb0ec8191a95846c97b917a01，2CPU/8GiB，磁盘约218MiB。uv run --locked/.venv Python3.12.14；Go必须/workspace/scratch/go-sdk/go/bin/go1.27.5（/usr/bin/go是游戏），根目录go -C runner防双runner路径。grpc_tools1.86/protoc35.1，.local/proto-tools Go generators1.36.10/grpc1.6.0。proto命令见既有记录/Makefile。不要反复读全部文档或跑全套测试。
 
 自有PG17.12容器pts-d07-postgres，当前IDd5256429f49c...，label pts.task=delivery，512MiB/1CPU，127.0.0.1:55437。docker --host=unix:///var/run/docker.sock。PTS_TEST_POSTGRES_DSN=postgresql://pts_test:pts_test@127.0.0.1:55437/pts_test，每测试随机schema/appname、等本fixture会话drain再DROP。额度中断可能丢容器，恢复仅本任务环境。CH现未运行，旧PID29602已消失勿误杀；官方binary /workspace/scratch/clickhouse/clickhouse25.8.1.5101，config /workspace/scratch/clickhouse/runtime/config.xml，HTTP18123/TCP19000，DSN http://pts:pts_test@127.0.0.1:18123/default，需要时检查锁/状态再启动，不删status锁。原DockerCH vfs无空间，勿拉大镜像/全局prune。
 
 隔离wheel .local/d08-wheel/bin/python；uv pip install --python ... --no-deps --reinstall dist/pts_platform-0.1.0-py3-none-any.whl；Go桥接PTS_TEST_RECEIPT_PYTHON，PG CLI测试PTS_TEST_RUNTIME_PYTHON指此路径。外部DNS仅127.0.0.1.nip.io回环，Go单元lookup内部钩子固定127.0.0.1，不改hosts。复杂pytest -k用uv直接，make嵌套引号不稳；先Ruff再测试，失败仅复测受影响选择器；测试文件跨目录也需唯一本名。低影响文档只diff。工作期间每60秒内简短中文更新。
-
-## 新轮起始：有限执行循环
-准备切片be8af79已同步。只做私有循环：每行fresh Session、当前row/revision+step许可/Secret、真实HTTP数值样本、Confirm精确ACK后推进。控制错误/未知ACK终止，不重发；已知步骤失败进入下一行。尚不开放cap6或接Supervisor。增量只测正常/行失败/错ACK/丢ACK/撤权等核心及真实Python/HTTP。
-
-有限循环已验证待保存：runner/serial_execute.go私有executeSerialRows+hooks，仅接受已准备行；每行freshSession、精确身份、每dial许可、Secret重检，sample后Confirm精确推进再下步；控制错/未知ACK终止，普通HTTP/断言失败下一行。行缓冲区完成清除。14新真实HTTP/隔离Python子例race过（正常1+负向10+Secret/Bearer3），旧Secret/data2过，vet/build/diff过。下一轮独立serial-worker/IPC/Supervisor及持久claim，CLI暂不声明cap6。指标slot=(事务ordinal*步骤数)+step-1，失败有空slot，后续新指标封装不能套旧max20单HTTP覆盖规则。
-
-## 新轮起始：持久执行领取
-有限循环已保存574f395。下一项仅实现本地每fence一次claim，先持久化不含运行时值的身份后才允许未来Worker发流；并发/重启/空或损坏目录均不重复领取，不重放未知HTTP。CLI cap6仍不开放。
-
-持久claim完成待保存：runner/serial_claim.go每fence原子mkdir，元数据仅版本/command/fence/SHA/key，0600/0700，文件→目录→根fsync；已存在/空/损坏/改身份均ErrConflict，部分失败不删除。新3组11项含子例race过1.023s，vet/build/diff过。下一轮独立serial-worker与有界IPC、Supervisor硬TTL/断流取消，再接run生命周期/CLI optin。
-
-## 新轮起始：独立serial-worker
-claim已保存bdf853a。新增独立worker/有界JSON行IPC，父进程代理精确许可/Secret/Confirm及数值样本；Supervisor沿原硬TTL/父lifeline机制停止进程组。先私有接入，不开cap6/公开API。单机增量测试正常/撤权/丢ACK/取消/TTL；旧formal消费方抽测。
-
-独立worker完成待保存：runner/serial_worker.go+cmd/lease-supervisor私有serial-worker模式；claim先行，Supervisor硬TTL/lifeline/组清理，控制取消关闭socket，正常EOF等待退出证据。有界JSON行初始2MiB/request128KiB/reply4MiB，重复/未知字段拒绝，父RPC deadline独立min lease；sample<=2000唯一slot，final需trusted Confirm complete+数量相符。PTS_*仅保留PTS_RUNNER_DATASET_DSN，普通系统env保留。6生命周期真实进程HTTP场景race过（本组参数读取stub，不能称PG整链），最坏Secret帧/非法IPC、父deadline、旧Supervisor消费方过，vet/build/diff过。日志.local/delivery/d09-worker。下一轮接Runner控制会话与run生命周期（复用旧published handler，旧cap不变；新cap6仅显式内部optin）、串行指标/结果后才开生产CLI/公开API。环境磁盘约218MiB，避免无效重编/大镜像。

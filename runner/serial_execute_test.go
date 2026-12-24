@@ -55,6 +55,8 @@ func TestSerialRowsWaitForExactAcknowledgementWithoutRepeatingTraffic(t *testing
 			command.FormalPlan = nil
 			command.Lease.Key.ProjectId = "p1"
 			command.DatasetInput.Ref.ProjectId = "p1"
+			command.DatasetInput.Ref.DatasetId = "data"
+			command.DatasetInput.Ref.Version = 1
 			command.DatasetInput.StartRow = 2
 			command.DatasetInput.EndRow = 4
 			command.SerialPlan = &runnerpb.SerialFormalPlan{PlanSha256: fixture.Digest, PlanJson: fixture.Snapshot}
@@ -175,6 +177,8 @@ func TestSerialRowsScopeSecretsAndResponseBearerToCurrentStep(t *testing.T) {
 			command.FormalPlan = nil
 			command.Lease.Key.ProjectId = "p1"
 			command.DatasetInput.Ref.ProjectId = "p1"
+			command.DatasetInput.Ref.DatasetId = "data"
+			command.DatasetInput.Ref.Version = 1
 			command.DatasetInput.EndRow = 2
 			command.SerialPlan = &runnerpb.SerialFormalPlan{PlanSha256: fixture.Digest, PlanJson: fixture.Snapshot}
 			hooks := serialExecutionHooks{

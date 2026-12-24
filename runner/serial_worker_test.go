@@ -87,6 +87,8 @@ func TestSerialWorkerProcessLifetimeAndClaim(t *testing.T) {
 			command.FormalPlan = nil
 			command.Lease.Key.ProjectId = "p1"
 			command.DatasetInput.Ref.ProjectId = "p1"
+			command.DatasetInput.Ref.DatasetId = "data"
+			command.DatasetInput.Ref.Version = 1
 			command.DatasetInput.EndRow = 2
 			command.SerialPlan = &runnerpb.SerialFormalPlan{PlanSha256: fixture.Digest, PlanJson: fixture.Snapshot}
 			expiry := time.Now().Add(8 * time.Second)

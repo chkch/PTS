@@ -19,8 +19,8 @@ MAX_INPUT_BYTES = 2 * 1024 * 1024
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 
 
-def prepare_serial_input(command: RunnerCommand, store: DatasetStore) -> bytes:
-    """Read only assigned rows; the returned values must stay on private process pipes."""
+def validated_serial_input(command: RunnerCommand, *, require_live: bool = True):
+    """Verify the immutable command binding without opening the parameter store."""
     if (
         command.command_id <= 0
         or command.lease.fencing_token <= 0
@@ -29,7 +29,7 @@ def prepare_serial_input(command: RunnerCommand, store: DatasetStore) -> bytes:
         or command.HasField("formal_plan")
         or not command.HasField("serial_plan")
         or not command.lease.HasField("expires_at")
-        or command.lease.expires_at.ToDatetime(tzinfo=UTC) <= datetime.now(UTC)
+        or (require_live and command.lease.expires_at.ToDatetime(tzinfo=UTC) <= datetime.now(UTC))
     ):
         raise ValueError("invalid serial command")
     dataset, allocation = allocated_input(command)
@@ -45,6 +45,12 @@ def prepare_serial_input(command: RunnerCommand, store: DatasetStore) -> bytes:
         or checksum(plan.model_dump(mode="json")) != wire.plan_sha256
     ):
         raise ValueError("serial input binding mismatch")
+    return plan, allocation
+
+
+def prepare_serial_input(command: RunnerCommand, store: DatasetStore) -> bytes:
+    """Read only assigned rows; the returned values must stay on private process pipes."""
+    plan, allocation = validated_serial_input(command)
     needed = {
         column for step in plan.snapshot.payload.steps for column in step.data_variables.values()
     }
