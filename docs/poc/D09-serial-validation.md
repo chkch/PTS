@@ -137,3 +137,9 @@ Go新增私有PlanPreparer桥接，-I隔离解释器、租约期限内运行、�
 14个新增真实Go/隔离Python/HTTP子场景race通过：正常1例2.003秒，步骤失败/丢ACK/5种错误进度/撤权/样本失败10例7.873秒，动态Bearer/逐步Secret/Secret撤权3例3.480秒。Mock计数确认不确定后仅原HTTP一次，无后续或重发；失败行后新行使用独立提取状态。旧Secret与data私有执行两子例扩大回归通过。Go vet/build及diff通过。日志.local/delivery/d09-execute。
 
 此循环的控制回调由测试实现，未接正式独立Supervisor、持久claim、指标落盘或公开API，不能算完整D09验收。
+
+## 每fence一次的持久执行领取
+
+新增私有claimSerialCommand，在启动未来Worker前以原子mkdir领取fence，保存版本/command_id/fence/全文SHA/租约key，文件0600、目录0700，依次同步文件、claim目录和执行根目录。没有运行时值或完整计划。已存在的目录、空记录、损坏文件或同fence变换身份均返回冲突；部分写失败保留标记，未知流量不重新执行。取消/非法命令不会新建有效领取。该能力尚未接正式执行入口。
+
+新增3组共11项含子例race通过1.023秒：8个并发只有一个成功、重开Executor/改身份拒绝、3种不完整标记拒绝、5种取消/非法输入不留文件。Go vet/build及diff通过。日志.local/delivery/d09-claim。未通过故障注入模拟断电，不声称存储硬件级故障认证。

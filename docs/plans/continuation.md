@@ -51,3 +51,8 @@ Cloud7dd6752eb0ec8191a95846c97b917a01，2CPU/8GiB，磁盘约450MiB。uv run --l
 准备切片be8af79已同步。只做私有循环：每行fresh Session、当前row/revision+step许可/Secret、真实HTTP数值样本、Confirm精确ACK后推进。控制错误/未知ACK终止，不重发；已知步骤失败进入下一行。尚不开放cap6或接Supervisor。增量只测正常/行失败/错ACK/丢ACK/撤权等核心及真实Python/HTTP。
 
 有限循环已验证待保存：runner/serial_execute.go私有executeSerialRows+hooks，仅接受已准备行；每行freshSession、精确身份、每dial许可、Secret重检，sample后Confirm精确推进再下步；控制错/未知ACK终止，普通HTTP/断言失败下一行。行缓冲区完成清除。14新真实HTTP/隔离Python子例race过（正常1+负向10+Secret/Bearer3），旧Secret/data2过，vet/build/diff过。下一轮独立serial-worker/IPC/Supervisor及持久claim，CLI暂不声明cap6。指标slot=(事务ordinal*步骤数)+step-1，失败有空slot，后续新指标封装不能套旧max20单HTTP覆盖规则。
+
+## 新轮起始：持久执行领取
+有限循环已保存574f395。下一项仅实现本地每fence一次claim，先持久化不含运行时值的身份后才允许未来Worker发流；并发/重启/空或损坏目录均不重复领取，不重放未知HTTP。CLI cap6仍不开放。
+
+持久claim完成待保存：runner/serial_claim.go每fence原子mkdir，元数据仅版本/command/fence/SHA/key，0600/0700，文件→目录→根fsync；已存在/空/损坏/改身份均ErrConflict，部分失败不删除。新3组11项含子例race过1.023s，vet/build/diff过。下一轮独立serial-worker与有界IPC、Supervisor硬TTL/断流取消，再接run生命周期/CLI optin。
