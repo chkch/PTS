@@ -113,3 +113,9 @@ ResolveRuntimeSecretsRequest 仅追加 step=5；完整串行命令必须提供�
 17个新增PG/mTLS模式均有通过记录：首轮夹具错表名导致失败；修正后14过、2因测试配置违反既有开关依赖而失败，调整为合法禁用配置后只重测这2例及新增无Secret例，3过7.76秒。旧发布与串行共存消费方1例通过。Go拒绝新命令及混合命令2子例race通过1.094秒。Ruff/格式、Go vet/build、wheel/sdist与diff通过。描述符移除新增消息/字段/枚举值后逐字节等同旧描述符，22旧消息/8方法保留，原枚举值不变。日志.local/delivery/d09-command。
 
 正式Worker和CLI能力声明尚未实现，本节不代表串行任务已执行。
+
+## 同一 run_id 的执行类型隔离
+
+所有预留先取得项目锁，并在既有run锁下检查同项目/run历史：串行计划与非串行/未绑定计划不能以不同shard或attempt混用。沿用RESERVATION_CONFLICT，不消费参数行、不写新租约/Outbox；原key精确重试仍先验证原摘要及存储全文。过期历史也保留类型约束，同类多分片和不同run继续允许。
+
+12个新增真实PG用例有通过结果：首轮8过，4个历史夹具直接改status违反原DB约束；改为设置过去期限后调用正式reap_expired，仅这4例重测通过3.99秒。覆盖两方向含未绑定参数任务、并发唯一胜出、历史、多分片和独立run。旧租约并发/项目作用域/摘要重放及串行存储损坏5个直接消费方通过3.00秒。Ruff/格式/diff及wheel/sdist通过。日志.local/delivery/d09-run-scope。

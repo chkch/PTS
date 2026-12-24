@@ -70,3 +70,8 @@ Secret RPC收尾已验证：新PG25有通过记录、预算unit2、相关Python1
 Secret RPC已保存67d6ac4；本轮只增加cap6、独立SerialFormalPlan及受门控Gateway投递和PG当前审批重检。Go现有客户端明确拒绝新串行字段，不声明cap6；worker后续实现。先测试新门控/撤权/格式，旧发布消费方只在共享选择器变化后抽测。
 
 串行命令切片验证完成：cap6/独立SerialFormalPlan(field6)/PG重检投递；含Secret额外门控，plain无Secret可投。旧Runner不声明cap6且拒绝新/混合字段。新PG17模式有通过记录（14+修正配置3），旧发布共存1过；Go2子例race过，proto22旧消息/8方法保留，vet/build/Ruff/打包过。夹具错误日志保留，不计失败作通过。下一轮固定run_id跨kind约束，再正式Worker/持久claim。
+
+## 新轮起始：run_id类型隔离
+命令门控已保存f47b089，未开放Go cap6。下一项在项目与run锁内禁止同一run_id跨serial/其他kind创建不同shard/attempt，保留原精确重试校验；旧历史保留约束，不让共享stop作用域串扰。只测新增双向/并发/历史及原重试消费者。
+
+run类型隔离完成：_reserve统一先项目锁，在run锁后针对新key查询全部历史serial布尔kind冲突，RESERVATION_CONFLICT；保留原精确重试错误语义。12新PG有通过记录（8+修正历史夹具4），5旧并发/重放/损坏消费方过。下一项正式worker前的只读PG行段桥接：完整plan+dataset/policy/分配区间一致性，物理随机索引与事务row_index=start+ordinal分离，必需列和行值有界、无值持久化。

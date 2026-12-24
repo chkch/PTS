@@ -1398,6 +1398,7 @@ class PostgresLeaseStore(SerialProgressLedger):
         key = request.key
         if request.dataset and request.dataset.metadata.ref.project_id != key.project_id:
             raise LeaseError("PERMISSION_DENIED")
+        PostgresProjectMembership.lock_project(conn, key.project_id)
         for_execution = request.dataset is not None and request.dataset.read_policy is not None
         content = request.model_dump_json()
         if binding is not None:
@@ -1442,6 +1443,23 @@ class PostgresLeaseStore(SerialProgressLedger):
                 ):
                     raise LeaseError("EXECUTION_PLAN_INVALID")
             return _grant(conn, existing)
+        serial = binding is not None and isinstance(
+            binding.submission, SerialDatasetExecutionAdmission
+        )
+        if (
+            conn.execute(
+                """
+            SELECT 1 FROM resource_leases l
+            LEFT JOIN dataset_execution_plans p ON p.fencing_token = l.fencing_token
+            WHERE l.project_id = %s AND l.run_id = %s
+              AND (coalesce(p.plan ->> 'kind', '') = 'serial') <> %s
+            LIMIT 1
+            """,
+                (key.project_id, key.run_id, serial),
+            ).fetchone()
+            is not None
+        ):
+            raise LeaseError("RESERVATION_CONFLICT")
         latest = conn.execute(_LATEST, shard).fetchone()
         if latest is not None:
             if key.attempt <= latest["attempt"]:
