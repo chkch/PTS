@@ -1321,10 +1321,13 @@ func (x *AuthorizeConnectionRequest) GetPlanSha256() string {
 }
 
 type SerialStepIdentity struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	PlanSha256    string                 `protobuf:"bytes,1,opt,name=plan_sha256,json=planSha256,proto3" json:"plan_sha256,omitempty"`
-	StepNumber    int32                  `protobuf:"varint,2,opt,name=step_number,json=stepNumber,proto3" json:"step_number,omitempty"`
-	StepSha256    string                 `protobuf:"bytes,3,opt,name=step_sha256,json=stepSha256,proto3" json:"step_sha256,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	PlanSha256 string                 `protobuf:"bytes,1,opt,name=plan_sha256,json=planSha256,proto3" json:"plan_sha256,omitempty"`
+	StepNumber int32                  `protobuf:"varint,2,opt,name=step_number,json=stepNumber,proto3" json:"step_number,omitempty"`
+	StepSha256 string                 `protobuf:"bytes,3,opt,name=step_sha256,json=stepSha256,proto3" json:"step_sha256,omitempty"`
+	// Both positions are required for complete serial commands; absent for legacy metadata.
+	RowIndex      *int64 `protobuf:"varint,4,opt,name=row_index,json=rowIndex,proto3,oneof" json:"row_index,omitempty"`
+	Revision      *int64 `protobuf:"varint,5,opt,name=revision,proto3,oneof" json:"revision,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1378,6 +1381,20 @@ func (x *SerialStepIdentity) GetStepSha256() string {
 		return x.StepSha256
 	}
 	return ""
+}
+
+func (x *SerialStepIdentity) GetRowIndex() int64 {
+	if x != nil && x.RowIndex != nil {
+		return *x.RowIndex
+	}
+	return 0
+}
+
+func (x *SerialStepIdentity) GetRevision() int64 {
+	if x != nil && x.Revision != nil {
+		return *x.Revision
+	}
+	return 0
 }
 
 type AuthorizeSerialConnectionRequest struct {
@@ -1438,6 +1455,150 @@ func (x *AuthorizeSerialConnectionRequest) GetStep() *SerialStepIdentity {
 		return x.Step
 	}
 	return nil
+}
+
+type ConfirmSerialStepRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CommandId     int64                  `protobuf:"varint,1,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
+	FencingToken  int64                  `protobuf:"varint,2,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
+	Step          *SerialStepIdentity    `protobuf:"bytes,3,opt,name=step,proto3" json:"step,omitempty"`
+	Succeeded     *bool                  `protobuf:"varint,4,opt,name=succeeded,proto3,oneof" json:"succeeded,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConfirmSerialStepRequest) Reset() {
+	*x = ConfirmSerialStepRequest{}
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConfirmSerialStepRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConfirmSerialStepRequest) ProtoMessage() {}
+
+func (x *ConfirmSerialStepRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConfirmSerialStepRequest.ProtoReflect.Descriptor instead.
+func (*ConfirmSerialStepRequest) Descriptor() ([]byte, []int) {
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *ConfirmSerialStepRequest) GetCommandId() int64 {
+	if x != nil {
+		return x.CommandId
+	}
+	return 0
+}
+
+func (x *ConfirmSerialStepRequest) GetFencingToken() int64 {
+	if x != nil {
+		return x.FencingToken
+	}
+	return 0
+}
+
+func (x *ConfirmSerialStepRequest) GetStep() *SerialStepIdentity {
+	if x != nil {
+		return x.Step
+	}
+	return nil
+}
+
+func (x *ConfirmSerialStepRequest) GetSucceeded() bool {
+	if x != nil && x.Succeeded != nil {
+		return *x.Succeeded
+	}
+	return false
+}
+
+type SerialProgress struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	RowIndex           int64                  `protobuf:"varint,1,opt,name=row_index,json=rowIndex,proto3" json:"row_index,omitempty"`
+	StepNumber         int32                  `protobuf:"varint,2,opt,name=step_number,json=stepNumber,proto3" json:"step_number,omitempty"`
+	Revision           int64                  `protobuf:"varint,3,opt,name=revision,proto3" json:"revision,omitempty"`
+	Complete           bool                   `protobuf:"varint,4,opt,name=complete,proto3" json:"complete,omitempty"`
+	FailedTransactions int64                  `protobuf:"varint,5,opt,name=failed_transactions,json=failedTransactions,proto3" json:"failed_transactions,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *SerialProgress) Reset() {
+	*x = SerialProgress{}
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SerialProgress) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SerialProgress) ProtoMessage() {}
+
+func (x *SerialProgress) ProtoReflect() protoreflect.Message {
+	mi := &file_pts_platform_runner_proto_runner_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SerialProgress.ProtoReflect.Descriptor instead.
+func (*SerialProgress) Descriptor() ([]byte, []int) {
+	return file_pts_platform_runner_proto_runner_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *SerialProgress) GetRowIndex() int64 {
+	if x != nil {
+		return x.RowIndex
+	}
+	return 0
+}
+
+func (x *SerialProgress) GetStepNumber() int32 {
+	if x != nil {
+		return x.StepNumber
+	}
+	return 0
+}
+
+func (x *SerialProgress) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *SerialProgress) GetComplete() bool {
+	if x != nil {
+		return x.Complete
+	}
+	return false
+}
+
+func (x *SerialProgress) GetFailedTransactions() int64 {
+	if x != nil {
+		return x.FailedTransactions
+	}
+	return 0
 }
 
 var File_pts_platform_runner_proto_runner_proto protoreflect.FileDescriptor
@@ -1539,19 +1700,39 @@ const file_pts_platform_runner_proto_runner_proto_rawDesc = "" +
 	"command_id\x18\x01 \x01(\x03R\tcommandId\x12#\n" +
 	"\rfencing_token\x18\x02 \x01(\x03R\ffencingToken\x12\x1f\n" +
 	"\vplan_sha256\x18\x03 \x01(\tR\n" +
-	"planSha256\"w\n" +
+	"planSha256\"\xd5\x01\n" +
 	"\x12SerialStepIdentity\x12\x1f\n" +
 	"\vplan_sha256\x18\x01 \x01(\tR\n" +
 	"planSha256\x12\x1f\n" +
 	"\vstep_number\x18\x02 \x01(\x05R\n" +
 	"stepNumber\x12\x1f\n" +
 	"\vstep_sha256\x18\x03 \x01(\tR\n" +
-	"stepSha256\"\xa5\x01\n" +
+	"stepSha256\x12 \n" +
+	"\trow_index\x18\x04 \x01(\x03H\x00R\browIndex\x88\x01\x01\x12\x1f\n" +
+	"\brevision\x18\x05 \x01(\x03H\x01R\brevision\x88\x01\x01B\f\n" +
+	"\n" +
+	"_row_indexB\v\n" +
+	"\t_revision\"\xa5\x01\n" +
 	" AuthorizeSerialConnectionRequest\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\x03R\tcommandId\x12#\n" +
 	"\rfencing_token\x18\x02 \x01(\x03R\ffencingToken\x12=\n" +
-	"\x04step\x18\x03 \x01(\v2).performance.runner.v1.SerialStepIdentityR\x04step*{\n" +
+	"\x04step\x18\x03 \x01(\v2).performance.runner.v1.SerialStepIdentityR\x04step\"\xce\x01\n" +
+	"\x18ConfirmSerialStepRequest\x12\x1d\n" +
+	"\n" +
+	"command_id\x18\x01 \x01(\x03R\tcommandId\x12#\n" +
+	"\rfencing_token\x18\x02 \x01(\x03R\ffencingToken\x12=\n" +
+	"\x04step\x18\x03 \x01(\v2).performance.runner.v1.SerialStepIdentityR\x04step\x12!\n" +
+	"\tsucceeded\x18\x04 \x01(\bH\x00R\tsucceeded\x88\x01\x01B\f\n" +
+	"\n" +
+	"_succeeded\"\xb7\x01\n" +
+	"\x0eSerialProgress\x12\x1b\n" +
+	"\trow_index\x18\x01 \x01(\x03R\browIndex\x12\x1f\n" +
+	"\vstep_number\x18\x02 \x01(\x05R\n" +
+	"stepNumber\x12\x1a\n" +
+	"\brevision\x18\x03 \x01(\x03R\brevision\x12\x1a\n" +
+	"\bcomplete\x18\x04 \x01(\bR\bcomplete\x12/\n" +
+	"\x13failed_transactions\x18\x05 \x01(\x03R\x12failedTransactions*{\n" +
 	"\x11DatasetExhaustion\x12\"\n" +
 	"\x1eDATASET_EXHAUSTION_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bDATASET_EXHAUSTION_STOP_RUN\x10\x01\x12!\n" +
@@ -1567,13 +1748,14 @@ const file_pts_platform_runner_proto_runner_proto_rawDesc = "" +
 	"\x1dLEASE_NOTICE_TYPE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aLEASE_NOTICE_TYPE_RESERVED\x10\x01\x12\x1c\n" +
 	"\x18LEASE_NOTICE_TYPE_CLOSED\x10\x02\x12$\n" +
-	" LEASE_NOTICE_TYPE_STOP_REQUESTED\x10\x032\xe1\x05\n" +
+	" LEASE_NOTICE_TYPE_STOP_REQUESTED\x10\x032\xce\x06\n" +
 	"\rRunnerGateway\x12[\n" +
 	"\bRegister\x12&.performance.runner.v1.RegisterRequest\x1a'.performance.runner.v1.RegisterResponse\x12m\n" +
 	"\x0eListOpenLeases\x12,.performance.runner.v1.ListOpenLeasesRequest\x1a-.performance.runner.v1.ListOpenLeasesResponse\x12V\n" +
 	"\x0eConfirmStopped\x12,.performance.runner.v1.ConfirmStoppedRequest\x1a\x16.google.protobuf.Empty\x12`\n" +
 	"\x13AuthorizeConnection\x121.performance.runner.v1.AuthorizeConnectionRequest\x1a\x16.google.protobuf.Empty\x12l\n" +
-	"\x19AuthorizeSerialConnection\x127.performance.runner.v1.AuthorizeSerialConnectionRequest\x1a\x16.google.protobuf.Empty\x12\x82\x01\n" +
+	"\x19AuthorizeSerialConnection\x127.performance.runner.v1.AuthorizeSerialConnectionRequest\x1a\x16.google.protobuf.Empty\x12k\n" +
+	"\x11ConfirmSerialStep\x12/.performance.runner.v1.ConfirmSerialStepRequest\x1a%.performance.runner.v1.SerialProgress\x12\x82\x01\n" +
 	"\x15ResolveRuntimeSecrets\x123.performance.runner.v1.ResolveRuntimeSecretsRequest\x1a4.performance.runner.v1.ResolveRuntimeSecretsResponse\x12W\n" +
 	"\aConnect\x12\".performance.runner.v1.RunnerEvent\x1a$.performance.runner.v1.RunnerCommand(\x010\x01B&Z$github.com/chkch/PTS/runner/runnerpbb\x06proto3"
 
@@ -1590,7 +1772,7 @@ func file_pts_platform_runner_proto_runner_proto_rawDescGZIP() []byte {
 }
 
 var file_pts_platform_runner_proto_runner_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_pts_platform_runner_proto_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
+var file_pts_platform_runner_proto_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_pts_platform_runner_proto_runner_proto_goTypes = []any{
 	(DatasetExhaustion)(0),                   // 0: performance.runner.v1.DatasetExhaustion
 	(RunnerCapability)(0),                    // 1: performance.runner.v1.RunnerCapability
@@ -1615,19 +1797,21 @@ var file_pts_platform_runner_proto_runner_proto_goTypes = []any{
 	(*AuthorizeConnectionRequest)(nil),       // 20: performance.runner.v1.AuthorizeConnectionRequest
 	(*SerialStepIdentity)(nil),               // 21: performance.runner.v1.SerialStepIdentity
 	(*AuthorizeSerialConnectionRequest)(nil), // 22: performance.runner.v1.AuthorizeSerialConnectionRequest
-	(*timestamppb.Timestamp)(nil),            // 23: google.protobuf.Timestamp
-	(*emptypb.Empty)(nil),                    // 24: google.protobuf.Empty
+	(*ConfirmSerialStepRequest)(nil),         // 23: performance.runner.v1.ConfirmSerialStepRequest
+	(*SerialProgress)(nil),                   // 24: performance.runner.v1.SerialProgress
+	(*timestamppb.Timestamp)(nil),            // 25: google.protobuf.Timestamp
+	(*emptypb.Empty)(nil),                    // 26: google.protobuf.Empty
 }
 var file_pts_platform_runner_proto_runner_proto_depIdxs = []int32{
 	5,  // 0: performance.runner.v1.OpenLease.key:type_name -> performance.runner.v1.LeaseKey
-	23, // 1: performance.runner.v1.OpenLease.expires_at:type_name -> google.protobuf.Timestamp
+	25, // 1: performance.runner.v1.OpenLease.expires_at:type_name -> google.protobuf.Timestamp
 	6,  // 2: performance.runner.v1.ListOpenLeasesResponse.leases:type_name -> performance.runner.v1.OpenLease
 	5,  // 3: performance.runner.v1.ConfirmStoppedRequest.key:type_name -> performance.runner.v1.LeaseKey
 	0,  // 4: performance.runner.v1.ConfirmStoppedRequest.dataset_exhaustion:type_name -> performance.runner.v1.DatasetExhaustion
 	10, // 5: performance.runner.v1.ResolveRuntimeSecretsRequest.references:type_name -> performance.runner.v1.RuntimeSecretReference
 	10, // 6: performance.runner.v1.ResolvedRuntimeSecret.ref:type_name -> performance.runner.v1.RuntimeSecretReference
 	12, // 7: performance.runner.v1.ResolveRuntimeSecretsResponse.secrets:type_name -> performance.runner.v1.ResolvedRuntimeSecret
-	24, // 8: performance.runner.v1.RunnerEvent.ready:type_name -> google.protobuf.Empty
+	26, // 8: performance.runner.v1.RunnerEvent.ready:type_name -> google.protobuf.Empty
 	1,  // 9: performance.runner.v1.RunnerEvent.capabilities:type_name -> performance.runner.v1.RunnerCapability
 	15, // 10: performance.runner.v1.DatasetInput.ref:type_name -> performance.runner.v1.DatasetReference
 	16, // 11: performance.runner.v1.DatasetInput.read_policy:type_name -> performance.runner.v1.DatasetReadPolicy
@@ -1636,25 +1820,28 @@ var file_pts_platform_runner_proto_runner_proto_depIdxs = []int32{
 	17, // 14: performance.runner.v1.RunnerCommand.dataset_input:type_name -> performance.runner.v1.DatasetInput
 	19, // 15: performance.runner.v1.RunnerCommand.formal_plan:type_name -> performance.runner.v1.FormalPlan
 	21, // 16: performance.runner.v1.AuthorizeSerialConnectionRequest.step:type_name -> performance.runner.v1.SerialStepIdentity
-	3,  // 17: performance.runner.v1.RunnerGateway.Register:input_type -> performance.runner.v1.RegisterRequest
-	7,  // 18: performance.runner.v1.RunnerGateway.ListOpenLeases:input_type -> performance.runner.v1.ListOpenLeasesRequest
-	9,  // 19: performance.runner.v1.RunnerGateway.ConfirmStopped:input_type -> performance.runner.v1.ConfirmStoppedRequest
-	20, // 20: performance.runner.v1.RunnerGateway.AuthorizeConnection:input_type -> performance.runner.v1.AuthorizeConnectionRequest
-	22, // 21: performance.runner.v1.RunnerGateway.AuthorizeSerialConnection:input_type -> performance.runner.v1.AuthorizeSerialConnectionRequest
-	11, // 22: performance.runner.v1.RunnerGateway.ResolveRuntimeSecrets:input_type -> performance.runner.v1.ResolveRuntimeSecretsRequest
-	14, // 23: performance.runner.v1.RunnerGateway.Connect:input_type -> performance.runner.v1.RunnerEvent
-	4,  // 24: performance.runner.v1.RunnerGateway.Register:output_type -> performance.runner.v1.RegisterResponse
-	8,  // 25: performance.runner.v1.RunnerGateway.ListOpenLeases:output_type -> performance.runner.v1.ListOpenLeasesResponse
-	24, // 26: performance.runner.v1.RunnerGateway.ConfirmStopped:output_type -> google.protobuf.Empty
-	24, // 27: performance.runner.v1.RunnerGateway.AuthorizeConnection:output_type -> google.protobuf.Empty
-	24, // 28: performance.runner.v1.RunnerGateway.AuthorizeSerialConnection:output_type -> google.protobuf.Empty
-	13, // 29: performance.runner.v1.RunnerGateway.ResolveRuntimeSecrets:output_type -> performance.runner.v1.ResolveRuntimeSecretsResponse
-	18, // 30: performance.runner.v1.RunnerGateway.Connect:output_type -> performance.runner.v1.RunnerCommand
-	24, // [24:31] is the sub-list for method output_type
-	17, // [17:24] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	21, // 17: performance.runner.v1.ConfirmSerialStepRequest.step:type_name -> performance.runner.v1.SerialStepIdentity
+	3,  // 18: performance.runner.v1.RunnerGateway.Register:input_type -> performance.runner.v1.RegisterRequest
+	7,  // 19: performance.runner.v1.RunnerGateway.ListOpenLeases:input_type -> performance.runner.v1.ListOpenLeasesRequest
+	9,  // 20: performance.runner.v1.RunnerGateway.ConfirmStopped:input_type -> performance.runner.v1.ConfirmStoppedRequest
+	20, // 21: performance.runner.v1.RunnerGateway.AuthorizeConnection:input_type -> performance.runner.v1.AuthorizeConnectionRequest
+	22, // 22: performance.runner.v1.RunnerGateway.AuthorizeSerialConnection:input_type -> performance.runner.v1.AuthorizeSerialConnectionRequest
+	23, // 23: performance.runner.v1.RunnerGateway.ConfirmSerialStep:input_type -> performance.runner.v1.ConfirmSerialStepRequest
+	11, // 24: performance.runner.v1.RunnerGateway.ResolveRuntimeSecrets:input_type -> performance.runner.v1.ResolveRuntimeSecretsRequest
+	14, // 25: performance.runner.v1.RunnerGateway.Connect:input_type -> performance.runner.v1.RunnerEvent
+	4,  // 26: performance.runner.v1.RunnerGateway.Register:output_type -> performance.runner.v1.RegisterResponse
+	8,  // 27: performance.runner.v1.RunnerGateway.ListOpenLeases:output_type -> performance.runner.v1.ListOpenLeasesResponse
+	26, // 28: performance.runner.v1.RunnerGateway.ConfirmStopped:output_type -> google.protobuf.Empty
+	26, // 29: performance.runner.v1.RunnerGateway.AuthorizeConnection:output_type -> google.protobuf.Empty
+	26, // 30: performance.runner.v1.RunnerGateway.AuthorizeSerialConnection:output_type -> google.protobuf.Empty
+	24, // 31: performance.runner.v1.RunnerGateway.ConfirmSerialStep:output_type -> performance.runner.v1.SerialProgress
+	13, // 32: performance.runner.v1.RunnerGateway.ResolveRuntimeSecrets:output_type -> performance.runner.v1.ResolveRuntimeSecretsResponse
+	18, // 33: performance.runner.v1.RunnerGateway.Connect:output_type -> performance.runner.v1.RunnerCommand
+	26, // [26:34] is the sub-list for method output_type
+	18, // [18:26] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_pts_platform_runner_proto_runner_proto_init() }
@@ -1667,13 +1854,15 @@ func file_pts_platform_runner_proto_runner_proto_init() {
 		(*RunnerEvent_AckCommandId)(nil),
 	}
 	file_pts_platform_runner_proto_runner_proto_msgTypes[13].OneofWrappers = []any{}
+	file_pts_platform_runner_proto_runner_proto_msgTypes[18].OneofWrappers = []any{}
+	file_pts_platform_runner_proto_runner_proto_msgTypes[20].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pts_platform_runner_proto_runner_proto_rawDesc), len(file_pts_platform_runner_proto_runner_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   20,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

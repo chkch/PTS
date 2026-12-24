@@ -25,6 +25,7 @@ const (
 	RunnerGateway_ConfirmStopped_FullMethodName            = "/performance.runner.v1.RunnerGateway/ConfirmStopped"
 	RunnerGateway_AuthorizeConnection_FullMethodName       = "/performance.runner.v1.RunnerGateway/AuthorizeConnection"
 	RunnerGateway_AuthorizeSerialConnection_FullMethodName = "/performance.runner.v1.RunnerGateway/AuthorizeSerialConnection"
+	RunnerGateway_ConfirmSerialStep_FullMethodName         = "/performance.runner.v1.RunnerGateway/ConfirmSerialStep"
 	RunnerGateway_ResolveRuntimeSecrets_FullMethodName     = "/performance.runner.v1.RunnerGateway/ResolveRuntimeSecrets"
 	RunnerGateway_Connect_FullMethodName                   = "/performance.runner.v1.RunnerGateway/Connect"
 )
@@ -39,6 +40,7 @@ type RunnerGatewayClient interface {
 	AuthorizeConnection(ctx context.Context, in *AuthorizeConnectionRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// Full serial plan and exact staged position, never a single-snapshot substitute.
 	AuthorizeSerialConnection(ctx context.Context, in *AuthorizeSerialConnectionRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	ConfirmSerialStep(ctx context.Context, in *ConfirmSerialStepRequest, opts ...grpc.CallOption) (*SerialProgress, error)
 	// Transient values are returned only to an explicitly enabled certificate-bound node.
 	ResolveRuntimeSecrets(ctx context.Context, in *ResolveRuntimeSecretsRequest, opts ...grpc.CallOption) (*ResolveRuntimeSecretsResponse, error)
 	Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RunnerEvent, RunnerCommand], error)
@@ -102,6 +104,16 @@ func (c *runnerGatewayClient) AuthorizeSerialConnection(ctx context.Context, in 
 	return out, nil
 }
 
+func (c *runnerGatewayClient) ConfirmSerialStep(ctx context.Context, in *ConfirmSerialStepRequest, opts ...grpc.CallOption) (*SerialProgress, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SerialProgress)
+	err := c.cc.Invoke(ctx, RunnerGateway_ConfirmSerialStep_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *runnerGatewayClient) ResolveRuntimeSecrets(ctx context.Context, in *ResolveRuntimeSecretsRequest, opts ...grpc.CallOption) (*ResolveRuntimeSecretsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ResolveRuntimeSecretsResponse)
@@ -135,6 +147,7 @@ type RunnerGatewayServer interface {
 	AuthorizeConnection(context.Context, *AuthorizeConnectionRequest) (*emptypb.Empty, error)
 	// Full serial plan and exact staged position, never a single-snapshot substitute.
 	AuthorizeSerialConnection(context.Context, *AuthorizeSerialConnectionRequest) (*emptypb.Empty, error)
+	ConfirmSerialStep(context.Context, *ConfirmSerialStepRequest) (*SerialProgress, error)
 	// Transient values are returned only to an explicitly enabled certificate-bound node.
 	ResolveRuntimeSecrets(context.Context, *ResolveRuntimeSecretsRequest) (*ResolveRuntimeSecretsResponse, error)
 	Connect(grpc.BidiStreamingServer[RunnerEvent, RunnerCommand]) error
@@ -162,6 +175,9 @@ func (UnimplementedRunnerGatewayServer) AuthorizeConnection(context.Context, *Au
 }
 func (UnimplementedRunnerGatewayServer) AuthorizeSerialConnection(context.Context, *AuthorizeSerialConnectionRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method AuthorizeSerialConnection not implemented")
+}
+func (UnimplementedRunnerGatewayServer) ConfirmSerialStep(context.Context, *ConfirmSerialStepRequest) (*SerialProgress, error) {
+	return nil, status.Error(codes.Unimplemented, "method ConfirmSerialStep not implemented")
 }
 func (UnimplementedRunnerGatewayServer) ResolveRuntimeSecrets(context.Context, *ResolveRuntimeSecretsRequest) (*ResolveRuntimeSecretsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveRuntimeSecrets not implemented")
@@ -280,6 +296,24 @@ func _RunnerGateway_AuthorizeSerialConnection_Handler(srv interface{}, ctx conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RunnerGateway_ConfirmSerialStep_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ConfirmSerialStepRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RunnerGatewayServer).ConfirmSerialStep(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RunnerGateway_ConfirmSerialStep_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RunnerGatewayServer).ConfirmSerialStep(ctx, req.(*ConfirmSerialStepRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _RunnerGateway_ResolveRuntimeSecrets_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ResolveRuntimeSecretsRequest)
 	if err := dec(in); err != nil {
@@ -331,6 +365,10 @@ var RunnerGateway_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "AuthorizeSerialConnection",
 			Handler:    _RunnerGateway_AuthorizeSerialConnection_Handler,
+		},
+		{
+			MethodName: "ConfirmSerialStep",
+			Handler:    _RunnerGateway_ConfirmSerialStep_Handler,
 		},
 		{
 			MethodName: "ResolveRuntimeSecrets",

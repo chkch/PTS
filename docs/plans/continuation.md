@@ -56,3 +56,7 @@ D09详见docs/poc/D09-serial-validation.md及b03规格：
 日志.local/delivery/d09-s01、s02、s02b、s03a/b/c。旧D06以前scratch包不在本重建目录，不给假链接。Go/CH下载包SHA核验信息保留scratch/verification.json。测试DNS127.0.0.1.nip.io只回环，实际CLI用固定127.0.0.1端点；Go单元用内部lookup钩子，不改宿主DNS/hosts。
 
 测试注意：fixture随机application_name，等自有会话drain再DROP避免handler尾部DDL死锁；初次等注册查SQL，不能用要求已注册的reconcile_runner。缺真实PG在fixture中skip。Ruff format先、check过再pytest；失败只复测影响选择器。make TESTS嵌套-k引号不安全，复杂选择直接uv run pytest。没有新证据/改动不重复全量/密度/长稳/浏览器。授权内测试仅自建回环，不向真实用户目标压测。
+
+最新S03c已保存629dbd0e7f4912b0f4426479f9daa75500392d4f，当前S03d步骤RPC完成待保存。proto.SerialStepIdentity加optional row_index/revision（原3字段不变），新ConfirmSerialStep RPC+SerialProgress/ConfirmRequest2消息，原19消息完整/3枚举/7旧方法不变。Gateway只有HasField双presence时调用新单permit，旧无字段走S01不降级，完成确认必有succeeded（false也显式）。Go新增AuthorizeSerialExecutionStep/ConfirmSerialExecutionStep，5s/bounds/revision与基础推进形状检查，无目标重试。22新PG/mTLS通过（2+20），加强16个Confirm负向再过；旧RPC3、Go新9含子例/旧10含子例过。Ruff163/build/diff过；日志.local/delivery/d09-s03d，compat.json。未加入cap6/SerialFormalPlan/投递/Worker，勿宣称已运行完整任务。保存切片和摘要后继续，不重复已过scope。
+
+后续参数/鉴权必须落地：当前B03变量只txn前序，data文件在计划里但尚未绑定到真正请求。可加固定data_variables{参数名:列名}独立声明（旧variables仍只txn），exclude_if empty保历史摘要，txn/data参数不得重名，query/body绑定覆盖二者；PG用固定dataset metadata验列名，Runtime每事务私有data值、总64KiB、标量/无递归解释，不入命令/日志，关闭清空。真实Bearer链不能删synthetic_bearer门槛，应另建明确runtime_bearer_parameter绑定，值只来自已声明参数，必须string/RFC安全/8192字节、无静态Authorization/auth冲突，在临时Request注入且repr隐藏；原synthetic仍仅离线。完整plan SHA包含新声明，每步相同目标/审批重检。接入前仍不称D09完成。

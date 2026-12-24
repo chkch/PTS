@@ -27,6 +27,7 @@ from pts_platform.leases import (
 )
 from pts_platform.leases.models import Id
 from pts_platform.leases.plan import PublishedDatasetExecutionPlan, StagedDatasetCommand
+from pts_platform.leases.serial_progress import SerialExecutionStep
 from pts_platform.project_membership import (
     MemberCatalogUnavailable,
     PostgresProjectMembership,
@@ -51,6 +52,9 @@ _LEASE_STATUS = {
     "PERMISSION_DENIED": grpc.StatusCode.PERMISSION_DENIED,
     "EXECUTION_NOT_APPROVED": grpc.StatusCode.PERMISSION_DENIED,
     "EXECUTION_PLAN_INVALID": grpc.StatusCode.FAILED_PRECONDITION,
+    "SERIAL_STEP_CONFLICT": grpc.StatusCode.FAILED_PRECONDITION,
+    "SERIAL_STEP_ALREADY_AUTHORIZED": grpc.StatusCode.FAILED_PRECONDITION,
+    "SERIAL_STEP_NOT_AUTHORIZED": grpc.StatusCode.FAILED_PRECONDITION,
 }
 _NOTICE = {
     "reserved": wire.LEASE_NOTICE_TYPE_RESERVED,
@@ -91,6 +95,16 @@ def _open_lease(lease: RunnerLease) -> wire.OpenLease:
     )
     item.expires_at.FromDatetime(lease.expires_at)
     return item
+
+
+def _execution_step(step: wire.SerialStepIdentity) -> SerialExecutionStep:
+    return SerialExecutionStep(
+        plan_sha256=step.plan_sha256,
+        row_index=step.row_index,
+        step_number=step.step_number,
+        step_sha256=step.step_sha256,
+        revision=step.revision,
+    )
 
 
 class _Gateway(rpc.RunnerGatewayServicer):
@@ -194,18 +208,52 @@ class _Gateway(rpc.RunnerGatewayServicer):
             or not 1 <= request.step.step_number <= 100
             or re.fullmatch(r"[0-9a-f]{64}", request.step.plan_sha256) is None
             or re.fullmatch(r"[0-9a-f]{64}", request.step.step_sha256) is None
+            or request.step.HasField("row_index") != request.step.HasField("revision")
+            or request.step.row_index < 0
+            or request.step.revision < 0
         ):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "INVALID_SERIAL_AUTHORIZATION")
         with _ledger_errors(context, fallback="SERIAL_AUTHORIZATION_FAILED"):
-            self._store.recheck_staged_serial_step(
+            if request.step.HasField("row_index"):
+                self._store.authorize_serial_execution_step(
+                    node,
+                    request.command_id,
+                    request.fencing_token,
+                    step=_execution_step(request.step),
+                )
+            else:
+                self._store.recheck_staged_serial_step(
+                    node,
+                    request.command_id,
+                    request.fencing_token,
+                    plan_sha256=request.step.plan_sha256,
+                    step_number=request.step.step_number,
+                    step_sha256=request.step.step_sha256,
+                )
+        return Empty()
+
+    def ConfirmSerialStep(self, request, context):
+        node = self._identities.require_node(context)
+        if not self._formal_enabled or node not in self._serial_step_nodes:
+            context.abort(grpc.StatusCode.PERMISSION_DENIED, "SERIAL_STEP_DISABLED")
+        if (
+            request.command_id <= 0
+            or request.fencing_token <= 0
+            or not request.HasField("step")
+            or not request.HasField("succeeded")
+            or not request.step.HasField("row_index")
+            or not request.step.HasField("revision")
+        ):
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "INVALID_SERIAL_CONFIRMATION")
+        with _ledger_errors(context, fallback="SERIAL_CONFIRMATION_FAILED"):
+            progress = self._store.confirm_serial_execution_step(
                 node,
                 request.command_id,
                 request.fencing_token,
-                plan_sha256=request.step.plan_sha256,
-                step_number=request.step.step_number,
-                step_sha256=request.step.step_sha256,
+                step=_execution_step(request.step),
+                succeeded=request.succeeded,
             )
-        return Empty()
+        return wire.SerialProgress(**progress.model_dump())
 
     def ResolveRuntimeSecrets(self, request, context):
         node = self._identities.require_node(context)

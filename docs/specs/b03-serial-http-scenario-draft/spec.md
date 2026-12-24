@@ -171,3 +171,9 @@ RPC 复用同锁事务的 `recheck_staged_serial_step`；不存在、换位、�
 完成回执有幂等键，同身份同 outcome 重复返回原进度，不重复推进；不同 outcome、旧/未来 revision、越界、节点/fence/审批错误均拒绝。最后一步或失败进入下一个事务；全部行处理后 progress.complete 不替代停流证明或指标判定。每次从有界回执重建状态，损坏或丢失不自动修复成成功。最多20事务、100步骤、256KiB完整计划；SQL及锁局部3秒超时。
 
 这些是内部 PG 契约，S01 的原 RPC 仍未开放完整命令。后续须加入明确字段/能力、正式 Worker、真实参数绑定、指标与独立进程整链，才能称为正式串行任务。
+
+### S03d 完整执行位置的 RPC
+
+原 `SerialStepIdentity` 追加 optional `row_index` / `revision`，必须成对存在且非负；完整计划使用这两个字段分派到 PG 单次许可。无此字段只能走旧 S01 元数据，旧命令和完整命令不互相降级。
+
+`ConfirmSerialStep` 绑定 command/fence/完整step，并要求 optional succeeded 显式存在；false 也需同样的当前节点、启用清单和完整进度。精确重复 ACK 返回原进度；未经许可的成功、改 outcome、错位置、缺字段、过期/撤权均拒绝。Go客户端限5秒并检查回执推进形状，调用方还须以固定完整计划核对最终行段和步骤数。此RPC不会自动投递或执行串行任务。
