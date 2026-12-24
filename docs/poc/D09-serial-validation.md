@@ -143,3 +143,11 @@ Go新增私有PlanPreparer桥接，-I隔离解释器、租约期限内运行、�
 新增私有claimSerialCommand，在启动未来Worker前以原子mkdir领取fence，保存版本/command_id/fence/全文SHA/租约key，文件0600、目录0700，依次同步文件、claim目录和执行根目录。没有运行时值或完整计划。已存在的目录、空记录、损坏文件或同fence变换身份均返回冲突；部分写失败保留标记，未知流量不重新执行。取消/非法命令不会新建有效领取。该能力尚未接正式执行入口。
 
 新增3组共11项含子例race通过1.023秒：8个并发只有一个成功、重开Executor/改身份拒绝、3种不完整标记拒绝、5种取消/非法输入不留文件。Go vet/build及diff通过。日志.local/delivery/d09-claim。未通过故障注入模拟断电，不声称存储硬件级故障认证。
+
+## 独立 serial-worker / 私有IPC / Supervisor
+
+lease-supervisor追加私有serial-worker模式，子进程先准备参数，再运行逐行循环；父进程代理步骤许可/Secret/Confirm和允许host的DNS，子进程不持mTLS凭据。JSON行IPC有限读取、拒绝重复顶层字段和未知字段：初始化2MiB、请求128KiB、回复4MiB，回复预算覆盖64×8192值最坏JSON转义。仅数值样本进入父进程，限制2000个唯一slot；完成还需最后可信Confirm.complete及事务/失败/样本/回执数吻合。父进程独立裁剪RPC期限至租约期限。
+
+启动前先claim，复用Supervisor硬TTL/lifeline/进程组清理；控制取消关闭私有socket并停组，重领同fence拒绝。正常EOF等待Supervisor退出确认，避免关闭lifeline抢先把已完成工作误判停止。Worker只继承PTS_RUNNER_DATASET_DSN，其他PTS控制配置剔除；普通系统环境保留。尚未接正式Runner会话/指标/公开API。
+
+6种真实独立Supervisor/GoWorker/隔离Python/HTTP生命周期场景均有race通过记录：正常、行失败继续、未知ACK、Secret、取消和TTL；正常最终2.983秒，其他5例6.576秒，父期限裁剪后TTL复测3.049秒。参数读取在这些生命周期用例中被夹具替换，不能称PG整链；PG只读实际行读取见上节。最坏Secret编码帧及非法IPC用例1.501秒，父期限单例1.019秒；旧Supervisor正常/失败/硬TTL消费方2.949秒。首次编译夹具误用Python Timestamp方法，改用Go timestamppb.New后实际执行通过。一次选择器只匹配IPC例，已按正确子例选择器运行全部生命周期，未把空范围算通过。Go vet/build/diff通过。日志.local/delivery/d09-worker。

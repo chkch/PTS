@@ -56,3 +56,8 @@ Cloud7dd6752eb0ec8191a95846c97b917a01，2CPU/8GiB，磁盘约450MiB。uv run --l
 有限循环已保存574f395。下一项仅实现本地每fence一次claim，先持久化不含运行时值的身份后才允许未来Worker发流；并发/重启/空或损坏目录均不重复领取，不重放未知HTTP。CLI cap6仍不开放。
 
 持久claim完成待保存：runner/serial_claim.go每fence原子mkdir，元数据仅版本/command/fence/SHA/key，0600/0700，文件→目录→根fsync；已存在/空/损坏/改身份均ErrConflict，部分失败不删除。新3组11项含子例race过1.023s，vet/build/diff过。下一轮独立serial-worker与有界IPC、Supervisor硬TTL/断流取消，再接run生命周期/CLI optin。
+
+## 新轮起始：独立serial-worker
+claim已保存bdf853a。新增独立worker/有界JSON行IPC，父进程代理精确许可/Secret/Confirm及数值样本；Supervisor沿原硬TTL/父lifeline机制停止进程组。先私有接入，不开cap6/公开API。单机增量测试正常/撤权/丢ACK/取消/TTL；旧formal消费方抽测。
+
+独立worker完成待保存：runner/serial_worker.go+cmd/lease-supervisor私有serial-worker模式；claim先行，Supervisor硬TTL/lifeline/组清理，控制取消关闭socket，正常EOF等待退出证据。有界JSON行初始2MiB/request128KiB/reply4MiB，重复/未知字段拒绝，父RPC deadline独立min lease；sample<=2000唯一slot，final需trusted Confirm complete+数量相符。PTS_*仅保留PTS_RUNNER_DATASET_DSN，普通系统env保留。6生命周期真实进程HTTP场景race过（本组参数读取stub，不能称PG整链），最坏Secret帧/非法IPC、父deadline、旧Supervisor消费方过，vet/build/diff过。日志.local/delivery/d09-worker。下一轮接Runner控制会话与run生命周期（复用旧published handler，旧cap不变；新cap6仅显式内部optin）、串行指标/结果后才开生产CLI/公开API。环境磁盘约218MiB，避免无效重编/大镜像。

@@ -9,6 +9,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "serial-worker" {
+		os.Exit(native.RunSerialWorker(os.Stdin))
+	}
 	if len(os.Args) == 2 && os.Args[1] == "formal-worker" {
 		os.Exit(native.RunFormalWorker(os.Stdin))
 	}
