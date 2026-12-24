@@ -91,3 +91,9 @@ Go 增加有界 5 秒的新授权/完成客户端，检查位置、显式 false 
 23 个新增单元用例有通过结果：首轮21过、1个夹具错误（旧敏感头规则先拒绝字面值）；改为合法 SecretRef 后该选择器2例通过，额外 Secret 共存1例通过。3个新增真实PG/公开保存例有通过结果：首轮2过，1个清理断言误写表名，修正夹具后该例通过。真实Go/Python/HTTP Bearer及原Secret消费方3项含父例通过（2.548秒），56个旧事务/数据/离线鉴权消费者通过（5.73秒）。CI 去重了三个已有PG文件并纳入新声明用例，避免同批重复执行。Ruff167/格式/diff、Go vet、wheel/sdist构建通过。日志 `.local/delivery/d09-bearer`。
 
 这验证运行时参数到请求头的核心链路，正式Worker、步级Secret、capability、指标与公开整链仍待完成，D09保持进行中。
+
+## Secret 批处理与步骤引用作用域核心
+
+`ProjectSecretProvider.bind` 保持逐引用 callable 接口，新增 `resolve_many`：先验证同项目、非空/无重复/最多64条且为固定引用子集；每批一次成员读取、当前全文审批和受保护 Secret 文件快照，缺任意值整体拒绝。每次调用重新读取，不缓存权限/值。新增 `bind_serial` 使用完整串行计划授权，仅绑定给定步骤的固定引用，不把场景摘要或单步骤计划替代全文审批。旧 Gateway Secret RPC 使用一次批处理。
+
+17个新增单元用例通过（0.81秒），覆盖批次一致性、准确全文审批、跨步骤拒绝、严格序号、权限/文件撤销和轮换后立即生效；旧真实PG/mTLS授权与默认拒绝18例通过（15.60秒）。Ruff168/格式/diff和wheel/sdist通过。日志 `.local/delivery/d09-secret-batch`。这只完成Provider核心及旧RPC优化，完整串行命令的步级RPC仍为下一切片。

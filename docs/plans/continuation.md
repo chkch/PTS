@@ -35,13 +35,15 @@ S03c 629dbd0：0017进度/回执迁移，分配事务位置row_index（非随机
 S03d c65cfb4：SerialStepIdentity新增optional row_index/revision，新ConfirmSerialStep必须显式succeeded（包括false），旧无位置走原身份不降级。Go5秒新客户端校验基本推进，22新PG/mTLS、强化16负向、Go9新/10旧过。原19消息/3枚举/7方法定义不变，Identity保留原3字段；加2消息1RPC。
 参数 a2f8690：data_variables参数名→ASCII列名，txn/data不重，query/body覆盖并集，空映射排除保历史SHA；PG固定schema校验列。Runtime.from_plan私有单行只保留必需标量，缺失/null/容器/非有限/64KiB预算首步前拒绝，txn+data合计64KiB、结束清空。初始{plan,data}帧2MiB但全文仍256KiB，原形状兼容。原始帧/响应/准备输出及时释放。24新unit+3PG、Go新增行值和旧3父子、扩大73旧Python过。
 
-## 当前 Bearer 切片（完成待保存）
+## 最新已完成切片
 
-runtime_bearer_parameter:来自声明txn/data，仅RFC token string<=8192，不进query/body，临时authorization注入。拒绝synthetic/config.auth/signer/静态AuthorizationRef冲突。空None排除保SHA，显式None拒绝。数据token初始化校验，txn在使用前校验；PG要求数据credential列string。23新unit/3PG均有通过结果（首轮各1夹具错误，仅失败选择器修正重测），Go新bearer+原Secret含父3项过；旧兼容56过5.73s。Ruff167/format/diff、Go vet、wheel/sdist过。CI去重重复PG文件并加入Bearer测试。日志.local/delivery/d09-bearer。当前wheel/.local/d08-wheel均已含Bearer。保存摘要和分支后直接步级Secret，不重复已过范围。
+Bearer已保存e15262b：runtime_bearer_parameter仅声明txn/data，RFC token string<=8192，临时Authorization不进query/body，拒绝synthetic/config.auth/signer/静态Authorization冲突。PG credential列string，23新unit/3PG/Go实际请求、56旧消费者过。日志.local/delivery/d09-bearer；wheel含此改动。
+
+当前Secret批处理完成待保存：Provider.bind仍callable，新增resolve_many一次当前成员/全文审批/受保护文件读取，非空<=64无重复、同项目且固定refs子集。缺任意值整体拒绝，不缓存权限/值。bind_serial以完整SerialDatasetExecutionPlan审批且只当前step refs，严格int/bounded序号。旧Gateway RPC改一次批处理。17新unit过0.81s，18旧PG/mTLS过15.60s；Ruff168/build/format/diff过。日志.local/delivery/d09-secret-batch。下一项proto/Gateway/Go步级RPC+16KiB元数据预算；不要重复已过范围。
 
 ## 下一任务及D09缺口
 
-1. 步级Secret+批处理：Provider旧bind每ref重复成员/审批/文件读取，改保持callable兼容的resolve_many，一次授权/文件快照、请求集合必须boundrefs子集；新bind_serial用全文authorization但只当前step refs。Gateway ResolveRuntimeSecretsRequest加optional step，fullserial须精确位置/revision，通过recheck_serial_execution_step只读重检（不领permit）。新路径同时需runtime_secret_nodes/serial_step_nodes；旧路径默认隔离serial。16KiB请求预算加入step元数据重算，64refs/128headers/8192值保持。测当前/错误位置/错步refs/撤权/原路径，批次只读一次。
+1. 步级Secret：批处理/bind_serial已完成。Gateway ResolveRuntimeSecretsRequest加optional step，fullserial须精确位置/revision，通过recheck_serial_execution_step只读重检（不领permit）。新路径同时需runtime_secret_nodes/serial_step_nodes；旧路径默认隔离serial。16KiB请求预算加入step元数据重算，64refs/128headers/8192值保持。测当前/错误位置/错步refs/撤权/原路径，批次只读一次。
 2. 新SerialFormalPlan/RunnerCommand字段和cap6，旧节点不投递；本机Python能力检查后新CLI optin。Supervisor持久fence claim，硬TTL/未知流量不恢复重发。
 3. 正式worker读取readonlyPG固定dataset/ref/read_policy的分配行段→每行新私有事务，不将rows当重复次数；row_index=start+ordinal，随机源物理索引另验。Secret先只读重检；每真实dial在origin/IP/port校验后单次permit；样本+断言后幂等Confirm ACK才下一步，不确定ACK仅重试相同回执或终止，绝不重发HTTP。失败转下一行，撤权终止。
 4. 指标只数值，不留data/txn/body/headers。v2 spool/CH复用，结果联合PG完成/可信stop/CH完整性；已知失败FAIL，缺stop/metrics INCONCLUSIVE。不同kind同run_id在project锁下拒绝以免共享停止作用域。

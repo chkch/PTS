@@ -293,7 +293,8 @@ class _Gateway(rpc.RunnerGatewayServicer):
             context.abort(grpc.StatusCode.PERMISSION_DENIED, "SECRET_ACCESS_DENIED")
         resolver = self._secret_provider.bind(actor, plan, command.submission.environment)
         try:
-            values = [(ref, resolver(command.lease.key.project_id, ref)) for ref in refs]
+            resolved = resolver.resolve_many(command.lease.key.project_id, refs)
+            values = [(ref, resolved[ref]) for ref in refs]
         except SecretAccessDenied:
             context.abort(grpc.StatusCode.PERMISSION_DENIED, "SECRET_ACCESS_DENIED")
         return wire.ResolveRuntimeSecretsResponse(
