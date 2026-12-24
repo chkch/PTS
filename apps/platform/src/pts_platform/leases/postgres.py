@@ -1255,6 +1255,11 @@ class PostgresLeaseStore(SerialProgressLedger):
             if isinstance(resolved, SerialDatasetExecutionAdmission) and (
                 request.dataset.rows > MAX_SERIAL_ROWS
                 or len(resolved.plan.model_dump_json().encode()) > MAX_SERIAL_PLAN_BYTES
+                or not {
+                    column
+                    for step in resolved.plan.snapshot.payload.steps
+                    for column in step.data_variables.values()
+                }.issubset({column.name for column in request.dataset.metadata.columns})
             ):
                 raise LeaseError("EXECUTION_PLAN_INVALID")
             auth = resolved.plan.authorization(project, resolved.environment)

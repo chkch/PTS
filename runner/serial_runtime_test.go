@@ -30,6 +30,7 @@ origin,mode=sys.argv[2:]
 assets=HttpDraftVersionStore(SQLiteVersionRows(path,VersionTable.HTTP_DRAFT),SQLiteVersionRows(path,VersionTable.HTTP_PUBLICATION))
 refs=[]
 for name,query in (("login",[]),("orders",[{"name":"id","value":"fixed"}])):
+ if mode=="data" and name=="login":query=[{"name":"account","value":"fixed"}]
  config={"base_url":origin}
  if mode=="secret":config["headers"]=[{"name":"Authorization","value":{"secret_id":"key","version":1}}]
  draft=HttpRequestDraft.model_validate({"spec":{"project_id":"p1","request_id":name,"path":"/"+name,"query":query},"config":config})
@@ -38,12 +39,15 @@ for name,query in (("login",[]),("orders",[{"name":"id","value":"fixed"}])):
 steps=[{**refs[0],"extract":{"token":"$.token"}},
        {**refs[1],"variables":{"id":"${txn.token}"},"query_bindings":{"id":"id"},"body_assertion":{"path":"$.ok","equals":True}}]
 if mode=="expected404":steps[0]["expected_status"]=404
+if mode=="data":steps[0].update({"data_variables":{"account":"account"},"query_bindings":{"account":"account"}})
 store=HttpScenarioDraftVersionStore(SQLiteVersionRows(path,VersionTable.HTTP_SCENARIO_DRAFT),assets)
 saved=store.save("p1","chain",1,SerialHttpScenarioDraft.model_validate({"mode":"serial","steps":steps}))
 snapshot=store.snapshot("p1","chain",1,saved.content_sha256)
 execution=snapshot
-if mode=="full-plan":execution=SerialDatasetExecutionPlan(snapshot=snapshot,dataset={"dataset_ref":{"project_id":"p1","dataset_id":"data","version":1,"content_sha256":"a"*64,"schema_sha256":"b"*64}})
-print(json.dumps({"snapshot":execution.model_dump(mode="json"),"digest":checksum(execution.model_dump(mode="json")),"steps":[checksum(step.model_dump(mode="json")) for step in snapshot.payload.steps]}))
+if mode in ("full-plan","data"):execution=SerialDatasetExecutionPlan(snapshot=snapshot,dataset={"dataset_ref":{"project_id":"p1","dataset_id":"data","version":1,"content_sha256":"a"*64,"schema_sha256":"b"*64}})
+private_input=execution.model_dump(mode="json")
+if mode=="data":private_input={"plan":private_input,"data":{"account":"private-row/a b","unused":"unmapped-private-row"}}
+print(json.dumps({"snapshot":private_input,"digest":checksum(execution.model_dump(mode="json")),"steps":[checksum(step.model_dump(mode="json")) for step in snapshot.payload.steps]}))
 `
 
 type serialFixture struct {
@@ -73,11 +77,14 @@ func serialTestFixture(t *testing.T, origin, mode string) (string, serialFixture
 }
 
 func TestSerialRuntimeRealResponsesAndFailures(t *testing.T) {
-	for _, mode := range []string{"success", "last-failure", "invalid-json", "oversized", "revoked", "timeout", "secret", "expected404", "unapproved-dns", "full-plan"} {
+	for _, mode := range []string{"success", "last-failure", "invalid-json", "oversized", "revoked", "timeout", "secret", "expected404", "unapproved-dns", "full-plan", "data"} {
 		t.Run(mode, func(t *testing.T) {
 			var traffic, authorized, resolved atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				count := traffic.Add(1)
+				if mode == "data" && r.URL.Path == "/login" && r.URL.Query().Get("account") != "private-row/a b" {
+					t.Error("actual request lost pinned row parameter binding")
+				}
 				if mode == "secret" && r.Header.Get("Authorization") != fmt.Sprintf("runtime-value-%d", count) {
 					t.Error("wrong per-request runtime secret")
 				}
@@ -117,7 +124,7 @@ func TestSerialRuntimeRealResponsesAndFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer session.close()
-			successful := mode == "full-plan" || mode == "success" || mode == "secret" || mode == "expected404"
+			successful := mode == "data" || mode == "full-plan" || mode == "success" || mode == "secret" || mode == "expected404"
 			for number := int32(1); number <= 2; number++ {
 				request, err := session.next()
 				if err != nil || request == nil {

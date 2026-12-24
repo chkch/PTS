@@ -177,3 +177,9 @@ RPC 复用同锁事务的 `recheck_staged_serial_step`；不存在、换位、�
 原 `SerialStepIdentity` 追加 optional `row_index` / `revision`，必须成对存在且非负；完整计划使用这两个字段分派到 PG 单次许可。无此字段只能走旧 S01 元数据，旧命令和完整命令不互相降级。
 
 `ConfirmSerialStep` 绑定 command/fence/完整step，并要求 optional succeeded 显式存在；false 也需同样的当前节点、启用清单和完整进度。精确重复 ACK 返回原进度；未经许可的成功、改 outcome、错位置、缺字段、过期/撤权均拒绝。Go客户端限5秒并检查回执推进形状，调用方还须以固定完整计划核对最终行段和步骤数。此RPC不会自动投递或执行串行任务。
+
+### 固定参数列声明
+
+步骤可声明 `data_variables: {参数名: 列名}`；列名与参数文件schema相同，txn/data参数不得同名，固定query/body绑定覆盖全部参数。空声明与省略等价，历史版本和快照字节不变。声明进入版本/快照/完整执行摘要；PG预留前核对固定数据版本的列名，拒绝未知列或大小写不符。
+
+私有事务输入可提供单行data映射，仅保留实际声明列，字面绑定；不扩展模板、不修改origin/path/method/Header。缺值/null/非标量/非有限值及超64KiB状态预算均阻止首步准备。EOF/完成/失败清空状态，原始输入帧和响应正文不保留。初始协议帧上限2MiB用于JSON转义开销，规范计划/行值分别限256/64KiB。此处不是公开行值提交接口，正式Worker必须从受信固定数据读取通道取得行值。

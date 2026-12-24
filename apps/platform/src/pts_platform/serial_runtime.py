@@ -3,6 +3,7 @@
 import base64
 import binascii
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
@@ -29,6 +30,8 @@ MAX_TRANSACTION_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_VARIABLE_BYTES = 64 * 1024
 MAX_PREPARED_BYTES = 256 * 1024
 MAX_FRAME_BYTES = 2 * 1024 * 1024
+# Allow JSON escaping overhead; canonical plan/data limits remain independent.
+MAX_INITIAL_BYTES = MAX_FRAME_BYTES
 DEFERRED_SECRET = "pts-deferred-runtime-secret"
 
 
@@ -62,7 +65,7 @@ class SerialRuntimeStep:
 class SerialTransaction:
     """One transaction; retain extracted variables, never completed response bodies."""
 
-    def __init__(self, snapshot: SerialHttpScenarioSnapshot):
+    def __init__(self, snapshot: SerialHttpScenarioSnapshot, *, data_values: Mapping | None = None):
         try:
             data = snapshot.model_dump(mode="json")
             if len(canonical(data).encode()) > MAX_SNAPSHOT_BYTES:
@@ -79,6 +82,29 @@ class SerialTransaction:
         except (ValueError, TypeError, RecursionError):
             raise PreparationError("SERIAL_RUNTIME_PLAN_INVALID") from None
         self.plan_sha256 = checksum(data)
+        try:
+            if data_values is not None and not isinstance(data_values, Mapping):
+                raise PreparationError("SERIAL_DATA_VARIABLE_INVALID")
+            supplied = {} if data_values is None else dict(data_values)
+            if any(type(key) is not str for key in supplied) or (
+                len(canonical(supplied).encode()) > MAX_VARIABLE_BYTES
+            ):
+                raise PreparationError("SERIAL_DATA_VARIABLE_LIMIT")
+            copied = strict_json(canonical(supplied))
+            needed = {
+                column
+                for step in self._snapshot.payload.steps
+                for column in step.data_variables.values()
+            }
+            if not needed.issubset(copied) or any(copied[key] is None for key in needed):
+                raise PreparationError("SERIAL_DATA_VARIABLE_MISSING")
+            if any(type(copied[key]) not in (str, bool, int, float) for key in needed):
+                raise PreparationError("VARIABLE_TYPE")
+            self._data = {key: copied[key] for key in needed}
+        except (ValueError, TypeError, RecursionError) as error:
+            if isinstance(error, PreparationError):
+                raise
+            raise PreparationError("SERIAL_DATA_VARIABLE_INVALID") from None
         self._variables = {}
         self._position = 0
         self._pending = False
@@ -86,18 +112,23 @@ class SerialTransaction:
         self._response_bytes = 0
 
     @classmethod
-    def from_plan(cls, plan: SerialDatasetExecutionPlan):
+    def from_plan(cls, plan: SerialDatasetExecutionPlan, *, data_values: Mapping | None = None):
         """Bind private step identities to the complete validated execution input."""
         try:
             verified = SerialDatasetExecutionPlan.model_validate(plan.model_dump(mode="json"))
-            transaction = cls(verified.snapshot)
+            if len(canonical(verified.model_dump(mode="json")).encode()) > MAX_SNAPSHOT_BYTES:
+                raise ValueError
+            transaction = cls(verified.snapshot, data_values=data_values)
             transaction.plan_sha256 = checksum(verified.model_dump(mode="json"))
             return transaction
+        except PreparationError:
+            raise
         except (ValueError, TypeError, RecursionError):
             raise PreparationError("SERIAL_RUNTIME_PLAN_INVALID") from None
 
     def close(self):
         self._variables.clear()
+        self._data.clear()
         self._pending = False
         self._closed = True
 
@@ -118,6 +149,9 @@ class SerialTransaction:
                 name: self._variables[reference[len("${txn.") : -1]]
                 for name, reference in step.variables.items()
             }
+            parameters.update(
+                {name: self._data[column] for name, column in step.data_variables.items()}
+            )
             prepared = PreparedSerialHttpStep(
                 step.snapshot,
                 parameters,
@@ -173,7 +207,7 @@ class SerialTransaction:
                 raise PreparationError("SERIAL_STEP_FAILED")
             extracted = serial_response_variables(step, response)
             variables = self._variables | extracted
-            if len(canonical(variables).encode()) > MAX_VARIABLE_BYTES:
+            if len(canonical({"txn": variables, "data": self._data}).encode()) > MAX_VARIABLE_BYTES:
                 raise PreparationError("SERIAL_VARIABLE_LIMIT")
             self._variables = variables
             self._position += 1
@@ -181,6 +215,7 @@ class SerialTransaction:
             if self._position == len(self._snapshot.payload.steps):
                 # Completion retains no transaction values, even before caller closes its pipe.
                 self._variables.clear()
+                self._data.clear()
         except (ValueError, TypeError, RecursionError) as error:
             self.close()
             if isinstance(error, PreparationError):
@@ -191,16 +226,23 @@ class SerialTransaction:
 def main() -> int:
     transaction = None
     try:
-        first = sys.stdin.buffer.readline(MAX_SNAPSHOT_BYTES + 2)
-        if not first.endswith(b"\n") or len(first) > MAX_SNAPSHOT_BYTES + 1:
+        first = sys.stdin.buffer.readline(MAX_INITIAL_BYTES + 2)
+        if not first.endswith(b"\n") or len(first) > MAX_INITIAL_BYTES + 1:
             raise PreparationError("SERIAL_RUNTIME_PLAN_INVALID")
         data = strict_json(first)
-        if isinstance(data, dict) and data.get("kind") == "serial":
+        if isinstance(data, dict) and data.keys() == {"plan", "data"}:
+            transaction = SerialTransaction.from_plan(
+                SerialDatasetExecutionPlan.model_validate(data["plan"]), data_values=data["data"]
+            )
+        elif isinstance(data, dict) and data.get("kind") == "serial":
             transaction = SerialTransaction.from_plan(
                 SerialDatasetExecutionPlan.model_validate(data)
             )
         else:
             transaction = SerialTransaction(SerialHttpScenarioSnapshot.model_validate(data))
+        # Keep only the transaction's selected values, not the complete input frame.
+        data = None
+        first = b""
         print('{"status":"ready"}', flush=True)
         while True:
             raw = sys.stdin.buffer.readline(MAX_FRAME_BYTES + 2)
@@ -220,6 +262,7 @@ def main() -> int:
                     else '{"status":"complete"}',
                     flush=True,
                 )
+                step = None
             elif operation == "observe" and frame.keys() == {
                 "operation",
                 "succeeded",
@@ -237,11 +280,14 @@ def main() -> int:
                         status_code=frame["status_code"],
                     )
                 )
+                body = None
                 print('{"status":"observed"}', flush=True)
             elif operation == "close" and frame.keys() == {"operation"}:
                 return 0
             else:
                 raise PreparationError("SERIAL_FRAME_INVALID")
+            frame.clear()
+            raw = b""
     except PreparationError as error:
         print(canonical({"status": "error", "code": str(error)}), flush=True)
         return 1

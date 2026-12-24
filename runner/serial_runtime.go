@@ -20,6 +20,9 @@ import (
 
 const maxSerialSnapshotBytes = 256 * 1024
 
+// Wire JSON may escape values; Python separately checks canonical plan/data limits.
+const maxSerialInitialBytes = 2 * 1024 * 1024
+
 var errSerialRuntime = errors.New("serial transaction runtime rejected the operation")
 
 // Calls on this private bridge are sequential and covered by the lease deadline.
@@ -60,7 +63,7 @@ func (r *serialRuntimeRequest) GoString() string { return r.String() }
 
 func newSerialSession(ctx context.Context, python string, snapshot []byte, planDigest string) (*serialSession, error) {
 	if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil || !filepath.IsAbs(python) ||
-		!datasetDigest.MatchString(planDigest) || len(snapshot) > maxSerialSnapshotBytes {
+		!datasetDigest.MatchString(planDigest) || len(snapshot) > maxSerialInitialBytes {
 		return nil, ErrInvalid
 	}
 	type scenario struct {
@@ -72,13 +75,23 @@ func newSerialSession(ctx context.Context, python string, snapshot []byte, planD
 		Kind string `json:"kind"`
 		scenario
 		Snapshot scenario `json:"snapshot"`
+		Plan     *struct {
+			Kind     string   `json:"kind"`
+			Snapshot scenario `json:"snapshot"`
+		} `json:"plan"`
+		Data json.RawMessage `json:"data"`
 	}
 	compact := new(bytes.Buffer)
 	if json.Unmarshal(snapshot, &document) != nil || json.Compact(compact, snapshot) != nil {
 		return nil, ErrInvalid
 	}
 	count := len(document.Payload.Steps)
-	if document.Kind == "serial" {
+	if document.Plan != nil {
+		if document.Kind != "" || document.Plan.Kind != "serial" || len(document.Data) == 0 {
+			return nil, ErrInvalid
+		}
+		count = len(document.Plan.Snapshot.Payload.Steps)
+	} else if document.Kind == "serial" {
 		count = len(document.Snapshot.Payload.Steps)
 	} else if document.Kind != "" {
 		return nil, ErrInvalid

@@ -61,6 +61,7 @@ class HttpScenarioDraftVersionError(ValueError):
 
 _VARIABLE_NAME = r"[A-Za-z_][A-Za-z_0-9]*"
 VariableName = Annotated[StrictStr, Field(pattern=rf"^{_VARIABLE_NAME}$")]
+DataColumnName = Annotated[StrictStr, Field(max_length=128, pattern=rf"^{_VARIABLE_NAME}$")]
 ExtractSelector = Annotated[StrictStr, Field(pattern=r"\S")]
 TransactionReference = Annotated[StrictStr, Field(pattern=rf"^\$\{{txn\.{_VARIABLE_NAME}\}}$")]
 _TXN_PREFIX = "${txn."
@@ -131,6 +132,9 @@ class SerialHttpScenarioStepOptions(Contract):
     variables: dict[VariableName, TransactionReference] = Field(
         default_factory=dict, exclude_if=lambda v: not v
     )
+    data_variables: dict[VariableName, DataColumnName] = Field(
+        default_factory=dict, exclude_if=lambda v: not v
+    )
     query_bindings: dict[VariableName, StrictStr] = Field(
         default_factory=dict, exclude_if=lambda v: not v
     )
@@ -169,15 +173,20 @@ class SerialHttpScenarioStepOptions(Contract):
 
     @model_validator(mode="after")
     def check_bindings(self) -> Self:
+        if self.variables.keys() & self.data_variables.keys():
+            raise PreparationError("SERIAL_DATA_BINDINGS_INVALID")
         if self.synthetic_bearer_parameter is not None:
             if (
                 self.variables.keys() != {self.synthetic_bearer_parameter}
+                or self.data_variables
                 or self.query_bindings
                 or self.body_bindings
             ):
                 raise PreparationError("SERIAL_SYNTHETIC_BEARER_INVALID")
-        elif self.query_bindings or self.body_bindings:
-            _check_bindings(self.query_bindings, self.body_bindings, self.variables)
+        elif self.query_bindings or self.body_bindings or self.data_variables:
+            _check_bindings(
+                self.query_bindings, self.body_bindings, self.variables | self.data_variables
+            )
         return self
 
     def check_binding_targets(self, payload: PublishedHttpRequest) -> None:
@@ -398,7 +407,10 @@ def serial_response_variables(
 
 
 def prepare_next_serial_step(
-    snapshot: SerialHttpScenarioSnapshot, responses: tuple[SerialHttpStepResponse, ...]
+    snapshot: SerialHttpScenarioSnapshot,
+    responses: tuple[SerialHttpStepResponse, ...],
+    *,
+    data_values: Mapping[str, JsonValue] | None = None,
 ) -> PreparedSerialHttpStep | None:
     """Bind parameters for the next fixed step from an ordered, offline response prefix."""
     steps = snapshot.payload.steps
@@ -420,6 +432,12 @@ def prepare_next_serial_step(
         }
     except KeyError:
         raise PreparationError("SERIAL_VARIABLE_MISSING") from None
+    try:
+        parameters.update(
+            {name: data_values[column] for name, column in next_step.data_variables.items()}
+        )
+    except (KeyError, TypeError):
+        raise PreparationError("SERIAL_DATA_VARIABLE_MISSING") from None
     bearer_parameter = next_step.synthetic_bearer_parameter
     if bearer_parameter is not None:
         value = parameters.pop(bearer_parameter)
@@ -458,6 +476,7 @@ def validate_serial_http_scenario(
                         "on_failure",
                         "extract",
                         "variables",
+                        "data_variables",
                         "query_bindings",
                         "body_bindings",
                         "synthetic_bearer_parameter",
@@ -523,6 +542,7 @@ class HttpScenarioDraftVersionStore:
                         "on_failure",
                         "extract",
                         "variables",
+                        "data_variables",
                         "query_bindings",
                         "body_bindings",
                         "synthetic_bearer_parameter",
